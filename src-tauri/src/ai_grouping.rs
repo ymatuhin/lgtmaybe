@@ -1,0 +1,561 @@
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+use crate::git::{RawChangedFile, read_file_sides};
+use crate::models::{
+    AiCliPreset, AiCliSettings, AiExplainResult, AiGroupingResult, AiStage, AiStageFile,
+    CompareSource, DiffFileEntry, PromptDelivery,
+};
+use crate::storage::now_unix_secs;
+
+#[derive(Debug, Deserialize)]
+struct RawAiResponse {
+    stages: Vec<RawAiStage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAiStage {
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    order: Option<usize>,
+    #[serde(default)]
+    files: Vec<RawAiStageFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawAiStageFile {
+    PathOnly(String),
+    Detailed {
+        path: String,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        symbol: Option<String>,
+    },
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    let mut cut = text.len().min(max_bytes);
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &text[..cut]
+}
+
+pub fn build_grouping_prompt(
+    entries: &[DiffFileEntry],
+    repo_root: &Path,
+    source: &CompareSource,
+    raw_files: &[RawChangedFile],
+    include_full_diff: bool,
+) -> String {
+    let mut prompt = String::from(
+        "Ты помогаешь разработчику провести код-ревью изменений. \
+Сгруппируй изменённые файлы в логические смысловые этапы в рекомендуемом порядке ревью.\n\
+Не вызывай инструменты и не читай файлы с диска — используй только данные из этого сообщения.\n\
+Верни ТОЛЬКО валидный JSON без пояснений вокруг, строго по схеме:\n\
+{\n\
+  \"stages\": [\n\
+    {\n\
+      \"title\": \"Короткое название этапа на русском\",\n\
+      \"description\": \"Краткое пояснение сути этапа (1-2 предложения)\",\n\
+      \"order\": 1,\n\
+      \"files\": [\n\
+        { \"path\": \"exact/path/from/list\", \"note\": \"зачем смотреть\", \"symbol\": \"опциональное имя функции/типа\" }\n\
+      ]\n\
+    }\n\
+  ]\n\
+}\n\n\
+Список изменений:\n",
+    );
+
+    for entry in entries {
+        let status = format!("{:?}", entry.status);
+        let mech = entry
+            .mechanical
+            .as_ref()
+            .map(|m| format!(" | механическая правка: {}", m.headline))
+            .unwrap_or_default();
+        prompt.push_str(&format!(
+            "- {} [{}] +{} -{}{}\n",
+            entry.path, status, entry.additions, entry.deletions, mech
+        ));
+        if !entry.changed_definitions.is_empty() {
+            let defs: Vec<String> = entry
+                .changed_definitions
+                .iter()
+                .take(12)
+                .map(|d| format!("{} {} ({})", d.change_kind, d.qualified_name, d.kind))
+                .collect();
+            prompt.push_str(&format!("  AST-изменения: {}\n", defs.join(", ")));
+        }
+    }
+
+    if include_full_diff {
+        prompt.push_str("\nПолный текст изменений (усечён при превышении лимита):\n");
+        let mut budget = 120_000usize;
+        for raw in raw_files {
+            if budget == 0 {
+                break;
+            }
+            let (before, after) = read_file_sides(repo_root, source, raw);
+            let (Ok(b_str), Ok(a_str)) =
+                (std::str::from_utf8(&before), std::str::from_utf8(&after))
+            else {
+                continue;
+            };
+            let unified = similar::TextDiff::from_lines(b_str, a_str)
+                .unified_diff()
+                .header(&raw.path, &raw.path)
+                .to_string();
+            let slice = truncate_utf8_bytes(&unified, budget);
+            prompt.push_str(slice);
+            prompt.push('\n');
+            budget = budget.saturating_sub(slice.len());
+        }
+    }
+
+    prompt
+}
+
+pub(crate) fn split_command_line(input: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+
+    for ch in input.chars() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+fn resolve_antigravity_args(model: Option<&str>, effort: Option<&str>) -> (Vec<String>, String) {
+    let model = model.map(str::trim).filter(|s| !s.is_empty());
+    let effort = effort
+        .map(str::trim)
+        .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh"));
+
+    let mut args = vec!["--disable-slash-commands".to_string()];
+
+    let label = match model {
+        Some(family @ ("gemini-helium" | "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-4-carbon")) => {
+            let mut effective_effort = effort.unwrap_or("medium");
+            if family == "gemini-4-carbon" && effective_effort == "xhigh" {
+                effective_effort = "high";
+            }
+            let slug = format!("{family}-{effective_effort}");
+            args.push("--model".to_string());
+            args.push(slug.clone());
+            format!("Antigravity ({slug})")
+        }
+        Some(explicit) => {
+            args.push("--model".to_string());
+            args.push(explicit.to_string());
+            if let Some(eff) = effort {
+                args.push("--effort".to_string());
+                args.push(eff.to_string());
+            }
+            format!("Antigravity ({explicit})")
+        }
+        None => {
+            if let Some(eff) = effort {
+                args.push("--effort".to_string());
+                args.push(eff.to_string());
+                format!("Antigravity (agy -p, effort: {eff})")
+            } else {
+                "Antigravity (agy -p)".to_string()
+            }
+        }
+    };
+
+    (args, label)
+}
+
+pub fn resolve_cli_invocation(settings: &AiCliSettings, prompt: &str) -> Result<(String, Vec<String>, Option<String>, String), String> {
+    match settings.preset {
+        AiCliPreset::Claude => Ok((
+            "claude".to_string(),
+            vec!["-p".to_string()],
+            Some(prompt.to_string()),
+            "Claude (claude -p)".to_string(),
+        )),
+        AiCliPreset::Codex => Ok((
+            "codex".to_string(),
+            vec!["exec".to_string(), "-".to_string()],
+            Some(prompt.to_string()),
+            "Codex (codex exec)".to_string(),
+        )),
+        AiCliPreset::Antigravity => {
+            let (mut args, label) =
+                resolve_antigravity_args(settings.model.as_deref(), settings.effort.as_deref());
+            args.push("-p".to_string());
+            args.push(prompt.to_string());
+            Ok(("agy".to_string(), args, None, label))
+        }
+        AiCliPreset::Custom => {
+            let mut parts = split_command_line(&settings.custom_command);
+            if parts.is_empty() {
+                return Err("Команда ИИ-CLI не задана в настройках".to_string());
+            }
+            let program = parts.remove(0);
+            let mut replaced_placeholder = false;
+            for arg in &mut parts {
+                if arg.contains("{prompt}") {
+                    *arg = arg.replace("{prompt}", prompt);
+                    replaced_placeholder = true;
+                }
+            }
+            let stdin_payload = if replaced_placeholder {
+                None
+            } else if settings.delivery == PromptDelivery::Arg {
+                parts.push(prompt.to_string());
+                None
+            } else {
+                Some(prompt.to_string())
+            };
+            Ok((program.clone(), parts, stdin_payload, format!("Custom ({program})")))
+        }
+    }
+}
+
+pub fn parse_ai_grouping_json(raw_output: &str, preset_name: &str) -> Result<AiGroupingResult, String> {
+    let trimmed = raw_output.trim();
+    if trimmed.is_empty() {
+        return Err("ИИ-CLI вернул пустой ответ".to_string());
+    }
+
+    // Strip optional markdown ```json ... ``` fences
+    let unwrapped = if let Some(start) = trimmed.find("```json") {
+        let after_fence = &trimmed[start + 7..];
+        after_fence
+            .find("```")
+            .map(|end| after_fence[..end].trim())
+            .unwrap_or(after_fence.trim())
+    } else if let Some(start) = trimmed.find("```") {
+        let after_fence = &trimmed[start + 3..];
+        after_fence
+            .find("```")
+            .map(|end| after_fence[..end].trim())
+            .unwrap_or(after_fence.trim())
+    } else {
+        trimmed
+    };
+
+    // Extract outermost JSON object
+    let json_slice = match (unwrapped.find('{'), unwrapped.rfind('}')) {
+        (Some(s), Some(e)) if e >= s => &unwrapped[s..=e],
+        _ => {
+            return Err(
+                "Ответ модели не содержит JSON-объект со списком этапов. Попробуйте повторить запрос."
+                    .to_string(),
+            );
+        }
+    };
+
+    let parsed: RawAiResponse = serde_json::from_str(json_slice)
+        .map_err(|e| format!("Невалидный JSON от ИИ-CLI: {e}"))?;
+
+    if parsed.stages.is_empty() {
+        return Err("Модель вернула пустой список этапов".to_string());
+    }
+
+    let mut stages: Vec<AiStage> = parsed
+        .stages
+        .into_iter()
+        .enumerate()
+        .map(|(idx, s)| AiStage {
+            id: format!("stage-{}", idx + 1),
+            title: s.title,
+            description: s.description,
+            order: s.order.unwrap_or(idx + 1),
+            files: s
+                .files
+                .into_iter()
+                .map(|f| match f {
+                    RawAiStageFile::PathOnly(path) => AiStageFile {
+                        path,
+                        note: None,
+                        symbol: None,
+                    },
+                    RawAiStageFile::Detailed { path, note, symbol } => {
+                        AiStageFile { path, note, symbol }
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+
+    stages.sort_by_key(|s| s.order);
+
+    Ok(AiGroupingResult {
+        generated_at: now_unix_secs(),
+        preset_name: preset_name.to_string(),
+        stages,
+        scope_key: None,
+    })
+}
+
+pub fn build_explain_prompt(
+    path: &str,
+    diff_excerpt: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> String {
+    let location = match (start_line, end_line) {
+        (Some(s), Some(e)) if e != s => format!("{path} (строки {s}–{e})"),
+        (Some(s), _) => format!("{path} (строка {s})"),
+        _ => path.to_string(),
+    };
+    let trimmed_diff = truncate_utf8_bytes(diff_excerpt, 24_000);
+    let truncated_note = if trimmed_diff.len() < diff_excerpt.len() {
+        "\n\n[Дифф усечён до 24 КБ]"
+    } else {
+        ""
+    };
+
+    format!(
+        "Ты помогаешь разработчику быстро провести код-ревью.\n\
+Не вызывай инструменты и не читай файлы с диска — анализируй только приведённый ниже фрагмент.\n\
+Кратко и по делу объясни на русском (в Markdown, 3–6 пунктов):\n\
+1. Что именно изменилось и зачем.\n\
+2. На какие потенциальные риски, баги или граничные случаи стоит обратить внимание.\n\n\
+Цель: {location}\n\n\
+```diff\n\
+{trimmed_diff}{truncated_note}\n\
+```\n"
+    )
+}
+
+async fn run_ai_cli_raw(
+    settings: &AiCliSettings,
+    prompt: &str,
+    repo_root: &Path,
+) -> Result<(String, String), String> {
+    let (program, args, stdin_payload, preset_name) = resolve_cli_invocation(settings, prompt)?;
+
+    let mut cmd = Command::new(&program);
+    cmd.args(&args)
+        .current_dir(repo_root)
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("Не удалось запустить `{program}`: {e}. Проверьте, что CLI установлен и доступен в PATH.")
+    })?;
+
+    if let Some(payload) = stdin_payload
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(payload.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
+        .await
+        .map_err(|_| format!("Истекло время ожидания ответа от `{program}` (120 с)"))?
+        .map_err(|e| format!("Ошибка выполнения `{program}`: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        } else {
+            stderr
+        };
+        return Err(if detail.is_empty() {
+            format!("`{program}` завершился с ошибкой ({:?})", output.status.code())
+        } else {
+            format!("`{program}` вернул ошибку: {detail}")
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((stdout, preset_name))
+}
+
+pub async fn run_ai_cli_grouping(
+    settings: &AiCliSettings,
+    prompt: &str,
+    repo_root: &Path,
+) -> Result<AiGroupingResult, String> {
+    let (stdout, preset_name) = run_ai_cli_raw(settings, prompt, repo_root).await?;
+    parse_ai_grouping_json(&stdout, &preset_name)
+}
+
+pub async fn run_ai_cli_explain(
+    settings: &AiCliSettings,
+    prompt: &str,
+    repo_root: &Path,
+) -> Result<AiExplainResult, String> {
+    let (stdout, preset_name) = run_ai_cli_raw(settings, prompt, repo_root).await?;
+    if stdout.is_empty() {
+        return Err("ИИ-CLI вернул пустое объяснение".to_string());
+    }
+    Ok(AiExplainResult {
+        explanation: stdout,
+        preset_name,
+        generated_at: now_unix_secs(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_fenced_and_raw_ai_json() {
+        let fenced = "Вот результат:\n```json\n{\"stages\":[{\"title\":\"Модели\",\"description\":\"Типы\",\"order\":1,\"files\":[{\"path\":\"src/a.ts\",\"note\":\"проверить типы\"}]}]}\n```";
+        let res = parse_ai_grouping_json(fenced, "Claude").unwrap();
+        assert_eq!(res.stages.len(), 1);
+        assert_eq!(res.stages[0].title, "Модели");
+        assert_eq!(res.stages[0].files[0].path, "src/a.ts");
+
+        assert!(parse_ai_grouping_json("не json вовсе", "Claude").is_err());
+    }
+
+    #[test]
+    fn resolves_custom_cli_with_placeholder() {
+        let settings = AiCliSettings {
+            preset: AiCliPreset::Custom,
+            custom_command: "my-ai --prompt \"{prompt}\"".into(),
+            delivery: PromptDelivery::Arg,
+            ..Default::default()
+        };
+        let (prog, args, stdin, _) = resolve_cli_invocation(&settings, "hello").unwrap();
+        assert_eq!(prog, "my-ai");
+        assert_eq!(args, vec!["--prompt", "hello"]);
+        assert!(stdin.is_none());
+    }
+
+    #[test]
+    fn resolves_builtin_cli_presets() {
+        let claude = AiCliSettings {
+            preset: AiCliPreset::Claude,
+            custom_command: String::new(),
+            delivery: PromptDelivery::Stdin,
+            ..Default::default()
+        };
+        let (prog, args, stdin, _) = resolve_cli_invocation(&claude, "hello").unwrap();
+        assert_eq!(prog, "claude");
+        assert_eq!(args, vec!["-p"]);
+        assert_eq!(stdin.as_deref(), Some("hello"));
+
+        let codex = AiCliSettings {
+            preset: AiCliPreset::Codex,
+            custom_command: String::new(),
+            delivery: PromptDelivery::Stdin,
+            ..Default::default()
+        };
+        let (prog, args, stdin, _) = resolve_cli_invocation(&codex, "hello").unwrap();
+        assert_eq!(prog, "codex");
+        assert_eq!(args, vec!["exec", "-"]);
+        assert_eq!(stdin.as_deref(), Some("hello"));
+
+        let agy = AiCliSettings {
+            preset: AiCliPreset::Antigravity,
+            custom_command: String::new(),
+            delivery: PromptDelivery::Stdin,
+            ..Default::default()
+        };
+        let (prog, args, stdin, _) = resolve_cli_invocation(&agy, "hello").unwrap();
+        assert_eq!(prog, "agy");
+        assert_eq!(args, vec!["--disable-slash-commands", "-p", "hello"]);
+        assert!(stdin.is_none());
+    }
+
+    #[test]
+    fn resolves_antigravity_model_and_effort_presets() {
+        let make = |model: Option<&str>, effort: Option<&str>| AiCliSettings {
+            preset: AiCliPreset::Antigravity,
+            custom_command: String::new(),
+            delivery: PromptDelivery::Stdin,
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+            ..Default::default()
+        };
+
+        let (_, args, stdin, label) =
+            resolve_cli_invocation(&make(Some("gemini-helium"), Some("low")), "hello").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-helium-low", "-p", "hello"]
+        );
+        assert!(stdin.is_none());
+        assert_eq!(label, "Antigravity (gemini-helium-low)");
+
+        let (_, args, _, _) =
+            resolve_cli_invocation(&make(Some("gemini-helium"), Some("xhigh")), "hello").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-helium-xhigh", "-p", "hello"]
+        );
+
+        let (_, args, _, _) =
+            resolve_cli_invocation(&make(Some("gemini-helium"), None), "hello").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-helium-medium", "-p", "hello"]
+        );
+
+        let (_, args, _, _) =
+            resolve_cli_invocation(&make(Some("gemini-4-hydrogen"), Some("high")), "hello")
+                .unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-4-hydrogen-high", "-p", "hello"]
+        );
+
+        let (_, args, _, _) =
+            resolve_cli_invocation(&make(Some("gemini-4-carbon"), Some("xhigh")), "hello").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-4-carbon-high", "-p", "hello"]
+        );
+
+        let (_, args, _, label) =
+            resolve_cli_invocation(&make(None, Some("low")), "hello").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--effort", "low", "-p", "hello"]
+        );
+        assert_eq!(label, "Antigravity (agy -p, effort: low)");
+    }
+
+    #[test]
+    fn builds_explain_prompt_with_location_and_utf8_safe_truncation() {
+        let prompt = build_explain_prompt("src/app.ts", "+const x = 1;\n", Some(10), Some(15));
+        assert!(prompt.contains("src/app.ts (строки 10–15)"));
+        assert!(prompt.contains("+const x = 1;"));
+
+        let big = "Ж".repeat(20_000);
+        let truncated = build_explain_prompt("src/big.ts", &big, None, None);
+        assert!(truncated.contains("усечён до 24 КБ"));
+    }
+}

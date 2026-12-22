@@ -1,0 +1,4 @@
+Catppuccin Icons for Zed (v1.24.0)
+Source: https://github.com/catppuccin/zed-icons
+License: MIT License (https://github.com/catppuccin/zed-icons/blob/main/LICENSE)
+Flavors bundled: Catppuccin Macchiato (dark) and Catppuccin Latte (light).

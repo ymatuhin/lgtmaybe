@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light dark;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-code: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, Menlo, monospace;
+  --font-code-size: 13px;
+  --font-code-line-height: 1.55;
+  --code-tab-size: 4;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --header-height: 44px;
+  --ui-zoom: 1;
+  --toolbar-height: 36px;
+
+  /* Default Zed One Dark fallback tokens before JS applies user scheme */
+  --bg-canvas: #14171c;
+  --bg-canvas-alt: #1c212a;
+  --bg-surface: #191d24;
+  --bg-elevated: #212630;
+  --bg-hover: #282e3b;
+  --bg-active: #2b3547;
+  --border-subtle: #262c36;
+  --border-strong: #363f4f;
+  --text-primary: #dce1ea;
+  --text-secondary: #9aa4b5;
+  --text-muted: #6e788a;
+  --accent: #5b9cf5;
+  --accent-soft: rgba(91, 156, 245, 0.16);
+  --diff-add-bg: rgba(56, 161, 105, 0.14);
+  --diff-add-span: rgba(56, 161, 105, 0.34);
+  --diff-add-text: #5fd38d;
+  --diff-del-bg: rgba(229, 83, 75, 0.14);
+  --diff-del-span: rgba(229, 83, 75, 0.34);
+  --diff-del-text: #f47067;
+  --diff-upd-bg: rgba(218, 165, 62, 0.13);
+  --diff-upd-span: rgba(218, 165, 62, 0.32);
+  --diff-upd-text: #e5b85c;
+  --diff-move-bg: rgba(147, 118, 224, 0.15);
+  --diff-move-span: rgba(147, 118, 224, 0.34);
+  --diff-move-text: #b89bf5;
+
+  accent-color: var(--accent);
+}

@@ -1,0 +1,1602 @@
+import { computed, markRaw, ref, shallowRef } from "vue";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+
+import {
+  clearComments as invokeClearComments,
+  copyTextToClipboard,
+  deleteComment,
+  formatError,
+  getLaunchTarget,
+  getSettings,
+  listenDiffSummariesEnriched,
+  listenRepoChanged,
+  loadCommits,
+  loadDiffEntries,
+  loadFileDiff,
+  loadImageDiff,
+  loadRefs,
+  openInEditor as invokeOpenInEditor,
+  openRepo as invokeOpenRepo,
+  pickRepoDirectory,
+  pruneRecentRepos,
+  resetReviewSession,
+  runAiExplain,
+  runAiGrouping,
+  saveSettings,
+  setFileReviewed,
+  setFilesReviewed,
+  updateCommentsStatus as invokeUpdateCommentsStatus,
+  upsertComment,
+} from "../api/tauri";
+import { resolveScheme } from "../themes/schemes";
+import type {
+  AiExplainResult,
+  AiGroupingResult,
+  AiStage,
+  AppSettings,
+  AutoAcceptRule,
+  CommentStatus,
+  CommitEntry,
+  CompareSource,
+  DiffEngineMode,
+  DiffFileEntry,
+  EntryAstSummaryUpdate,
+  FileDiffDetail,
+  GitRefEntry,
+  ImageDiffDetail,
+  RecentRepo,
+  RepoContext,
+  ReviewComment,
+  ReviewSession,
+  ViewMode,
+} from "../types/ipc";
+
+export type RightPanelTab = "ai" | "comments";
+
+export interface FileExplanationState {
+  key: string;
+  requestId: number;
+  label: string | null;
+  startLine: number | null;
+  endLine: number | null;
+  snippet: string | null;
+  loading: boolean;
+  result: AiExplainResult | null;
+  error: string | null;
+  collapsed: boolean;
+}
+
+export const DEFAULT_UI_ZOOM_PERCENT = 100;
+export const UI_ZOOM_STEPS = [
+  80, 90, 100, 110, 120, 125, 135, 150, 175, 200,
+] as const;
+
+export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
+  return [
+    {
+      id: "default-lock-files",
+      name: "Lock-файлы",
+      enabled: true,
+      globPattern:
+        "{*.lock,package-lock.json,pnpm-lock.yaml,bun.lockb,go.sum,Package.resolved}",
+      mechanicalCategories: [],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-generated-files",
+      name: "Сгенерированные файлы",
+      enabled: true,
+      globPattern:
+        "{*.generated.*,*.gen.*,*.pb.go,*_pb2.py,*.min.js,*.min.css,**/dist/**}",
+      mechanicalCategories: [],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-snapshots",
+      name: "Снапшоты",
+      enabled: true,
+      globPattern: "{*.snap,**/__snapshots__/**}",
+      mechanicalCategories: [],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-tests",
+      name: "Тесты",
+      enabled: true,
+      globPattern: "{*.test.*,*.spec.*,*_test.*,test_*.*,**/__tests__/**}",
+      mechanicalCategories: [],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-stories",
+      name: "Стори",
+      enabled: true,
+      globPattern: "{*.stories.*,*.story.*}",
+      mechanicalCategories: [],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-mocks",
+      name: "Моки",
+      enabled: true,
+      globPattern:
+        "{*.mock.*,*.mocks.*,*_mock.*,mock_*.*,mock.*,mocks.*,**/__mocks__/**,**/mocks/**,**/mock/**}",
+      mechanicalCategories: [],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-pure-rename",
+      name: "Чистый перенос файла",
+      enabled: true,
+      globPattern: null,
+      mechanicalCategories: ["pureFileRename"],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-formatting-only",
+      name: "Только форматирование",
+      enabled: true,
+      globPattern: null,
+      mechanicalCategories: ["formattingOnly"],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-imports-only",
+      name: "Только импорты",
+      enabled: true,
+      globPattern: null,
+      mechanicalCategories: ["importsOnly"],
+      maxChangedLines: null,
+    },
+    {
+      id: "default-comments-only",
+      name: "Только комментарии",
+      enabled: true,
+      globPattern: null,
+      mechanicalCategories: ["commentsOnly"],
+      maxChangedLines: null,
+    },
+  ];
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  themeMode: "system",
+  darkScheme: "zed-one-dark",
+  lightScheme: "zed-one-light",
+  uiZoomPercent: DEFAULT_UI_ZOOM_PERCENT,
+  fontFamily: "\"JetBrains Mono\", \"SF Mono\", \"Fira Code\", ui-monospace, Menlo, monospace",
+  fontSizePx: 13,
+  lineHeight: 1.55,
+  tabSize: 4,
+  diffEngine: "structural",
+  viewMode: "unified",
+  ignoreWhitespace: false,
+  collapseImports: false,
+  wordWrap: true,
+  largeFileLineLimit: 5000,
+  largeFileByteLimit: 1048576,
+  autoAcceptRules: createDefaultAutoAcceptRules(),
+  aiCli: {
+    preset: "claude",
+    customCommand: "claude -p",
+    delivery: "stdin",
+    model: null,
+    effort: null,
+    includeFullDiff: false,
+    autoRunOnLoad: false,
+  },
+  editor: {
+    preset: "cursor",
+    customCommand: 'code -g "{path}:{line}"',
+  },
+  recentRepos: [],
+};
+
+const MAX_CONCURRENT_FILE_LOADS = 4;
+
+type LoadPriority = "high" | "normal";
+
+function compareSourceTargetKey(source: CompareSource): string {
+  if (source.kind === "uncommitted") return "uncommitted";
+  if (source.kind === "commit") return `commit:${source.sha}`;
+  return `range:${source.base}..${source.head}`;
+}
+
+function workspaceTargetKey(repoPath: string, source: CompareSource): string {
+  return `${repoPath}\0${compareSourceTargetKey(source)}`;
+}
+
+function normalizeSettings(raw: AppSettings): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...raw,
+    wordWrap: raw.wordWrap ?? DEFAULT_SETTINGS.wordWrap,
+    aiCli: {
+      ...DEFAULT_SETTINGS.aiCli,
+      ...(raw.aiCli ?? {}),
+    },
+    editor: {
+      ...DEFAULT_SETTINGS.editor,
+      ...(raw.editor ?? {}),
+    },
+  };
+}
+
+function sameRecentRepoPaths(a: RecentRepo[], b: RecentRepo[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item.path === b[idx]?.path);
+}
+
+export function useReviewWorkspace() {
+  const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
+  const prefersDark = ref(
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true,
+  );
+
+  const repoContext = ref<RepoContext | null>(null);
+  const compareSource = ref<CompareSource>({ kind: "uncommitted" });
+  const commits = ref<CommitEntry[]>([]);
+  const refs = ref<GitRefEntry[]>([]);
+
+  const entries = shallowRef<DiffFileEntry[]>([]);
+  const totalAdditions = ref(0);
+  const totalDeletions = ref(0);
+  const session = ref<ReviewSession | null>(null);
+
+  const selectedFilePath = ref<string | null>(null);
+  const feedResetVersion = ref(0);
+  const fileDiffsByPath = shallowRef<Record<string, FileDiffDetail>>({});
+  const imageDiffsByPath = shallowRef<Record<string, ImageDiffDetail>>({});
+  const loadingPaths = shallowRef(new Set<string>());
+  const fileErrorsByPath = shallowRef<Record<string, string>>({});
+  const visiblePaths = new Set<string>();
+
+  // Per-file UI overrides
+  const expandedMechanicalPaths = ref(new Set<string>());
+  const forcedFullViewPaths = ref(new Set<string>());
+  const sinceLastReviewPaths = ref(new Set<string>());
+  const svgCodeViewPaths = ref(new Set<string>());
+  const markdownPreviewPaths = ref(new Set<string>());
+  const explanationsByFile = shallowRef<Record<string, FileExplanationState>>({});
+
+  // Sidebar filter toggles & right panel UI state
+  const hideReviewed = ref(false);
+  const hideAutoAccepted = ref(false);
+  const onlyUpdated = ref(false);
+  const onlyWithComments = ref(false);
+  const searchQuery = ref("");
+  const isRightPanelOpen = ref(false);
+  const rightPanelTab = ref<RightPanelTab>("ai");
+  const selectedStageId = ref<string | null>(null);
+
+  // Loading & error states
+  const isLoadingEntries = ref(false);
+  const loadingContextLabel = ref<string | null>(null);
+  const inFlightAiTargets = ref(new Set<string>());
+  const aiErrorsByTarget = ref<Record<string, string>>({});
+  const sessionResetEpochs = new Map<string, number>();
+  const statusMessage = ref("");
+
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+  let unlistenWatcher: UnlistenFn | null = null;
+  let unlistenEnrichment: UnlistenFn | null = null;
+  let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let mediaQueryList: MediaQueryList | null = null;
+  let mediaChangeHandler: ((ev: MediaQueryListEvent) => void) | null = null;
+  let entriesRequestSeq = 0;
+  let repoSwitchSeq = 0;
+  let recentReposSeq = 0;
+  let contextLoadingSeq = 0;
+  let feedGeneration = 0;
+  const pathRequestSeq = new Map<string, number>();
+  let zoomRequestSeq = 0;
+  let explainRequestSeq = 0;
+
+  // Bounded concurrency queue for lazy file diff loading (path -> forceReload)
+  let activeFileLoads = 0;
+  const highPriorityQueue = new Map<string, boolean>();
+  const normalPriorityQueue = new Map<string, boolean>();
+  const inFlightPaths = new Set<string>();
+
+  const entriesByPath = computed(() => {
+    const map = new Map<string, DiffFileEntry>();
+    for (const entry of entries.value) {
+      map.set(entry.path, entry);
+    }
+    return map;
+  });
+
+  const currentWorkspaceTarget = computed(() =>
+    repoContext.value
+      ? workspaceTargetKey(repoContext.value.rootPath, compareSource.value)
+      : null,
+  );
+
+  const isRunningAi = computed(() =>
+    currentWorkspaceTarget.value
+      ? inFlightAiTargets.value.has(currentWorkspaceTarget.value)
+      : false,
+  );
+
+  const aiError = computed(() =>
+    currentWorkspaceTarget.value
+      ? (aiErrorsByTarget.value[currentWorkspaceTarget.value] ?? null)
+      : null,
+  );
+
+  const activeAiGrouping = computed<AiGroupingResult | null>(() => {
+    const grouping = session.value?.aiGrouping;
+    if (!repoContext.value || !grouping || entries.value.length === 0) {
+      return null;
+    }
+    if (session.value?.targetKey !== compareSourceTargetKey(compareSource.value)) {
+      return null;
+    }
+    const existing = entriesByPath.value;
+    const stages: AiStage[] = [];
+    for (const stage of grouping.stages) {
+      const seenPaths = new Set<string>();
+      const validFiles = stage.files.filter((file) => {
+        if (!existing.has(file.path) || seenPaths.has(file.path)) {
+          return false;
+        }
+        seenPaths.add(file.path);
+        return true;
+      });
+      if (validFiles.length > 0) {
+        stages.push({ ...stage, files: validFiles });
+      }
+    }
+    if (stages.length === 0) {
+      return null;
+    }
+    return { ...grouping, stages };
+  });
+
+  const selectedStageIndex = computed<number>(() => {
+    if (!selectedStageId.value || !activeAiGrouping.value) return -1;
+    return activeAiGrouping.value.stages.findIndex(
+      (s) => s.id === selectedStageId.value,
+    );
+  });
+
+  const selectedStage = computed<AiStage | null>(() =>
+    selectedStageIndex.value >= 0
+      ? (activeAiGrouping.value?.stages[selectedStageIndex.value] ?? null)
+      : null,
+  );
+
+  const selectedStageNumber = computed<number | null>(() =>
+    selectedStageIndex.value >= 0 ? selectedStageIndex.value + 1 : null,
+  );
+
+  const nextStage = computed<AiStage | null>(() => {
+    if (selectedStageIndex.value < 0 || !activeAiGrouping.value) return null;
+    return activeAiGrouping.value.stages[selectedStageIndex.value + 1] ?? null;
+  });
+
+  const scopedEntries = computed<DiffFileEntry[]>(() => {
+    if (!selectedStage.value) return entries.value;
+    const stagePaths = new Set(selectedStage.value.files.map((f) => f.path));
+    return entries.value.filter((e) => stagePaths.has(e.path));
+  });
+
+  const scopedAdditions = computed(() => {
+    if (!selectedStage.value) return totalAdditions.value;
+    return scopedEntries.value.reduce((sum, e) => sum + e.additions, 0);
+  });
+
+  const scopedDeletions = computed(() => {
+    if (!selectedStage.value) return totalDeletions.value;
+    return scopedEntries.value.reduce((sum, e) => sum + e.deletions, 0);
+  });
+
+  function openRightPanel(tab: RightPanelTab) {
+    rightPanelTab.value = tab;
+    isRightPanelOpen.value = true;
+  }
+
+  function toggleRightPanel(tab: RightPanelTab) {
+    if (isRightPanelOpen.value && rightPanelTab.value === tab) {
+      isRightPanelOpen.value = false;
+    } else {
+      rightPanelTab.value = tab;
+      isRightPanelOpen.value = true;
+    }
+  }
+
+  function selectStage(stageId: string | null) {
+    selectedStageId.value = stageId;
+  }
+
+  function toggleStageSelection(stageId: string) {
+    selectedStageId.value = selectedStageId.value === stageId ? null : stageId;
+  }
+
+  const activeScheme = computed(() =>
+    resolveScheme(
+      settings.value.themeMode,
+      settings.value.darkScheme,
+      settings.value.lightScheme,
+      prefersDark.value,
+    ),
+  );
+
+  const reviewedCount = computed(
+    () => entries.value.filter((e) => e.reviewStatus === "reviewed").length,
+  );
+
+  const draftComments = computed(() =>
+    (session.value?.comments ?? []).filter((c) => c.status === "draft"),
+  );
+
+  const sourceLabel = computed(() => {
+    const src = compareSource.value;
+    if (src.kind === "uncommitted") return "Uncommitted";
+    if (src.kind === "commit") return `Commit ${src.sha.slice(0, 7)}`;
+    return `${src.base}..${src.head}`;
+  });
+
+  function notify(message: string) {
+    statusMessage.value = message;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      statusMessage.value = "";
+    }, 3500);
+  }
+
+  function applyThemeAndTypography() {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const scheme = activeScheme.value;
+    root.style.colorScheme =
+      settings.value.themeMode === "system" ? "light dark" : scheme.mode;
+    for (const [key, val] of Object.entries(scheme.tokens)) {
+      root.style.setProperty(key, val);
+    }
+    root.style.setProperty("--font-code", settings.value.fontFamily);
+    root.style.setProperty("--font-code-size", `${settings.value.fontSizePx}px`);
+    root.style.setProperty("--font-code-line-height", String(settings.value.lineHeight));
+    root.style.setProperty("--code-tab-size", String(settings.value.tabSize));
+    root.style.setProperty("--ui-zoom", String(settings.value.uiZoomPercent / 100));
+  }
+
+  async function refreshRecentRepos() {
+    const seq = ++recentReposSeq;
+    try {
+      const valid = await pruneRecentRepos();
+      if (seq !== recentReposSeq) return;
+      if (!sameRecentRepoPaths(settings.value.recentRepos, valid)) {
+        settings.value = { ...settings.value, recentRepos: valid };
+      }
+      if (
+        repoContext.value &&
+        !sameRecentRepoPaths(repoContext.value.recentRepos, valid)
+      ) {
+        repoContext.value = { ...repoContext.value, recentRepos: valid };
+      }
+    } catch {
+      // Non-Tauri preview
+    }
+  }
+
+  async function init() {
+    if (typeof window !== "undefined") {
+      mediaQueryList = window.matchMedia("(prefers-color-scheme: dark)");
+      mediaChangeHandler = (ev: MediaQueryListEvent) => {
+        prefersDark.value = ev.matches;
+        applyThemeAndTypography();
+      };
+      mediaQueryList.addEventListener("change", mediaChangeHandler);
+      window.addEventListener("focus", refreshRecentRepos);
+    }
+
+    try {
+      recentReposSeq += 1;
+      settings.value = normalizeSettings(await getSettings());
+    } catch {
+      // Fallback to defaults if running outside Tauri
+    }
+    applyThemeAndTypography();
+
+    try {
+      unlistenWatcher = await listenRepoChanged(({ repoPath, gitChanged }) => {
+        if (!repoContext.value || repoContext.value.rootPath !== repoPath) {
+          return;
+        }
+        if (compareSource.value.kind !== "uncommitted" && !gitChanged) {
+          return;
+        }
+        if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
+        refreshDebounceTimer = setTimeout(() => {
+          void handleLiveRepoChange(gitChanged);
+        }, 250);
+      });
+    } catch {
+      // Non-Tauri preview
+    }
+
+    try {
+      unlistenEnrichment = await listenDiffSummariesEnriched((payload) => {
+        if (
+          !repoContext.value ||
+          repoContext.value.rootPath !== payload.repoPath ||
+          compareSourceTargetKey(compareSource.value) !== payload.targetKey ||
+          payload.updates.length === 0
+        ) {
+          return;
+        }
+        const byPath = new Map<string, EntryAstSummaryUpdate>();
+        for (const upd of payload.updates) {
+          byPath.set(upd.path, upd);
+        }
+        let anyChanged = false;
+        const nextEntries = entries.value.map((entry) => {
+          const upd = byPath.get(entry.path);
+          if (!upd || upd.contentHash !== entry.contentHash) {
+            return entry;
+          }
+          anyChanged = true;
+          return {
+            ...entry,
+            mechanical: upd.mechanical,
+            changedDefinitions: upd.changedDefinitions,
+          };
+        });
+        if (anyChanged) {
+          entries.value = nextEntries;
+        }
+      });
+    } catch {
+      // Non-Tauri preview
+    }
+
+    // Check URL query params first (multi-window CLI launch), then backend launch target
+    const params = new URLSearchParams(window.location.search);
+    const queryRepo = params.get("repo");
+    const queryRef = params.get("ref");
+    if (queryRepo) {
+      await openRepo(queryRepo, queryRef);
+      return;
+    }
+
+    try {
+      const target = await getLaunchTarget();
+      if (target.repoPath) {
+        await openRepo(target.repoPath, target.initialRefArg);
+      }
+    } catch {
+      // Ready on welcome screen
+    }
+  }
+
+  function dispose() {
+    if (unlistenWatcher) {
+      unlistenWatcher();
+      unlistenWatcher = null;
+    }
+    if (unlistenEnrichment) {
+      unlistenEnrichment();
+      unlistenEnrichment = null;
+    }
+    if (mediaQueryList && mediaChangeHandler) {
+      mediaQueryList.removeEventListener("change", mediaChangeHandler);
+      mediaQueryList = null;
+      mediaChangeHandler = null;
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", refreshRecentRepos);
+    }
+    if (statusTimer) clearTimeout(statusTimer);
+    if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
+  }
+
+  async function handleLiveRepoChange(gitChanged: boolean) {
+    if (!repoContext.value) return;
+    if (gitChanged) {
+      const [commitList, refList] = await Promise.all([
+        loadCommits(repoContext.value.rootPath).catch(() => commits.value),
+        loadRefs(repoContext.value.rootPath).catch(() => refs.value),
+      ]);
+      commits.value = commitList;
+      refs.value = refList;
+    }
+    await refreshEntries(true);
+  }
+
+  function clearLoadedDiffs(onlyCode = false) {
+    feedGeneration += 1;
+    pathRequestSeq.clear();
+    highPriorityQueue.clear();
+    normalPriorityQueue.clear();
+    inFlightPaths.clear();
+    fileDiffsByPath.value = {};
+    if (!onlyCode) {
+      imageDiffsByPath.value = {};
+      visiblePaths.clear();
+    }
+    loadingPaths.value = new Set();
+    fileErrorsByPath.value = {};
+  }
+
+  function setPathVisible(path: string, visible: boolean) {
+    if (visible) {
+      visiblePaths.add(path);
+    } else {
+      visiblePaths.delete(path);
+    }
+  }
+
+  function reloadVisibleFiles(onlyCode = false) {
+    const targets = new Set<string>(visiblePaths);
+    if (selectedFilePath.value) {
+      targets.add(selectedFilePath.value);
+    }
+    for (const path of targets) {
+      const entry = entriesByPath.value.get(path);
+      if (!entry) continue;
+      if (onlyCode && entry.isImage) continue;
+      ensureFileLoaded(path, { forceReload: true, priority: "normal" });
+    }
+  }
+
+  async function openRepo(path: string, refArg?: string | null) {
+    const switchId = ++repoSwitchSeq;
+    const loadToken = ++contextLoadingSeq;
+    const repoName = path.replace(/\/+$/, "").split("/").pop() || path;
+    loadingContextLabel.value = `Открытие ${repoName}…`;
+    isLoadingEntries.value = true;
+    try {
+      const [ctx, parsedSource] = await invokeOpenRepo(path, refArg);
+      if (switchId !== repoSwitchSeq) return;
+
+      recentReposSeq += 1;
+      repoContext.value = ctx;
+      settings.value = { ...settings.value, recentRepos: ctx.recentRepos };
+      compareSource.value = parsedSource ?? { kind: "uncommitted" };
+      entries.value = [];
+      feedResetVersion.value += 1;
+      session.value = null;
+      totalAdditions.value = 0;
+      totalDeletions.value = 0;
+      commits.value = [];
+      refs.value = [];
+      selectedFilePath.value = null;
+      selectedStageId.value = null;
+      svgCodeViewPaths.value = new Set();
+      markdownPreviewPaths.value = new Set();
+      explanationsByFile.value = {};
+      clearLoadedDiffs();
+      loadingContextLabel.value = `Сканирование изменений (${ctx.displayName})…`;
+
+      // Load commits and refs in parallel with diff entries so git log doesn't block diff display
+      const metaPromise = Promise.all([
+        loadCommits(ctx.rootPath).catch(() => []),
+        loadRefs(ctx.rootPath).catch(() => []),
+      ]).then(([commitList, refList]) => {
+        if (switchId !== repoSwitchSeq) return;
+        commits.value = commitList;
+        refs.value = refList;
+      });
+
+      await refreshEntries(false);
+      if (loadToken === contextLoadingSeq) {
+        loadingContextLabel.value = null;
+      }
+      if (switchId === repoSwitchSeq && loadToken === contextLoadingSeq) {
+        maybeAutoRunAiGrouping();
+      }
+      await metaPromise;
+    } catch (err) {
+      if (switchId === repoSwitchSeq) {
+        if (loadToken === contextLoadingSeq) {
+          loadingContextLabel.value = null;
+        }
+        void refreshRecentRepos();
+        notify(`Ошибка открытия репозитория: ${formatError(err)}`);
+      }
+    } finally {
+      if (switchId === repoSwitchSeq) {
+        if (loadToken === contextLoadingSeq) {
+          loadingContextLabel.value = null;
+        }
+        isLoadingEntries.value = false;
+      }
+    }
+  }
+
+  async function browseAndOpenRepo() {
+    const dir = await pickRepoDirectory();
+    if (dir) {
+      await openRepo(dir);
+    }
+  }
+
+  async function setCompareSource(source: CompareSource) {
+    const loadToken = ++contextLoadingSeq;
+    const label =
+      source.kind === "uncommitted"
+        ? "Загрузка Uncommitted…"
+        : source.kind === "commit"
+          ? `Загрузка коммита ${source.sha.slice(0, 7)}…`
+          : `Сравнение ${source.base}..${source.head}…`;
+    compareSource.value = source;
+    entries.value = [];
+    feedResetVersion.value += 1;
+    session.value = null;
+    totalAdditions.value = 0;
+    totalDeletions.value = 0;
+    selectedFilePath.value = null;
+    selectedStageId.value = null;
+    svgCodeViewPaths.value = new Set();
+    markdownPreviewPaths.value = new Set();
+    explanationsByFile.value = {};
+    clearLoadedDiffs();
+    loadingContextLabel.value = label;
+    try {
+      await refreshEntries(false);
+      if (loadToken === contextLoadingSeq) {
+        maybeAutoRunAiGrouping();
+      }
+    } finally {
+      if (loadToken === contextLoadingSeq) {
+        loadingContextLabel.value = null;
+      }
+    }
+  }
+
+  async function refreshEntries(preserveSelection: boolean) {
+    if (!repoContext.value) return;
+    const reqId = ++entriesRequestSeq;
+    const prevEntriesByPath = new Map(entries.value.map((e) => [e.path, e]));
+    isLoadingEntries.value = true;
+    try {
+      const res = await loadDiffEntries(repoContext.value.rootPath, compareSource.value);
+      if (reqId !== entriesRequestSeq) return;
+      entries.value = res.entries;
+      session.value = res.session;
+      totalAdditions.value = res.totalAdditions;
+      totalDeletions.value = res.totalDeletions;
+      if (selectedStageId.value && !selectedStage.value) {
+        selectedStageId.value = null;
+      }
+
+      const nextPaths = new Set(res.entries.map((e) => e.path));
+
+      if (!preserveSelection) {
+        clearLoadedDiffs();
+        selectedFilePath.value = null;
+        return;
+      }
+
+      // Prune removed files from per-file caches
+      const prunedFileDiffs: Record<string, FileDiffDetail> = {};
+      for (const [p, detail] of Object.entries(fileDiffsByPath.value)) {
+        if (nextPaths.has(p)) prunedFileDiffs[p] = detail;
+      }
+      fileDiffsByPath.value = prunedFileDiffs;
+
+      const prunedImageDiffs: Record<string, ImageDiffDetail> = {};
+      for (const [p, img] of Object.entries(imageDiffsByPath.value)) {
+        if (nextPaths.has(p)) prunedImageDiffs[p] = img;
+      }
+      imageDiffsByPath.value = prunedImageDiffs;
+
+      if (selectedFilePath.value && !nextPaths.has(selectedFilePath.value)) {
+        selectedFilePath.value = res.entries[0]?.path ?? null;
+      } else if (!selectedFilePath.value && res.entries.length > 0) {
+        const firstUnreviewed = res.entries.find((e) => e.reviewStatus !== "reviewed");
+        selectedFilePath.value = (firstUnreviewed ?? res.entries[0]).path;
+      }
+
+      // Incrementally reload only cached or visible files whose content or status changed
+      const pathsToCheck = new Set<string>([
+        ...Object.keys(prunedFileDiffs),
+        ...Object.keys(prunedImageDiffs),
+        ...visiblePaths,
+      ]);
+      if (selectedFilePath.value) {
+        pathsToCheck.add(selectedFilePath.value);
+      }
+
+      for (const path of pathsToCheck) {
+        const nextEntry = entriesByPath.value.get(path);
+        if (!nextEntry) continue;
+        const prevEntry = prevEntriesByPath.get(path);
+        const alreadyLoaded =
+          path in prunedFileDiffs || path in prunedImageDiffs;
+        const changed =
+          !prevEntry ||
+          prevEntry.contentHash !== nextEntry.contentHash ||
+          prevEntry.reviewStatus !== nextEntry.reviewStatus ||
+          prevEntry.isLarge !== nextEntry.isLarge;
+        if (!alreadyLoaded || changed) {
+          ensureFileLoaded(path, { forceReload: true });
+        }
+      }
+    } catch (err) {
+      if (reqId === entriesRequestSeq) {
+        notify(`Ошибка загрузки диффа: ${formatError(err)}`);
+      }
+    } finally {
+      if (reqId === entriesRequestSeq) {
+        isLoadingEntries.value = false;
+      }
+    }
+  }
+
+  async function executeFileLoad(path: string): Promise<void> {
+    if (!repoContext.value) return;
+    const entry = entriesByPath.value.get(path);
+    if (!entry) return;
+
+    const gen = feedGeneration;
+    const seq = (pathRequestSeq.get(path) ?? 0) + 1;
+    pathRequestSeq.set(path, seq);
+
+    inFlightPaths.add(path);
+    const nextLoading = new Set(loadingPaths.value);
+    nextLoading.add(path);
+    loadingPaths.value = nextLoading;
+
+    if (path in fileErrorsByPath.value) {
+      const copy = { ...fileErrorsByPath.value };
+      delete copy[path];
+      fileErrorsByPath.value = copy;
+    }
+
+    try {
+      const shouldLoadAsImage =
+        entry.isImage && !svgCodeViewPaths.value.has(entry.path);
+      if (shouldLoadAsImage) {
+        const img = await loadImageDiff(
+          repoContext.value.rootPath,
+          compareSource.value,
+          entry.path,
+          sinceLastReviewPaths.value.has(entry.path),
+        );
+        if (gen !== feedGeneration || pathRequestSeq.get(path) !== seq) return;
+        imageDiffsByPath.value = {
+          ...imageDiffsByPath.value,
+          [path]: markRaw(img),
+        };
+      } else {
+        const detail = await loadFileDiff({
+          repoPath: repoContext.value.rootPath,
+          source: compareSource.value,
+          path: entry.path,
+          engine: settings.value.diffEngine,
+          ignoreWhitespace: settings.value.ignoreWhitespace,
+          forceFullView: forcedFullViewPaths.value.has(entry.path),
+          sinceLastReview: sinceLastReviewPaths.value.has(entry.path),
+        });
+        if (gen !== feedGeneration || pathRequestSeq.get(path) !== seq) return;
+        fileDiffsByPath.value = {
+          ...fileDiffsByPath.value,
+          [path]: markRaw(detail),
+        };
+      }
+    } catch (err) {
+      if (gen === feedGeneration && pathRequestSeq.get(path) === seq) {
+        fileErrorsByPath.value = {
+          ...fileErrorsByPath.value,
+          [path]: formatError(err),
+        };
+      }
+    } finally {
+      if (gen === feedGeneration && pathRequestSeq.get(path) === seq) {
+        inFlightPaths.delete(path);
+        const updated = new Set(loadingPaths.value);
+        updated.delete(path);
+        loadingPaths.value = updated;
+      }
+    }
+  }
+
+  function dequeueNextFileLoad(): {
+    path: string;
+    forceReload: boolean;
+    priority: LoadPriority;
+  } | null {
+    const highEntry = highPriorityQueue.entries().next();
+    if (!highEntry.done) {
+      const [path, forceReload] = highEntry.value;
+      highPriorityQueue.delete(path);
+      return { path, forceReload, priority: "high" };
+    }
+    const normalEntry = normalPriorityQueue.entries().next();
+    if (!normalEntry.done) {
+      const [path, forceReload] = normalEntry.value;
+      normalPriorityQueue.delete(path);
+      return { path, forceReload, priority: "normal" };
+    }
+    return null;
+  }
+
+  function drainFileLoadQueue() {
+    while (activeFileLoads < MAX_CONCURRENT_FILE_LOADS) {
+      const item = dequeueNextFileLoad();
+      if (!item) break;
+
+      if (
+        !item.forceReload &&
+        item.priority === "normal" &&
+        !visiblePaths.has(item.path) &&
+        selectedFilePath.value !== item.path
+      ) {
+        continue;
+      }
+
+      activeFileLoads += 1;
+      void executeFileLoad(item.path).finally(() => {
+        activeFileLoads = Math.max(0, activeFileLoads - 1);
+        drainFileLoadQueue();
+      });
+    }
+  }
+
+  function ensureFileLoaded(
+    path: string,
+    options?: {
+      forceReload?: boolean;
+      priority?: LoadPriority;
+    },
+  ): void {
+    if (!repoContext.value) return;
+    const entry = entriesByPath.value.get(path);
+    if (!entry) return;
+
+    const forceReload = Boolean(options?.forceReload);
+    const priority: LoadPriority = options?.priority ?? "normal";
+
+    const shouldLoadAsImage =
+      entry.isImage && !svgCodeViewPaths.value.has(path);
+    const alreadyLoaded = shouldLoadAsImage
+      ? path in imageDiffsByPath.value
+      : path in fileDiffsByPath.value;
+    if (!forceReload && (alreadyLoaded || inFlightPaths.has(path))) {
+      return;
+    }
+
+    if (priority === "high") {
+      const prevNormal = normalPriorityQueue.get(path) ?? false;
+      normalPriorityQueue.delete(path);
+      const prevHigh = highPriorityQueue.get(path) ?? false;
+      highPriorityQueue.set(path, forceReload || prevHigh || prevNormal);
+    } else if (highPriorityQueue.has(path)) {
+      if (forceReload) {
+        highPriorityQueue.set(path, true);
+      }
+    } else {
+      const prevNormal = normalPriorityQueue.get(path) ?? false;
+      normalPriorityQueue.set(path, forceReload || prevNormal);
+    }
+    drainFileLoadQueue();
+  }
+
+  function syncCachedDiffsAfterReviewChange(paths: string[]) {
+    let nextFileDiffs: Record<string, FileDiffDetail> | null = null;
+    let nextImageDiffs: Record<string, ImageDiffDetail> | null = null;
+
+    for (const p of paths) {
+      const detail = fileDiffsByPath.value[p];
+      if (detail && (detail.isShowingSinceLastReview || detail.canShowSinceLastReview)) {
+        if (!nextFileDiffs) nextFileDiffs = { ...fileDiffsByPath.value };
+        if (detail.isShowingSinceLastReview) {
+          delete nextFileDiffs[p];
+        } else {
+          nextFileDiffs[p] = markRaw({
+            ...detail,
+            canShowSinceLastReview: false,
+            isShowingSinceLastReview: false,
+          });
+        }
+      }
+      const img = imageDiffsByPath.value[p];
+      if (img && (img.isShowingSinceLastReview || img.canShowSinceLastReview)) {
+        if (!nextImageDiffs) nextImageDiffs = { ...imageDiffsByPath.value };
+        if (img.isShowingSinceLastReview) {
+          delete nextImageDiffs[p];
+        } else {
+          nextImageDiffs[p] = markRaw({
+            ...img,
+            canShowSinceLastReview: false,
+            isShowingSinceLastReview: false,
+          });
+        }
+      }
+    }
+
+    if (nextFileDiffs) fileDiffsByPath.value = nextFileDiffs;
+    if (nextImageDiffs) imageDiffsByPath.value = nextImageDiffs;
+  }
+
+  async function toggleFileReviewed(path: string): Promise<boolean | null> {
+    const entry = entriesByPath.value.get(path);
+    if (!entry) return null;
+    const nextReviewed = entry.reviewStatus !== "reviewed";
+    const ok = await setPathsReviewed([path], nextReviewed);
+    return ok ? nextReviewed : null;
+  }
+
+  async function setPathsReviewed(
+    paths: string[],
+    reviewed: boolean,
+  ): Promise<boolean> {
+    if (!repoContext.value) return false;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const entryPaths = new Set(entries.value.map((e) => e.path));
+    const targetPaths = Array.from(new Set(paths)).filter((p) =>
+      entryPaths.has(p),
+    );
+    if (targetPaths.length === 0) return false;
+
+    try {
+      const updatedSession =
+        targetPaths.length === 1
+          ? await setFileReviewed(
+              reqRepoPath,
+              reqSource,
+              targetPaths[0],
+              reviewed,
+            )
+          : await setFilesReviewed(
+              reqRepoPath,
+              reqSource,
+              targetPaths,
+              reviewed,
+            );
+      if (currentWorkspaceTarget.value !== reqTargetKey) return false;
+      session.value = updatedSession;
+      const targetSet = new Set(targetPaths);
+      entries.value = entries.value.map((item) =>
+        targetSet.has(item.path)
+          ? {
+              ...item,
+              reviewStatus: reviewed ? "reviewed" : "unreviewed",
+              autoAccepted: false,
+            }
+          : item,
+      );
+      if (reviewed) {
+        for (const p of targetPaths) {
+          sinceLastReviewPaths.value.delete(p);
+        }
+      }
+      syncCachedDiffsAfterReviewChange(targetPaths);
+      if (targetPaths.length > 1) {
+        notify(
+          reviewed
+            ? `Отмечено просмотренными: ${targetPaths.length}`
+            : `Снята отметка с файлов: ${targetPaths.length}`,
+        );
+      }
+      return true;
+    } catch (err) {
+      notify(`Не удалось обновить статус файлов: ${formatError(err)}`);
+      return false;
+    }
+  }
+
+  async function updateSettings(next: AppSettings) {
+    const prevAutoRun = settings.value.aiCli.autoRunOnLoad;
+    try {
+      settings.value = normalizeSettings(await saveSettings(next));
+      applyThemeAndTypography();
+      if (repoContext.value) {
+        clearLoadedDiffs(true);
+        await refreshEntries(true);
+        if (!prevAutoRun && settings.value.aiCli.autoRunOnLoad) {
+          maybeAutoRunAiGrouping();
+        }
+      }
+      const autoCount = entries.value.filter(
+        (e) => e.autoAccepted && e.reviewStatus === "reviewed",
+      ).length;
+      notify(
+        autoCount > 0
+          ? `Настройки сохранены · автопринято: ${autoCount}`
+          : "Настройки сохранены",
+      );
+    } catch (err) {
+      notify(`Ошибка сохранения настроек: ${formatError(err)}`);
+    }
+  }
+
+  function patchSettings(patch: Partial<AppSettings>) {
+    settings.value = { ...settings.value, ...patch };
+    void saveSettings(settings.value).catch(() => {});
+  }
+
+  async function setDiffEngine(engine: DiffEngineMode) {
+    if (settings.value.diffEngine === engine) return;
+    patchSettings({ diffEngine: engine });
+    clearLoadedDiffs(true);
+    reloadVisibleFiles(true);
+  }
+
+  async function setViewMode(mode: ViewMode) {
+    if (settings.value.viewMode === mode) return;
+    patchSettings({ viewMode: mode });
+  }
+
+  async function setUiZoom(nextPercent: number) {
+    const clamped = Math.min(200, Math.max(75, Math.round(nextPercent)));
+    if (settings.value.uiZoomPercent === clamped) return;
+    const reqId = ++zoomRequestSeq;
+    const next: AppSettings = { ...settings.value, uiZoomPercent: clamped };
+    settings.value = next;
+    applyThemeAndTypography();
+    try {
+      const saved = await saveSettings(next);
+      if (reqId === zoomRequestSeq) {
+        settings.value = saved;
+        applyThemeAndTypography();
+      }
+    } catch {
+      // Non-Tauri preview
+    }
+    notify(`Масштаб интерфейса: ${clamped}%`);
+  }
+
+  async function stepUiZoom(direction: 1 | -1) {
+    const current = settings.value.uiZoomPercent;
+    const target =
+      direction === 1
+        ? UI_ZOOM_STEPS.find((step) => step > current)
+        : [...UI_ZOOM_STEPS].reverse().find((step) => step < current);
+    if (target === undefined) return;
+    await setUiZoom(target);
+  }
+
+  function toggleIgnoreWhitespace() {
+    patchSettings({ ignoreWhitespace: !settings.value.ignoreWhitespace });
+    clearLoadedDiffs(true);
+    reloadVisibleFiles(true);
+  }
+
+  function toggleCollapseImports() {
+    patchSettings({ collapseImports: !settings.value.collapseImports });
+  }
+
+  function toggleWordWrap() {
+    patchSettings({ wordWrap: !settings.value.wordWrap });
+  }
+
+  function toggleSvgCodeView(path: string) {
+    const next = new Set(svgCodeViewPaths.value);
+    if (next.has(path)) {
+      next.delete(path);
+    } else {
+      next.add(path);
+    }
+    svgCodeViewPaths.value = next;
+    ensureFileLoaded(path, { forceReload: true, priority: "high" });
+  }
+
+  function toggleMarkdownPreview(path: string) {
+    const next = new Set(markdownPreviewPaths.value);
+    if (next.has(path)) {
+      next.delete(path);
+    } else {
+      next.add(path);
+      ensureFileLoaded(path, { priority: "high" });
+    }
+    markdownPreviewPaths.value = next;
+  }
+
+  async function explainFileChange(
+    path: string,
+    options?: {
+      startLine?: number | null;
+      endLine?: number | null;
+      snippet?: string | null;
+      forceRefresh?: boolean;
+    },
+  ) {
+    if (!repoContext.value) return;
+    const entry = entriesByPath.value.get(path);
+    if (!entry) return;
+
+    const startLine = options?.startLine ?? null;
+    const endLine = options?.endLine ?? null;
+    const snippet = options?.snippet ?? null;
+    const rangeTag =
+      startLine != null
+        ? endLine != null && endLine !== startLine
+          ? `${startLine}-${endLine}`
+          : `${startLine}`
+        : "file";
+    const key = `${path}:${entry.contentHash}:${rangeTag}`;
+    const label =
+      startLine != null
+        ? endLine != null && endLine !== startLine
+          ? `Строки ${startLine}–${endLine}`
+          : `Строка ${startLine}`
+        : null;
+
+    const existing = explanationsByFile.value[path];
+    if (
+      !options?.forceRefresh &&
+      existing &&
+      existing.key === key &&
+      (existing.loading || existing.result)
+    ) {
+      if (existing.result && existing.collapsed) {
+        explanationsByFile.value = {
+          ...explanationsByFile.value,
+          [path]: { ...existing, collapsed: false },
+        };
+      }
+      return;
+    }
+
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const requestId = ++explainRequestSeq;
+
+    const setState = (
+      patch: Pick<FileExplanationState, "loading" | "result" | "error">,
+    ) => {
+      explanationsByFile.value = {
+        ...explanationsByFile.value,
+        [path]: {
+          key,
+          requestId,
+          label,
+          startLine,
+          endLine,
+          snippet,
+          collapsed: false,
+          ...patch,
+        },
+      };
+    };
+
+    setState({
+      loading: true,
+      result: existing?.key === key ? existing.result : null,
+      error: null,
+    });
+
+    try {
+      const result = await runAiExplain({
+        repoPath: reqRepoPath,
+        source: reqSource,
+        path,
+        startLine,
+        endLine,
+        snippet,
+      });
+      if (
+        currentWorkspaceTarget.value !== reqTargetKey ||
+        explanationsByFile.value[path]?.requestId !== requestId
+      ) {
+        return;
+      }
+      setState({ loading: false, result, error: null });
+    } catch (err) {
+      if (
+        currentWorkspaceTarget.value !== reqTargetKey ||
+        explanationsByFile.value[path]?.requestId !== requestId
+      ) {
+        return;
+      }
+      setState({ loading: false, result: null, error: formatError(err) });
+    }
+  }
+
+  function toggleExplanationCollapsed(path: string) {
+    const existing = explanationsByFile.value[path];
+    if (!existing) return;
+    explanationsByFile.value = {
+      ...explanationsByFile.value,
+      [path]: { ...existing, collapsed: !existing.collapsed },
+    };
+  }
+
+  function closeExplanation(path: string) {
+    if (!(path in explanationsByFile.value)) return;
+    const copy = { ...explanationsByFile.value };
+    delete copy[path];
+    explanationsByFile.value = copy;
+  }
+
+  async function openFileInEditor(path: string, line?: number | null) {
+    if (!repoContext.value) return;
+    try {
+      await invokeOpenInEditor(repoContext.value.rootPath, path, line ?? null);
+    } catch (err) {
+      notify(formatError(err));
+    }
+  }
+
+  async function copyFileLocation(path: string, line?: number | null) {
+    const text = line != null ? `${path}:${line}` : path;
+    try {
+      await copyTextToClipboard(text);
+      notify(`Скопировано: ${text}`);
+    } catch (err) {
+      notify(`Не удалось скопировать: ${formatError(err)}`);
+    }
+  }
+
+  function revealMechanicalDiff(path: string) {
+    expandedMechanicalPaths.value.add(path);
+  }
+
+  async function forceShowLargeFile(path: string) {
+    forcedFullViewPaths.value.add(path);
+    await ensureFileLoaded(path, { forceReload: true, priority: "high" });
+  }
+
+  async function toggleSinceLastReview(path: string) {
+    if (sinceLastReviewPaths.value.has(path)) {
+      sinceLastReviewPaths.value.delete(path);
+    } else {
+      sinceLastReviewPaths.value.add(path);
+    }
+    await ensureFileLoaded(path, { forceReload: true, priority: "high" });
+  }
+
+  async function saveReviewComment(comment: ReviewComment) {
+    if (!repoContext.value) return;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    try {
+      const updated = await upsertComment(reqRepoPath, reqSource, comment);
+      if (currentWorkspaceTarget.value !== reqTargetKey) return;
+      session.value = updated;
+      notify("Комментарий сохранён");
+    } catch (err) {
+      notify(`Ошибка сохранения комментария: ${formatError(err)}`);
+    }
+  }
+
+  async function deleteReviewComment(commentId: string) {
+    if (!repoContext.value) return;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    try {
+      const updated = await deleteComment(reqRepoPath, reqSource, commentId);
+      if (currentWorkspaceTarget.value !== reqTargetKey) return;
+      session.value = updated;
+      notify("Комментарий удалён");
+    } catch (err) {
+      notify(`Ошибка удаления комментария: ${formatError(err)}`);
+    }
+  }
+
+  async function updateCommentsStatus(commentIds: string[], status: CommentStatus) {
+    if (!repoContext.value || commentIds.length === 0) return;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    try {
+      const updated = await invokeUpdateCommentsStatus(
+        reqRepoPath,
+        reqSource,
+        commentIds,
+        status,
+      );
+      if (currentWorkspaceTarget.value !== reqTargetKey) return;
+      session.value = updated;
+    } catch (err) {
+      notify(`Ошибка обновления комментариев: ${formatError(err)}`);
+    }
+  }
+
+  async function clearComments() {
+    if (!repoContext.value || (session.value?.comments.length ?? 0) === 0) return;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    try {
+      const updated = await invokeClearComments(reqRepoPath, reqSource);
+      if (currentWorkspaceTarget.value !== reqTargetKey) return;
+      session.value = updated;
+      notify("Комментарии сброшены");
+    } catch (err) {
+      notify(`Ошибка сброса комментариев: ${formatError(err)}`);
+    }
+  }
+
+  async function resetSession() {
+    if (!repoContext.value) return;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    sessionResetEpochs.set(
+      reqTargetKey,
+      (sessionResetEpochs.get(reqTargetKey) ?? 0) + 1,
+    );
+    if (reqTargetKey in aiErrorsByTarget.value) {
+      const nextErrors = { ...aiErrorsByTarget.value };
+      delete nextErrors[reqTargetKey];
+      aiErrorsByTarget.value = nextErrors;
+    }
+    try {
+      const reset = await resetReviewSession(reqRepoPath, reqSource);
+      if (currentWorkspaceTarget.value !== reqTargetKey) return;
+      session.value = reset;
+      selectedStageId.value = null;
+      sinceLastReviewPaths.value = new Set();
+      expandedMechanicalPaths.value = new Set();
+      svgCodeViewPaths.value = new Set();
+      markdownPreviewPaths.value = new Set();
+      explanationsByFile.value = {};
+      clearLoadedDiffs();
+      feedResetVersion.value += 1;
+      await refreshEntries(false);
+      notify("Сессия ревью сброшена");
+    } catch (err) {
+      notify(`Ошибка сброса сессии: ${formatError(err)}`);
+    }
+  }
+
+  function maybeAutoRunAiGrouping() {
+    if (
+      !settings.value.aiCli.autoRunOnLoad ||
+      !repoContext.value ||
+      entries.value.length === 0
+    ) {
+      return;
+    }
+    openRightPanel("ai");
+    if (!activeAiGrouping.value && !isRunningAi.value) {
+      void triggerAiGrouping();
+    }
+  }
+
+  async function triggerAiGrouping(): Promise<AiGroupingResult | null> {
+    if (!repoContext.value || entries.value.length === 0) return null;
+    const reqRepoPath = repoContext.value.rootPath;
+    const reqSource = compareSource.value;
+    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    if (inFlightAiTargets.value.has(reqTargetKey)) return null;
+
+    const reqEpoch = sessionResetEpochs.get(reqTargetKey) ?? 0;
+    const reqEntries = entries.value;
+    const includeFullDiff = settings.value.aiCli.includeFullDiff;
+
+    const nextInFlight = new Set(inFlightAiTargets.value);
+    nextInFlight.add(reqTargetKey);
+    inFlightAiTargets.value = nextInFlight;
+
+    if (reqTargetKey in aiErrorsByTarget.value) {
+      const nextErrors = { ...aiErrorsByTarget.value };
+      delete nextErrors[reqTargetKey];
+      aiErrorsByTarget.value = nextErrors;
+    }
+
+    try {
+      const result = await runAiGrouping(
+        reqRepoPath,
+        reqSource,
+        reqEntries,
+        includeFullDiff,
+      );
+      const isSameEpoch = (sessionResetEpochs.get(reqTargetKey) ?? 0) === reqEpoch;
+      if (
+        currentWorkspaceTarget.value === reqTargetKey &&
+        isSameEpoch &&
+        session.value
+      ) {
+        session.value = { ...session.value, aiGrouping: result };
+        if (selectedStageId.value && !selectedStage.value) {
+          selectedStageId.value = null;
+        }
+        const stageCount =
+          activeAiGrouping.value?.stages.length ?? result.stages.length;
+        notify(`НейроГруппировка готова (этапов: ${stageCount})`);
+      }
+      return result;
+    } catch (err) {
+      const isSameEpoch = (sessionResetEpochs.get(reqTargetKey) ?? 0) === reqEpoch;
+      if (isSameEpoch) {
+        aiErrorsByTarget.value = {
+          ...aiErrorsByTarget.value,
+          [reqTargetKey]: formatError(err),
+        };
+      }
+      return null;
+    } finally {
+      if (inFlightAiTargets.value.has(reqTargetKey)) {
+        const updated = new Set(inFlightAiTargets.value);
+        updated.delete(reqTargetKey);
+        inFlightAiTargets.value = updated;
+      }
+    }
+  }
+
+  return {
+    settings,
+    activeScheme,
+    repoContext,
+    compareSource,
+    sourceLabel,
+    commits,
+    refs,
+    entries,
+    scopedEntries,
+    totalAdditions,
+    totalDeletions,
+    scopedAdditions,
+    scopedDeletions,
+    session,
+    activeAiGrouping,
+    isRightPanelOpen,
+    rightPanelTab,
+    selectedStageId,
+    selectedStage,
+    selectedStageNumber,
+    nextStage,
+    selectedFilePath,
+    feedResetVersion,
+    fileDiffsByPath,
+    imageDiffsByPath,
+    loadingPaths,
+    fileErrorsByPath,
+    reviewedCount,
+    draftComments,
+    expandedMechanicalPaths,
+    svgCodeViewPaths,
+    markdownPreviewPaths,
+    explanationsByFile,
+    hideReviewed,
+    hideAutoAccepted,
+    onlyUpdated,
+    onlyWithComments,
+    searchQuery,
+    isLoadingEntries,
+    loadingContextLabel,
+    isRunningAi,
+    aiError,
+    statusMessage,
+    notify,
+    init,
+    dispose,
+    openRepo,
+    browseAndOpenRepo,
+    setCompareSource,
+    refreshEntries,
+    ensureFileLoaded,
+    setPathVisible,
+    toggleFileReviewed,
+    setPathsReviewed,
+    updateSettings,
+    setDiffEngine,
+    setViewMode,
+    setUiZoom,
+    stepUiZoom,
+    toggleIgnoreWhitespace,
+    toggleCollapseImports,
+    toggleWordWrap,
+    toggleSvgCodeView,
+    toggleMarkdownPreview,
+    explainFileChange,
+    toggleExplanationCollapsed,
+    closeExplanation,
+    openFileInEditor,
+    copyFileLocation,
+    revealMechanicalDiff,
+    forceShowLargeFile,
+    toggleSinceLastReview,
+    saveReviewComment,
+    deleteReviewComment,
+    updateCommentsStatus,
+    clearComments,
+    resetSession,
+    openRightPanel,
+    toggleRightPanel,
+    selectStage,
+    toggleStageSelection,
+    triggerAiGrouping,
+  };
+}

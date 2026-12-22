@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# CLI launcher for diffreview: diffreview [path] [ref]
+TARGET_PATH="${1:-$(pwd)}"
+TARGET_REF="${2:-}"
+
+if [ -d "$TARGET_PATH" ] || [ -f "$TARGET_PATH" ]; then
+  TARGET_PATH="$(cd "$(dirname "$TARGET_PATH")" && pwd)/$(basename "$TARGET_PATH")"
+  if [ -d "$TARGET_PATH" ]; then
+    TARGET_PATH="$(cd "$TARGET_PATH" && pwd)"
+  fi
+fi
+
+APP_BUNDLE="/Applications/diffreview.app/Contents/MacOS/diffreview"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOCAL_RELEASE="$SCRIPT_DIR/../src-tauri/target/release/diffreview"
+LOCAL_DEBUG="$SCRIPT_DIR/../src-tauri/target/debug/diffreview"
+
+if [ -x "$APP_BUNDLE" ]; then
+  BIN="$APP_BUNDLE"
+elif [ -x "$LOCAL_RELEASE" ]; then
+  BIN="$LOCAL_RELEASE"
+elif [ -x "$LOCAL_DEBUG" ]; then
+  BIN="$LOCAL_DEBUG"
+else
+  echo "diffreview binary not found. Build with 'pnpm tauri build' or install diffreview.app." >&2
+  exit 1
+fi
+
+if [ -n "$TARGET_REF" ]; then
+  exec "$BIN" "$TARGET_PATH" "$TARGET_REF"
+else
+  exec "$BIN" "$TARGET_PATH"
+fi

@@ -1,0 +1,355 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+
+import { formatError, searchDiffText } from "../api/tauri";
+import type {
+  CompareSource,
+  DiffSearchMatch,
+  DiffSearchResponse,
+} from "../types/ipc";
+
+const props = defineProps<{
+  open: boolean;
+  repoPath: string;
+  source: CompareSource;
+  scopePaths: string[] | null;
+}>();
+
+const emit = defineEmits<{
+  close: [];
+  jumpToMatch: [match: DiffSearchMatch];
+}>();
+
+const inputRef = ref<HTMLInputElement | null>(null);
+const query = ref("");
+const isSearching = ref(false);
+const error = ref<string | null>(null);
+const response = ref<DiffSearchResponse | null>(null);
+const activeIndex = ref(0);
+const listExpanded = ref(true);
+
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let searchSeq = 0;
+
+const matches = computed(() => response.value?.matches ?? []);
+
+const highlightedMatches = computed(() =>
+  matches.value.map((match) => {
+    const start = Math.max(0, Math.min(match.matchStartCol, match.text.length));
+    const end = Math.max(start, Math.min(match.matchEndCol, match.text.length));
+    return {
+      match,
+      before: match.text.slice(0, start),
+      hit: match.text.slice(start, end),
+      after: match.text.slice(end),
+    };
+  }),
+);
+
+function focusInput() {
+  void nextTick(() => {
+    inputRef.value?.focus();
+    inputRef.value?.select();
+  });
+}
+
+function cancelPendingSearch() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  searchSeq += 1;
+  isSearching.value = false;
+}
+
+onUnmounted(() => {
+  cancelPendingSearch();
+});
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) {
+      focusInput();
+      const trimmed = query.value.trim();
+      if (trimmed) {
+        void runSearch(trimmed);
+      }
+    } else {
+      cancelPendingSearch();
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  [query, () => props.repoPath, () => props.source, () => props.scopePaths],
+  ([q]) => {
+    if (!props.open) {
+      cancelPendingSearch();
+      return;
+    }
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const trimmed = q.trim();
+    if (!trimmed) {
+      cancelPendingSearch();
+      error.value = null;
+      response.value = null;
+      activeIndex.value = 0;
+      return;
+    }
+    debounceTimer = setTimeout(() => {
+      if (props.open) {
+        void runSearch(trimmed);
+      }
+    }, 150);
+  },
+);
+
+async function runSearch(trimmed: string) {
+  if (!props.open) return;
+  const seq = ++searchSeq;
+  isSearching.value = true;
+  error.value = null;
+  try {
+    const res = await searchDiffText(
+      props.repoPath,
+      props.source,
+      trimmed,
+      props.scopePaths,
+    );
+    if (seq !== searchSeq || !props.open) return;
+    response.value = res;
+    activeIndex.value = 0;
+    if (res.matches.length > 0) {
+      emit("jumpToMatch", res.matches[0]);
+    }
+  } catch (err) {
+    if (seq !== searchSeq || !props.open) return;
+    error.value = formatError(err);
+    response.value = null;
+  } finally {
+    if (seq === searchSeq) {
+      isSearching.value = false;
+    }
+  }
+}
+
+defineExpose({ focusInput });
+
+function stepMatch(delta: 1 | -1) {
+  if (matches.value.length === 0) return;
+  activeIndex.value =
+    (activeIndex.value + delta + matches.value.length) % matches.value.length;
+  emit("jumpToMatch", matches.value[activeIndex.value]);
+}
+
+function selectMatch(idx: number) {
+  const target = matches.value[idx];
+  if (!target) return;
+  activeIndex.value = idx;
+  emit("jumpToMatch", target);
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    emit("close");
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    stepMatch(event.shiftKey ? -1 : 1);
+  }
+}
+</script>
+
+<template>
+  <section
+    v-if="open"
+    class="diff-search-bar"
+    aria-label="Поиск по тексту диффа"
+  >
+    <div class="search-row">
+      <input
+        ref="inputRef"
+        v-model="query"
+        type="search"
+        class="search-field mono"
+        placeholder="Поиск по тексту диффа… (Enter / Shift+Enter)"
+        aria-label="Текст для поиска в диффе"
+        @keydown="onKeyDown"
+      />
+
+      <span v-if="isSearching" class="spinner spinner-sm" aria-hidden="true" />
+      <span v-else-if="response" class="search-counter tabular">
+        <template v-if="matches.length > 0">
+          {{ activeIndex + 1 }} / {{ response.totalMatches
+          }}{{ response.truncated ? "+" : "" }}
+        </template>
+        <template v-else>0 совпадений</template>
+      </span>
+
+      <button
+        type="button"
+        class="btn-subtle nav-btn"
+        :disabled="matches.length === 0"
+        title="Предыдущее совпадение (Shift+Enter)"
+        aria-label="Предыдущее совпадение"
+        @click="stepMatch(-1)"
+      >
+        ↑
+      </button>
+      <button
+        type="button"
+        class="btn-subtle nav-btn"
+        :disabled="matches.length === 0"
+        title="Следующее совпадение (Enter)"
+        aria-label="Следующее совпадение"
+        @click="stepMatch(1)"
+      >
+        ↓
+      </button>
+      <button
+        v-if="matches.length > 0"
+        type="button"
+        class="btn-subtle nav-btn"
+        :aria-expanded="listExpanded"
+        @click="listExpanded = !listExpanded"
+      >
+        {{ listExpanded ? "Скрыть список" : "Список" }}
+      </button>
+      <button
+        type="button"
+        class="nav-btn"
+        aria-label="Закрыть поиск"
+        title="Закрыть (Esc)"
+        @click="emit('close')"
+      >
+        ✕
+      </button>
+    </div>
+
+    <p v-if="error" class="search-error" role="alert">{{ error }}</p>
+
+    <ul
+      v-if="listExpanded && highlightedMatches.length > 0"
+      class="search-results"
+      aria-label="Результаты поиска"
+    >
+      <li
+        v-for="(item, idx) in highlightedMatches"
+        :key="`${item.match.path}:${item.match.side}:${item.match.lineNumber}:${idx}`"
+      >
+        <button
+          type="button"
+          class="result-item"
+          :class="{ active: idx === activeIndex }"
+          @click="selectMatch(idx)"
+        >
+          <span class="result-loc mono">
+            {{ item.match.path }}:{{ item.match.lineNumber }}
+          </span>
+          <span class="result-code mono">
+            <span>{{ item.before }}</span>
+            <mark>{{ item.hit }}</mark>
+            <span>{{ item.after }}</span>
+          </span>
+        </button>
+      </li>
+    </ul>
+  </section>
+</template>
+
+<style scoped>
+.diff-search-bar {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+}
+
+.search-field {
+  flex: 1;
+  min-width: 180px;
+  height: 28px;
+  font-size: 12.5px;
+}
+
+.search-counter {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.nav-btn {
+  min-block-size: 24px;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+
+.search-error {
+  margin: 0;
+  padding: 4px 12px 8px;
+  font-size: 12px;
+  color: var(--diff-del-text);
+}
+
+.search-results {
+  list-style: none;
+  margin: 0;
+  padding: 4px 8px 6px;
+  max-height: 210px;
+  overflow: auto;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.result-item {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 4px 8px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.result-item.active {
+  background: var(--bg-active);
+}
+
+.result-loc {
+  color: var(--accent);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+
+.result-code mark {
+  background: var(--diff-upd-span);
+  color: var(--text-primary);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+</style>

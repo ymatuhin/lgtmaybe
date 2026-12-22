@@ -1,0 +1,36 @@
+[package]
+name = "diffreview"
+version = "0.1.0"
+description = "Local desktop code review tool for AI agent diffs"
+authors = ["diffreview contributors"]
+license = "AGPL-3.0-only"
+edition = "2024"
+rust-version = "1.92"
+
+[lib]
+name = "diffreview_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+globset = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
+notify = "7"
+omnidiff = { version = "0.8", default-features = false }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+similar = { version = "2", features = ["unicode"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "time", "macros"] }
+urlencoding = "2"
+
+[dev-dependencies]
+tempfile = "3"

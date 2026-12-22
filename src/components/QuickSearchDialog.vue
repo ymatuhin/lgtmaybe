@@ -1,0 +1,323 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+
+import { useModalDialog } from "../composables/useModalDialog";
+import type { DiffFileEntry } from "../types/ipc";
+
+const props = defineProps<{
+  open: boolean;
+  mode: "search" | "shortcuts";
+  entries: DiffFileEntry[];
+}>();
+
+const emit = defineEmits<{
+  close: [];
+  selectFile: [path: string];
+  selectSymbol: [
+    path: string,
+    line: number | null,
+    side: "before" | "after" | null,
+  ];
+}>();
+
+type QuickMatchItem =
+  | {
+      kind: "file";
+      key: string;
+      path: string;
+      additions: number;
+      deletions: number;
+    }
+  | {
+      kind: "symbol";
+      key: string;
+      path: string;
+      symbolName: string;
+      symbolKind: string;
+      line: number | null;
+      side: "before" | "after" | null;
+    };
+
+const dialogRef = ref<HTMLDialogElement | null>(null);
+const inputRef = ref<HTMLInputElement | null>(null);
+const query = ref("");
+const activeIndex = ref(0);
+
+const matches = computed<QuickMatchItem[]>(() => {
+  const q = query.value.trim().toLowerCase();
+  if (!q) {
+    return props.entries.slice(0, 40).map((e) => ({
+      kind: "file",
+      key: `file:${e.path}`,
+      path: e.path,
+      additions: e.additions,
+      deletions: e.deletions,
+    }));
+  }
+
+  const fileMatches: QuickMatchItem[] = [];
+  const symbolMatches: QuickMatchItem[] = [];
+
+  for (const e of props.entries) {
+    if (e.path.toLowerCase().includes(q) && fileMatches.length < 30) {
+      fileMatches.push({
+        kind: "file",
+        key: `file:${e.path}`,
+        path: e.path,
+        additions: e.additions,
+        deletions: e.deletions,
+      });
+    }
+    if (symbolMatches.length < 20) {
+      for (const def of e.changedDefinitions) {
+        if (
+          def.name.toLowerCase().includes(q) ||
+          def.qualifiedName.toLowerCase().includes(q)
+        ) {
+          symbolMatches.push({
+            kind: "symbol",
+            key: `sym:${e.path}:${def.qualifiedName}:${def.line ?? 0}`,
+            path: e.path,
+            symbolName: def.qualifiedName || def.name,
+            symbolKind: def.kind,
+            line: def.line ?? null,
+            side: def.side ?? "after",
+          });
+          if (symbolMatches.length >= 20) break;
+        }
+      }
+    }
+  }
+
+  return [...fileMatches, ...symbolMatches].slice(0, 40);
+});
+
+watch(query, () => {
+  activeIndex.value = 0;
+});
+
+const { onDialogClick } = useModalDialog(
+  dialogRef,
+  () => props.open,
+  () => {
+    query.value = "";
+    activeIndex.value = 0;
+    queueMicrotask(() => {
+      if (props.mode === "search") inputRef.value?.focus();
+    });
+  },
+);
+
+function choose(item: QuickMatchItem) {
+  if (item.kind === "symbol") {
+    emit("selectSymbol", item.path, item.line, item.side);
+  } else {
+    emit("selectFile", item.path);
+  }
+  emit("close");
+}
+
+function onInputKeyDown(event: KeyboardEvent) {
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    if (matches.value.length > 0) {
+      activeIndex.value = (activeIndex.value + 1) % matches.value.length;
+    }
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    if (matches.value.length > 0) {
+      activeIndex.value =
+        (activeIndex.value - 1 + matches.value.length) % matches.value.length;
+    }
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    const target = matches.value[activeIndex.value];
+    if (target) choose(target);
+  }
+}
+
+const SHORTCUTS = [
+  { keys: "j / ↓", desc: "Следующий файл" },
+  { keys: "k / ↑", desc: "Предыдущий файл" },
+  { keys: "] / [", desc: "Следующий / предыдущий ханк" },
+  { keys: "n", desc: "Следующий непросмотренный файл" },
+  { keys: "v", desc: "Переключить «Просмотрено» и перейти к следующему" },
+  { keys: "c", desc: "Комментарий к выделенной строке или файлу" },
+  { keys: "s", desc: "Переключить Unified / Split" },
+  { keys: "/ или ⌘P", desc: "Быстрый поиск файла или символа" },
+  { keys: "⌘F", desc: "Поиск по тексту диффа" },
+  { keys: "⌘,", desc: "Открыть настройки" },
+  { keys: "⌘+ / ⌘− / ⌘0", desc: "Масштаб интерфейса (увеличить / уменьшить / 100%)" },
+  { keys: "?", desc: "Справка по горячим клавишам" },
+];
+</script>
+
+<template>
+  <dialog
+    ref="dialogRef"
+    :aria-labelledby="mode === 'search' ? 'quick-search-title' : 'shortcuts-title'"
+    closedby="any"
+    class="compact-dialog"
+    @close="emit('close')"
+    @click="onDialogClick($event, () => emit('close'))"
+  >
+    <template v-if="mode === 'search'">
+      <header class="dialog-header">
+        <h1 id="quick-search-title">Быстрый переход к файлу или символу</h1>
+        <button type="button" aria-label="Закрыть" @click="emit('close')">✕</button>
+      </header>
+      <div class="dialog-body search-body">
+        <input
+          ref="inputRef"
+          v-model="query"
+          type="search"
+          class="quick-input mono"
+          placeholder="Введите часть пути, имени файла или символа…"
+          @keydown="onInputKeyDown"
+        />
+        <ul class="quick-list">
+          <li v-for="(item, idx) in matches" :key="item.key">
+            <button
+              type="button"
+              class="quick-item"
+              :class="{ active: idx === activeIndex }"
+              @click="choose(item)"
+            >
+              <template v-if="item.kind === 'file'">
+                <span class="mono">{{ item.path }}</span>
+                <span class="quick-stats mono">
+                  <span class="stat-add">+{{ item.additions }}</span>
+                  <span class="stat-del">-{{ item.deletions }}</span>
+                </span>
+              </template>
+              <template v-else>
+                <span class="quick-symbol">
+                  <span class="badge">{{ item.symbolKind }}</span>
+                  <span class="mono">{{ item.symbolName }}</span>
+                </span>
+                <span class="quick-symbol-path mono">
+                  {{ item.path }}{{ item.line != null ? `:${item.line}` : "" }}
+                </span>
+              </template>
+            </button>
+          </li>
+          <li v-if="matches.length === 0" class="quick-empty">
+            Ничего не найдено
+          </li>
+        </ul>
+      </div>
+    </template>
+
+    <template v-else>
+      <header class="dialog-header">
+        <h1 id="shortcuts-title">Горячие клавиши</h1>
+        <button type="button" aria-label="Закрыть" @click="emit('close')">✕</button>
+      </header>
+      <div class="dialog-body">
+        <dl class="shortcuts-list">
+          <div v-for="item in SHORTCUTS" :key="item.keys" class="shortcut-row">
+            <dt><kbd class="mono">{{ item.keys }}</kbd></dt>
+            <dd>{{ item.desc }}</dd>
+          </div>
+        </dl>
+      </div>
+    </template>
+  </dialog>
+</template>
+
+<style scoped>
+.compact-dialog {
+  width: 520px;
+}
+
+.search-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-input {
+  width: 100%;
+  height: 34px;
+}
+
+.quick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 340px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quick-item {
+  width: 100%;
+  justify-content: space-between;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+
+.quick-item.active {
+  background: var(--bg-active);
+}
+
+.quick-stats {
+  display: inline-flex;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.quick-symbol {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-symbol-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.shortcuts-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shortcut-row dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+kbd {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+}
+</style>

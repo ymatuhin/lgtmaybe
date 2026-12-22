@@ -1,0 +1,154 @@
+// @vitest-environment happy-dom
+import { createApp, h, nextTick } from "vue";
+import { describe, expect, it, vi } from "vitest";
+
+import GlobalDiffBar from "./GlobalDiffBar.vue";
+
+function mountBar(options: {
+  hasComments: boolean;
+  onClearComments?: () => void;
+  onResetSession?: () => void;
+}) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const app = createApp({
+    render() {
+      return h(GlobalDiffBar, {
+        engineMode: "structural",
+        viewMode: "unified",
+        ignoreWhitespace: false,
+        collapseImports: false,
+        wordWrap: true,
+        allFilesCollapsed: false,
+        hasComments: options.hasComments,
+        onClearComments: options.onClearComments,
+        onResetSession: options.onResetSession,
+      });
+    },
+  });
+  app.mount(container);
+
+  return {
+    container,
+    unmount() {
+      app.unmount();
+      container.remove();
+    },
+  };
+}
+
+describe("GlobalDiffBar", () => {
+  it("renders whitespace and imports filters without the Lock/Gen filter and hides clear comments when absent", () => {
+    const view = mountBar({ hasComments: false });
+
+    try {
+      const labels = Array.from(
+        view.container.querySelectorAll(".check-toggle"),
+      ).map((el) => el.textContent?.trim());
+      expect(labels).toEqual([
+        "Без пробелов",
+        "Свернуть импорты",
+        "Перенос строк",
+      ]);
+      expect(view.container.textContent).not.toContain("Lock/Gen");
+
+      const rightButtons = Array.from(
+        view.container.querySelectorAll(".bar-right button"),
+      ).map((el) => el.textContent?.trim());
+      expect(rightButtons).toEqual(["Поиск", "Свернуть все", "Сбросить сессию"]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("renders clear comments button before reset session when comments exist and emits clearComments", () => {
+    const onClearComments = vi.fn();
+    const onResetSession = vi.fn();
+    const view = mountBar({
+      hasComments: true,
+      onClearComments,
+      onResetSession,
+    });
+
+    try {
+      const rightButtons = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>(".bar-right button"),
+      );
+      expect(rightButtons.map((el) => el.textContent?.trim())).toEqual([
+        "Поиск",
+        "Свернуть все",
+        "Сбросить комментарии",
+        "Сбросить сессию",
+      ]);
+
+      rightButtons[2].click();
+      expect(onClearComments).toHaveBeenCalledTimes(1);
+      expect(onResetSession).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("renders a dedicated help popover for each filter and tracks aria-expanded independently", async () => {
+    const view = mountBar({ hasComments: false });
+
+    try {
+      expect(view.container.textContent).not.toContain("Фильтры просмотра");
+
+      const items = Array.from(
+        view.container.querySelectorAll<HTMLElement>(".filter-item"),
+      );
+      expect(items).toHaveLength(3);
+
+      const [whitespaceItem, importsItem] = items;
+      const whitespaceBtn =
+        whitespaceItem.querySelector<HTMLButtonElement>(".filter-help-btn")!;
+      const importsBtn =
+        importsItem.querySelector<HTMLButtonElement>(".filter-help-btn")!;
+      const whitespacePopoverId = whitespaceBtn.getAttribute("popovertarget")!;
+      const importsPopoverId = importsBtn.getAttribute("popovertarget")!;
+
+      expect(whitespacePopoverId).toBeTruthy();
+      expect(importsPopoverId).toBeTruthy();
+      expect(whitespacePopoverId).not.toBe(importsPopoverId);
+      expect(whitespaceBtn.closest("label")).toBeNull();
+      expect(importsBtn.closest("label")).toBeNull();
+
+      const whitespacePopover = view.container.querySelector<HTMLElement>(
+        `#${CSS.escape(whitespacePopoverId)}`,
+      )!;
+      const importsPopover = view.container.querySelector<HTMLElement>(
+        `#${CSS.escape(importsPopoverId)}`,
+      )!;
+
+      expect(whitespacePopover.getAttribute("popover")).toBe("auto");
+      expect(importsPopover.getAttribute("popover")).toBe("auto");
+
+      expect(whitespacePopover.textContent).toContain("Без пробелов");
+      expect(whitespacePopover.textContent).toContain("OmniDiff");
+      expect(whitespacePopover.textContent).not.toContain("Свернуть импорты");
+
+      expect(importsPopover.textContent).toContain("Свернуть импорты");
+      expect(importsPopover.textContent).toContain("import");
+      expect(importsPopover.textContent).not.toContain("Без пробелов");
+
+      const dispatchToggle = (el: HTMLElement, newState: "open" | "closed") => {
+        el.dispatchEvent(Object.assign(new Event("toggle"), { newState }));
+      };
+
+      dispatchToggle(whitespacePopover, "open");
+      await nextTick();
+      expect(whitespaceBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(importsBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // Opening second popover before first closes must keep second expanded
+      dispatchToggle(importsPopover, "open");
+      dispatchToggle(whitespacePopover, "closed");
+      await nextTick();
+      expect(whitespaceBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(importsBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      view.unmount();
+    }
+  });
+});

@@ -1,0 +1,2070 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+
+import {
+  isMacOsTauri,
+  listenOpenSettings,
+  watchWindowFullscreen,
+} from "./api/tauri";
+
+import AiExplainCard from "./components/AiExplainCard.vue";
+import AiStagesPanel from "./components/AiStagesPanel.vue";
+import AppHeader from "./components/AppHeader.vue";
+import CodeDiffView from "./components/CodeDiffView.vue";
+import CommentsPanel from "./components/CommentsPanel.vue";
+import CommentThread from "./components/CommentThread.vue";
+import DiffSearchBar from "./components/DiffSearchBar.vue";
+import FileHeaderBar from "./components/FileHeaderBar.vue";
+import FileSummaryCard from "./components/FileSummaryCard.vue";
+import FileTreeSidebar from "./components/FileTreeSidebar.vue";
+import GlobalDiffBar from "./components/GlobalDiffBar.vue";
+import ImageDiffView from "./components/ImageDiffView.vue";
+import MarkdownDiffView from "./components/MarkdownDiffView.vue";
+import PromptExportDialog from "./components/PromptExportDialog.vue";
+import QuickSearchDialog from "./components/QuickSearchDialog.vue";
+import SettingsDialog from "./components/SettingsDialog.vue";
+import { useKeyboardNavigation } from "./composables/useKeyboardNavigation";
+import { useResizablePane } from "./composables/useResizablePane";
+import { useReviewWorkspace } from "./composables/useReviewWorkspace";
+import type {
+  ChangedDefinitionSummary,
+  DiffFileEntry,
+  DiffSearchMatch,
+  ReviewComment,
+} from "./types/ipc";
+import { buildCompressedFileTree, flattenTreeEntries } from "./utils/fileTree";
+
+const workspace = useReviewWorkspace();
+
+const leftPane = useResizablePane({
+  initialWidth: 290,
+  minWidth: 200,
+  maxWidth: 540,
+  edge: "right",
+});
+
+const rightPane = useResizablePane({
+  initialWidth: 310,
+  minWidth: 240,
+  maxWidth: 540,
+  edge: "left",
+});
+
+const settingsOpen = ref(false);
+const promptExportOpen = ref(false);
+const quickDialogOpen = ref(false);
+const quickDialogMode = ref<"search" | "shortcuts">("search");
+const diffSearchOpen = ref(false);
+const diffSearchBarRef = ref<InstanceType<typeof DiffSearchBar> | null>(null);
+const rightTabAiRef = ref<HTMLButtonElement | null>(null);
+const rightTabCommentsRef = ref<HTMLButtonElement | null>(null);
+const pendingLineJump = ref<{
+  path: string;
+  line: number;
+  side: "before" | "after";
+} | null>(null);
+
+const feedScrollRef = ref<HTMLElement | null>(null);
+const feedListRef = ref<HTMLElement | null>(null);
+const collapsedFilePaths = ref(new Set<string>());
+const manuallyExpandedPaths = ref(new Set<string>());
+const openFileComposers = ref(new Set<string>());
+const pinnedFeedPaths = ref(new Set<string>());
+
+const EMPTY_COMMENTS: ReviewComment[] = [];
+const FILE_HEADER_PATTERN_COUNT = 7;
+const sectionElements = new Map<string, HTMLElement>();
+const codeDiffRefs = new Map<string, InstanceType<typeof CodeDiffView>>();
+let pinnedScrollTarget: { path: string } | null = null;
+let viewportAnchor: {
+  path: string;
+  offsetTop: number;
+  offsetWithinAnchor: number;
+} | null = null;
+let programmaticScrollUntil = 0;
+let scrollSpyRaf = 0;
+let isTogglingReviewedFromKeyboard = false;
+
+function setSectionRef(path: string, el: unknown) {
+  if (el instanceof HTMLElement) {
+    sectionElements.set(path, el);
+  } else {
+    sectionElements.delete(path);
+  }
+}
+
+function setCodeDiffRef(path: string, instance: unknown) {
+  if (instance && typeof instance === "object" && "openCommentAtSelection" in instance) {
+    codeDiffRefs.set(path, instance as InstanceType<typeof CodeDiffView>);
+  } else {
+    codeDiffRefs.delete(path);
+  }
+}
+
+const commentedPaths = computed(() => {
+  const set = new Set<string>();
+  for (const comment of workspace.session.value?.comments ?? []) {
+    set.add(comment.filePath);
+  }
+  return set;
+});
+
+const treeData = computed(() =>
+  buildCompressedFileTree(workspace.scopedEntries.value, {
+    query: workspace.searchQuery.value,
+    hideReviewed: workspace.hideReviewed.value,
+    hideAutoAccepted: workspace.hideAutoAccepted.value,
+    onlyUpdated: workspace.onlyUpdated.value,
+    onlyWithComments: workspace.onlyWithComments.value,
+    commentedPaths: commentedPaths.value,
+  }),
+);
+
+const feedEntries = computed<DiffFileEntry[]>(() => {
+  const ordered = flattenTreeEntries(treeData.value.mainTree);
+  if (pinnedFeedPaths.value.size === 0) {
+    return ordered;
+  }
+  const seen = new Set(ordered.map((e) => e.path));
+  const extra: DiffFileEntry[] = [];
+  for (const entry of workspace.entries.value) {
+    if (pinnedFeedPaths.value.has(entry.path) && !seen.has(entry.path)) {
+      extra.push(entry);
+    }
+  }
+  return extra.length > 0 ? [...ordered, ...extra] : ordered;
+});
+
+const commentsByFilePath = computed(() => {
+  const map = new Map<string, ReviewComment[]>();
+  for (const comment of workspace.session.value?.comments ?? []) {
+    const list = map.get(comment.filePath) ?? [];
+    list.push(comment);
+    map.set(comment.filePath, list);
+  }
+  return map;
+});
+
+const fileLevelCommentsByPath = computed(() => {
+  const map = new Map<string, ReviewComment[]>();
+  for (const [path, list] of commentsByFilePath.value.entries()) {
+    const fileLevel = list.filter((c) => c.startLine == null);
+    if (fileLevel.length > 0) {
+      map.set(path, fileLevel);
+    }
+  }
+  return map;
+});
+
+function fileCommentsFor(path: string): ReviewComment[] {
+  return commentsByFilePath.value.get(path) ?? EMPTY_COMMENTS;
+}
+
+function fileLevelCommentsFor(path: string): ReviewComment[] {
+  return fileLevelCommentsByPath.value.get(path) ?? EMPTY_COMMENTS;
+}
+
+function canShowSinceLastReviewFor(path: string): boolean {
+  return (
+    workspace.fileDiffsByPath.value[path]?.canShowSinceLastReview ??
+    workspace.imageDiffsByPath.value[path]?.canShowSinceLastReview ??
+    false
+  );
+}
+
+function isShowingSinceLastReviewFor(path: string): boolean {
+  return (
+    workspace.fileDiffsByPath.value[path]?.isShowingSinceLastReview ??
+    workspace.imageDiffsByPath.value[path]?.isShowingSinceLastReview ??
+    false
+  );
+}
+
+function isSvgPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".svg");
+}
+
+function isMarkdownPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown");
+}
+
+function definitionChangePrefix(changeKind: string): string {
+  if (changeKind === "added") return "+";
+  if (changeKind === "removed") return "−";
+  if (changeKind === "renamed") return "→";
+  if (changeKind === "moved") return "↕";
+  return "~";
+}
+
+function summaryCardModeFor(
+  path: string,
+): "pureFileRename" | "mechanical" | "large" | "binary" | null {
+  const detail = workspace.fileDiffsByPath.value[path];
+  if (!detail) return null;
+  if (detail.isBinary && !detail.isImage) return "binary";
+  if (
+    detail.mechanical?.category === "pureFileRename" &&
+    !workspace.expandedMechanicalPaths.value.has(detail.path)
+  ) {
+    return "pureFileRename";
+  }
+  if ((detail.isLarge || detail.isMinified) && !detail.isForcedFullView) {
+    return "large";
+  }
+  if (
+    detail.mechanical &&
+    !workspace.expandedMechanicalPaths.value.has(detail.path) &&
+    !detail.isShowingSinceLastReview
+  ) {
+    return "mechanical";
+  }
+  return null;
+}
+
+const allFilesCollapsed = computed(
+  () =>
+    feedEntries.value.length > 0 &&
+    feedEntries.value.every((entry) => collapsedFilePaths.value.has(entry.path)),
+);
+
+const searchScopePaths = computed<string[] | null>(() =>
+  workspace.selectedStage.value
+    ? workspace.scopedEntries.value.map((e) => e.path)
+    : null,
+);
+
+function toggleCollapseAll() {
+  if (feedEntries.value.length === 0) return;
+  captureViewportAnchor();
+  suppressScrollSpy(500);
+  if (allFilesCollapsed.value) {
+    const nextCollapsed = new Set(collapsedFilePaths.value);
+    const nextManual = new Set(manuallyExpandedPaths.value);
+    for (const entry of feedEntries.value) {
+      nextCollapsed.delete(entry.path);
+      nextManual.add(entry.path);
+    }
+    collapsedFilePaths.value = nextCollapsed;
+    manuallyExpandedPaths.value = nextManual;
+    if (workspace.selectedFilePath.value) {
+      workspace.ensureFileLoaded(workspace.selectedFilePath.value, {
+        priority: "high",
+      });
+    }
+  } else {
+    const nextCollapsed = new Set(collapsedFilePaths.value);
+    const nextManual = new Set(manuallyExpandedPaths.value);
+    for (const entry of feedEntries.value) {
+      nextCollapsed.add(entry.path);
+      nextManual.delete(entry.path);
+    }
+    collapsedFilePaths.value = nextCollapsed;
+    manuallyExpandedPaths.value = nextManual;
+  }
+  void nextTick(() => restoreFeedScrollAnchor());
+}
+
+function expandFile(path: string, loadPriority?: "high" | "normal") {
+  if (collapsedFilePaths.value.has(path)) {
+    const next = new Set(collapsedFilePaths.value);
+    next.delete(path);
+    collapsedFilePaths.value = next;
+    const nextManual = new Set(manuallyExpandedPaths.value);
+    nextManual.add(path);
+    manuallyExpandedPaths.value = nextManual;
+    if (loadPriority) {
+      workspace.ensureFileLoaded(path, { priority: loadPriority });
+    }
+  }
+}
+
+function jumpToFileLine(
+  path: string,
+  line: number | null,
+  side: "before" | "after" | null = "after",
+) {
+  if (
+    workspace.selectedStageId.value &&
+    !workspace.scopedEntries.value.some((e) => e.path === path)
+  ) {
+    workspace.selectStage(null);
+    pinnedFeedPaths.value = new Set();
+  }
+  if (workspace.markdownPreviewPaths.value.has(path)) {
+    workspace.toggleMarkdownPreview(path);
+  }
+  if (isSvgPath(path) && !workspace.svgCodeViewPaths.value.has(path) && line != null) {
+    workspace.toggleSvgCodeView(path);
+  }
+  if (line != null) {
+    workspace.revealMechanicalDiff(path);
+  }
+  scrollToFile(path, { expand: true });
+  if (line == null) {
+    pendingLineJump.value = null;
+    return;
+  }
+  const effectiveSide = side ?? "after";
+  const diffView = codeDiffRefs.get(path);
+  if (diffView && workspace.fileDiffsByPath.value[path]) {
+    pendingLineJump.value = null;
+    clearPinnedScrollTarget();
+    void nextTick(() => {
+      codeDiffRefs.get(path)?.scrollToLine(line, effectiveSide);
+    });
+  } else {
+    pendingLineJump.value = { path, line, side: effectiveSide };
+  }
+}
+
+watch(
+  [pendingLineJump, () => workspace.fileDiffsByPath.value],
+  ([target]) => {
+    if (!target) return;
+    if (!workspace.fileDiffsByPath.value[target.path]) return;
+    if (collapsedFilePaths.value.has(target.path)) return;
+    if (summaryCardModeFor(target.path) !== null) return;
+    const { path, line, side } = target;
+    pendingLineJump.value = null;
+    clearPinnedScrollTarget();
+    void nextTick(() => {
+      codeDiffRefs.get(path)?.scrollToLine(line, side);
+    });
+  },
+  { flush: "post" },
+);
+
+function handleJumpToDefinition(path: string, def: ChangedDefinitionSummary) {
+  jumpToFileLine(path, def.line ?? null, def.side ?? "after");
+}
+
+function handleJumpToSearchMatch(match: DiffSearchMatch) {
+  jumpToFileLine(match.path, match.lineNumber, match.side);
+}
+
+function handleExplainFile(path: string) {
+  expandFile(path, "high");
+  void workspace.explainFileChange(path);
+}
+
+function onRightTabKeyDown(event: KeyboardEvent) {
+  const order: Array<"ai" | "comments"> = ["ai", "comments"];
+  const currentIdx = order.indexOf(workspace.rightPanelTab.value);
+  let nextIdx = -1;
+  if (event.key === "ArrowRight") {
+    nextIdx = (currentIdx + 1) % order.length;
+  } else if (event.key === "ArrowLeft") {
+    nextIdx = (currentIdx - 1 + order.length) % order.length;
+  } else if (event.key === "Home") {
+    nextIdx = 0;
+  } else if (event.key === "End") {
+    nextIdx = order.length - 1;
+  }
+  if (nextIdx < 0) return;
+  event.preventDefault();
+  const nextTab = order[nextIdx];
+  workspace.openRightPanel(nextTab);
+  void nextTick(() => {
+    (nextTab === "ai" ? rightTabAiRef.value : rightTabCommentsRef.value)?.focus();
+  });
+}
+
+function clearPinnedScrollTarget() {
+  pinnedScrollTarget = null;
+}
+
+function resetFeedPosition() {
+  pinnedFeedPaths.value = new Set();
+  pinnedScrollTarget = null;
+  viewportAnchor = null;
+  if (feedScrollRef.value) {
+    feedScrollRef.value.scrollTop = 0;
+  }
+}
+
+function handleToggleStageSelection(stageId: string) {
+  workspace.toggleStageSelection(stageId);
+  resetFeedPosition();
+}
+
+function handleClearStageSelection() {
+  workspace.selectStage(null);
+  resetFeedPosition();
+}
+
+function handleSelectNextStage() {
+  const next = workspace.nextStage.value;
+  if (!next) return;
+  workspace.selectStage(next.id);
+  resetFeedPosition();
+}
+
+function handleSelectStageFile(
+  path: string,
+  stageId: string,
+  symbol?: string | null,
+) {
+  if (
+    workspace.selectedStageId.value &&
+    workspace.selectedStageId.value !== stageId
+  ) {
+    workspace.selectStage(stageId);
+    pinnedFeedPaths.value = new Set();
+  }
+  if (symbol) {
+    const entry = workspace.entries.value.find((e) => e.path === path);
+    const needle = symbol.trim().toLowerCase();
+    const matchedDef = entry?.changedDefinitions.find(
+      (d) =>
+        d.name.toLowerCase() === needle ||
+        d.qualifiedName.toLowerCase() === needle ||
+        d.qualifiedName.toLowerCase().endsWith(`.${needle}`) ||
+        d.qualifiedName.toLowerCase().endsWith(`::${needle}`),
+    );
+    if (matchedDef?.line != null) {
+      jumpToFileLine(path, matchedDef.line, matchedDef.side ?? "after");
+      return;
+    }
+  }
+  scrollToFile(path, { expand: true });
+}
+
+function handleQuickSearchSelectFile(path: string) {
+  if (
+    workspace.selectedStageId.value &&
+    !workspace.scopedEntries.value.some((e) => e.path === path)
+  ) {
+    workspace.selectStage(null);
+    pinnedFeedPaths.value = new Set();
+  }
+  scrollToFile(path, { expand: true });
+}
+
+// Reset per-feed UI state when opening/reopening a repo or switching compare source
+watch(
+  () => workspace.feedResetVersion.value,
+  () => {
+    collapsedFilePaths.value = new Set();
+    manuallyExpandedPaths.value = new Set();
+    openFileComposers.value = new Set();
+    pendingLineJump.value = null;
+    diffSearchOpen.value = false;
+    resetFeedPosition();
+  },
+);
+
+// Keep selectedFilePath synced with top of feed in tree order when feed resets/updates
+watch(
+  feedEntries,
+  (list) => {
+    if (list.length === 0) {
+      workspace.selectedFilePath.value = null;
+      return;
+    }
+    if (
+      !workspace.selectedFilePath.value ||
+      !list.some((e) => e.path === workspace.selectedFilePath.value)
+    ) {
+      workspace.selectedFilePath.value = list[0].path;
+    }
+  },
+  { immediate: true },
+);
+
+function suppressScrollSpy(durationMs: number) {
+  programmaticScrollUntil = Math.max(
+    programmaticScrollUntil,
+    Date.now() + durationMs,
+  );
+  if (scrollSpyRaf !== 0) {
+    cancelAnimationFrame(scrollSpyRaf);
+    scrollSpyRaf = 0;
+  }
+}
+
+function captureViewportAnchor() {
+  const container = feedScrollRef.value;
+  const list = feedEntries.value;
+  if (!container || list.length === 0) return;
+
+  const top = container.scrollTop;
+  const found = top > 4 ? findLastSectionAtOrAbove(list, top) : null;
+  const path = found?.path ?? list[0].path;
+  const offsetTop =
+    found?.offsetTop ?? sectionElements.get(path)?.offsetTop ?? 0;
+  viewportAnchor = {
+    path,
+    offsetTop,
+    offsetWithinAnchor: Math.max(0, top - offsetTop),
+  };
+}
+
+function restoreFeedScrollAnchor() {
+  const container = feedScrollRef.value;
+  if (!container) return;
+
+  if (pinnedScrollTarget) {
+    const targetEl = sectionElements.get(pinnedScrollTarget.path);
+    if (targetEl) {
+      const maxScrollTop = Math.max(
+        0,
+        container.scrollHeight - container.clientHeight,
+      );
+      const desiredTop = Math.min(targetEl.offsetTop, maxScrollTop);
+      if (Math.abs(container.scrollTop - desiredTop) > 1) {
+        suppressScrollSpy(300);
+        container.scrollTop = desiredTop;
+      }
+      viewportAnchor = {
+        path: pinnedScrollTarget.path,
+        offsetTop: targetEl.offsetTop,
+        offsetWithinAnchor: 0,
+      };
+    }
+    return;
+  }
+
+  if (!viewportAnchor) return;
+  const anchorEl = sectionElements.get(viewportAnchor.path);
+  if (!anchorEl) return;
+
+  const newOffsetTop = anchorEl.offsetTop;
+  const clampedWithin = collapsedFilePaths.value.has(viewportAnchor.path)
+    ? 0
+    : Math.min(
+        viewportAnchor.offsetWithinAnchor,
+        Math.max(0, anchorEl.offsetHeight - 1),
+      );
+  const moved =
+    newOffsetTop !== viewportAnchor.offsetTop ||
+    clampedWithin !== viewportAnchor.offsetWithinAnchor;
+  if (!moved) return;
+
+  const desiredTop = Math.max(0, newOffsetTop + clampedWithin);
+  suppressScrollSpy(300);
+  if (Math.abs(container.scrollTop - desiredTop) > 1) {
+    container.scrollTop = desiredTop;
+  }
+  viewportAnchor = {
+    path: viewportAnchor.path,
+    offsetTop: newOffsetTop,
+    offsetWithinAnchor: clampedWithin,
+  };
+}
+
+// Auto-collapse reviewed / auto-accepted files in the feed unless explicitly expanded by user
+watch(
+  () => workspace.entries.value,
+  (nextEntries, prevEntries) => {
+    const prevReviewed = new Set(
+      (prevEntries ?? [])
+        .filter((e) => e.reviewStatus === "reviewed")
+        .map((e) => e.path),
+    );
+    const nextCollapsed = new Set(collapsedFilePaths.value);
+    const nextManual = new Set(manuallyExpandedPaths.value);
+    let collapsedChanged = false;
+    let manualChanged = false;
+
+    for (const entry of nextEntries) {
+      if (entry.reviewStatus === "reviewed") {
+        if (!nextManual.has(entry.path) && !nextCollapsed.has(entry.path)) {
+          nextCollapsed.add(entry.path);
+          collapsedChanged = true;
+        }
+      } else if (prevReviewed.has(entry.path)) {
+        if (nextCollapsed.delete(entry.path)) {
+          collapsedChanged = true;
+        }
+        if (nextManual.delete(entry.path)) {
+          manualChanged = true;
+        }
+      }
+    }
+
+    if (collapsedChanged) {
+      captureViewportAnchor();
+      suppressScrollSpy(600);
+      collapsedFilePaths.value = nextCollapsed;
+      void nextTick(() => restoreFeedScrollAnchor());
+    }
+    if (manualChanged) {
+      manuallyExpandedPaths.value = nextManual;
+    }
+  },
+  { immediate: true },
+);
+
+// Lazy-load diffs as file sections approach viewport
+const feedPathSignature = computed(() =>
+  feedEntries.value.map((e) => e.path).join("\0"),
+);
+
+watch(
+  [feedScrollRef, feedPathSignature],
+  ([container], _prev, onCleanup) => {
+    viewportAnchor = null;
+    if (!container || typeof IntersectionObserver === "undefined") return;
+
+    const loadObserver = new IntersectionObserver(
+      (observerEntries) => {
+        for (const item of observerEntries) {
+          const path = (item.target as HTMLElement).dataset.filePath;
+          if (!path) continue;
+          const isCollapsed = collapsedFilePaths.value.has(path);
+          workspace.setPathVisible(path, item.isIntersecting && !isCollapsed);
+          if (item.isIntersecting && !isCollapsed) {
+            workspace.ensureFileLoaded(path, { priority: "normal" });
+          }
+        }
+      },
+      {
+        root: container,
+        rootMargin: "60px 0px 500px 0px",
+        threshold: 0,
+      },
+    );
+
+    for (const entry of feedEntries.value) {
+      const el = sectionElements.get(entry.path);
+      if (el) {
+        loadObserver.observe(el);
+      }
+    }
+
+    onCleanup(() => {
+      loadObserver.disconnect();
+    });
+  },
+  { flush: "post" },
+);
+
+// Keep scroll position anchored when sections above viewport load/resize,
+// and keep explicit jump targets pinned until the user manually scrolls.
+watch(
+  [feedScrollRef, feedListRef],
+  ([container, listEl], _prev, onCleanup) => {
+    if (!container || !listEl || typeof ResizeObserver === "undefined") return;
+    const resizeObserver = new ResizeObserver(() => {
+      restoreFeedScrollAnchor();
+    });
+
+    resizeObserver.observe(listEl);
+    onCleanup(() => {
+      resizeObserver.disconnect();
+    });
+  },
+  { flush: "post" },
+);
+
+function findLastSectionAtOrAbove(
+  list: DiffFileEntry[],
+  threshold: number,
+): { path: string; offsetTop: number } | null {
+  let lo = 0;
+  let hi = list.length - 1;
+  let bestIdx = -1;
+  let missingMid = false;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const el = sectionElements.get(list[mid].path);
+    if (!el) {
+      missingMid = true;
+      break;
+    }
+    if (el.offsetTop <= threshold) {
+      bestIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (missingMid) {
+    let fallback: { path: string; offsetTop: number } | null = null;
+    for (const entry of list) {
+      const el = sectionElements.get(entry.path);
+      if (el && el.offsetTop <= threshold) {
+        fallback = { path: entry.path, offsetTop: el.offsetTop };
+      }
+    }
+    return fallback;
+  }
+
+  if (bestIdx < 0) return null;
+  const path = list[bestIdx].path;
+  const el = sectionElements.get(path);
+  return el ? { path, offsetTop: el.offsetTop } : null;
+}
+
+function onFeedScroll() {
+  if (Date.now() < programmaticScrollUntil) return;
+  if (scrollSpyRaf !== 0) return;
+  scrollSpyRaf = requestAnimationFrame(() => {
+    scrollSpyRaf = 0;
+    if (Date.now() < programmaticScrollUntil) return;
+    const container = feedScrollRef.value;
+    const list = feedEntries.value;
+    if (!container || list.length === 0) return;
+
+    const top = container.scrollTop;
+    let activePath = list[0].path;
+    if (top > 4) {
+      const active = findLastSectionAtOrAbove(list, top + 56);
+      if (active) {
+        activePath = active.path;
+      }
+      const anchor = findLastSectionAtOrAbove(list, top);
+      const anchorPath = anchor?.path ?? list[0].path;
+      const anchorTop =
+        anchor?.offsetTop ?? sectionElements.get(anchorPath)?.offsetTop ?? 0;
+      viewportAnchor = {
+        path: anchorPath,
+        offsetTop: anchorTop,
+        offsetWithinAnchor: Math.max(0, top - anchorTop),
+      };
+    } else {
+      const firstTop = sectionElements.get(list[0].path)?.offsetTop ?? 0;
+      viewportAnchor = {
+        path: list[0].path,
+        offsetTop: firstTop,
+        offsetWithinAnchor: Math.max(0, top - firstTop),
+      };
+    }
+    if (workspace.selectedFilePath.value !== activePath) {
+      workspace.selectedFilePath.value = activePath;
+    }
+  });
+}
+
+function scrollToFile(path: string, options?: { expand?: boolean }) {
+  const shouldExpand = options?.expand ?? true;
+  if (shouldExpand) {
+    expandFile(path);
+  }
+  if (!feedEntries.value.some((e) => e.path === path)) {
+    const nextPinned = new Set(pinnedFeedPaths.value);
+    nextPinned.add(path);
+    pinnedFeedPaths.value = nextPinned;
+  }
+
+  pinnedScrollTarget = { path };
+  workspace.selectedFilePath.value = path;
+  suppressScrollSpy(600);
+  if (!collapsedFilePaths.value.has(path)) {
+    workspace.ensureFileLoaded(path, { priority: "high" });
+  }
+
+  void nextTick(() => {
+    const container = feedScrollRef.value;
+    const section = sectionElements.get(path);
+    if (container && section) {
+      container.scrollTop = section.offsetTop;
+      viewportAnchor = {
+        path,
+        offsetTop: section.offsetTop,
+        offsetWithinAnchor: 0,
+      };
+    }
+  });
+}
+
+function toggleFileCollapse(path: string) {
+  captureViewportAnchor();
+  suppressScrollSpy(400);
+  const next = new Set(collapsedFilePaths.value);
+  const nextManual = new Set(manuallyExpandedPaths.value);
+  if (next.has(path)) {
+    next.delete(path);
+    nextManual.add(path);
+    collapsedFilePaths.value = next;
+    manuallyExpandedPaths.value = nextManual;
+    workspace.ensureFileLoaded(path, { priority: "high" });
+  } else {
+    next.add(path);
+    nextManual.delete(path);
+    collapsedFilePaths.value = next;
+    manuallyExpandedPaths.value = nextManual;
+  }
+  void nextTick(() => restoreFeedScrollAnchor());
+}
+
+function toggleFileComposer(path: string) {
+  const next = new Set(openFileComposers.value);
+  if (next.has(path)) {
+    next.delete(path);
+  } else {
+    next.add(path);
+    expandFile(path, "high");
+  }
+  openFileComposers.value = next;
+}
+
+function closeFileComposer(path: string) {
+  if (!openFileComposers.value.has(path)) return;
+  const next = new Set(openFileComposers.value);
+  next.delete(path);
+  openFileComposers.value = next;
+}
+
+function findNextUnreviewedPath(
+  orderedPaths: string[],
+  currentEntries: DiffFileEntry[],
+  fromPath: string,
+): string | null {
+  const currentByPath = new Map(
+    currentEntries.map((entry) => [entry.path, entry]),
+  );
+  const startIdx = orderedPaths.indexOf(fromPath);
+  if (startIdx >= 0 && orderedPaths.length > 0) {
+    for (let step = 1; step <= orderedPaths.length; step++) {
+      const candidatePath =
+        orderedPaths[(startIdx + step) % orderedPaths.length];
+      const candidate = currentByPath.get(candidatePath);
+      if (
+        candidate &&
+        candidate.path !== fromPath &&
+        candidate.reviewStatus !== "reviewed"
+      ) {
+        return candidate.path;
+      }
+    }
+  }
+  const fallback = currentEntries.find(
+    (entry) => entry.path !== fromPath && entry.reviewStatus !== "reviewed",
+  );
+  return fallback?.path ?? null;
+}
+
+async function handleToggleReviewed(
+  path: string,
+  options?: { advanceOnReviewed?: boolean },
+) {
+  const orderedPathsBefore = options?.advanceOnReviewed
+    ? feedEntries.value.map((e) => e.path)
+    : [];
+  const nextReviewed = await workspace.toggleFileReviewed(path);
+  if (nextReviewed === null) return;
+  const nextCollapsed = new Set(collapsedFilePaths.value);
+  const nextManual = new Set(manuallyExpandedPaths.value);
+  nextManual.delete(path);
+  const wasCollapsed = nextCollapsed.has(path);
+  let collapsedChanged = false;
+  if (nextReviewed) {
+    if (!wasCollapsed) {
+      nextCollapsed.add(path);
+      collapsedChanged = true;
+    }
+  } else {
+    if (wasCollapsed) {
+      nextCollapsed.delete(path);
+      collapsedChanged = true;
+    }
+    workspace.ensureFileLoaded(path, { priority: "high" });
+  }
+  const nextPath =
+    nextReviewed && options?.advanceOnReviewed
+      ? findNextUnreviewedPath(orderedPathsBefore, feedEntries.value, path)
+      : null;
+  manuallyExpandedPaths.value = nextManual;
+  if (nextPath) {
+    if (collapsedChanged) {
+      collapsedFilePaths.value = nextCollapsed;
+    }
+    scrollToFile(nextPath, { expand: true });
+    return;
+  }
+  if (collapsedChanged) {
+    captureViewportAnchor();
+    suppressScrollSpy(600);
+    collapsedFilePaths.value = nextCollapsed;
+    void nextTick(() => restoreFeedScrollAnchor());
+  }
+  if (nextReviewed && options?.advanceOnReviewed) {
+    workspace.notify("Все файлы уже просмотрены");
+  }
+}
+
+async function handleSetPathsReviewed(paths: string[], reviewed: boolean) {
+  const ok = await workspace.setPathsReviewed(paths, reviewed);
+  if (!ok) return;
+  const nextCollapsed = new Set(collapsedFilePaths.value);
+  const nextManual = new Set(manuallyExpandedPaths.value);
+  const containerRect = !reviewed
+    ? feedScrollRef.value?.getBoundingClientRect()
+    : undefined;
+  let collapsedChanged = false;
+
+  for (const path of paths) {
+    nextManual.delete(path);
+    if (reviewed) {
+      if (!nextCollapsed.has(path)) {
+        nextCollapsed.add(path);
+        collapsedChanged = true;
+      }
+    } else {
+      if (nextCollapsed.delete(path)) {
+        collapsedChanged = true;
+      }
+      const el = sectionElements.get(path);
+      const isNearViewport =
+        containerRect &&
+        el &&
+        el.getBoundingClientRect().bottom >= containerRect.top - 60 &&
+        el.getBoundingClientRect().top <= containerRect.bottom + 500;
+      if (workspace.selectedFilePath.value === path || isNearViewport) {
+        workspace.setPathVisible(path, true);
+        workspace.ensureFileLoaded(path, {
+          priority: workspace.selectedFilePath.value === path ? "high" : "normal",
+        });
+      }
+    }
+  }
+  if (collapsedChanged) {
+    captureViewportAnchor();
+    suppressScrollSpy(600);
+    collapsedFilePaths.value = nextCollapsed;
+    void nextTick(() => restoreFeedScrollAnchor());
+  }
+  manuallyExpandedPaths.value = nextManual;
+}
+
+function selectRelativeFile(delta: 1 | -1) {
+  const list = feedEntries.value;
+  if (list.length === 0) return;
+  const currentIdx = list.findIndex(
+    (e) => e.path === workspace.selectedFilePath.value,
+  );
+  const nextIdx =
+    currentIdx < 0 ? 0 : (currentIdx + delta + list.length) % list.length;
+  scrollToFile(list[nextIdx].path, { expand: false });
+}
+
+function selectNextUnreviewed() {
+  const list = feedEntries.value;
+  if (list.length === 0) return;
+  const currentIdx = list.findIndex(
+    (e) => e.path === workspace.selectedFilePath.value,
+  );
+  for (let step = 1; step <= list.length; step++) {
+    const candidate = list[(currentIdx + step) % list.length];
+    if (candidate.reviewStatus !== "reviewed") {
+      scrollToFile(candidate.path, { expand: true });
+      return;
+    }
+  }
+  workspace.notify("Все файлы уже просмотрены");
+}
+
+function jumpFeedHunk(direction: 1 | -1) {
+  clearPinnedScrollTarget();
+  const container = feedScrollRef.value;
+  if (!container) return;
+  const containerTop = container.getBoundingClientRect().top;
+  const hunks = Array.from(
+    container.querySelectorAll<HTMLElement>(".diff-hunk-header"),
+  );
+
+  if (direction === 1) {
+    const nextHunk = hunks.find(
+      (el) => el.getBoundingClientRect().top - containerTop > 44,
+    );
+    if (nextHunk) {
+      const targetTop =
+        container.scrollTop +
+        (nextHunk.getBoundingClientRect().top - containerTop) -
+        40;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      return;
+    }
+  } else {
+    const prevHunk = [...hunks]
+      .reverse()
+      .find((el) => el.getBoundingClientRect().top - containerTop < 32);
+    if (prevHunk) {
+      const targetTop =
+        container.scrollTop +
+        (prevHunk.getBoundingClientRect().top - containerTop) -
+        40;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      return;
+    }
+  }
+
+  selectRelativeFile(direction);
+}
+
+function openSettingsDialog() {
+  quickDialogOpen.value = false;
+  promptExportOpen.value = false;
+  settingsOpen.value = true;
+}
+
+useKeyboardNavigation({
+  nextFile: () => selectRelativeFile(1),
+  prevFile: () => selectRelativeFile(-1),
+  nextHunk: () => jumpFeedHunk(1),
+  prevHunk: () => jumpFeedHunk(-1),
+  nextUnreviewed: selectNextUnreviewed,
+  toggleReviewed: () => {
+    const path = workspace.selectedFilePath.value;
+    if (!path || isTogglingReviewedFromKeyboard) return;
+    isTogglingReviewedFromKeyboard = true;
+    void handleToggleReviewed(path, { advanceOnReviewed: true }).finally(() => {
+      isTogglingReviewedFromKeyboard = false;
+    });
+  },
+  openComment: () => {
+    const path = workspace.selectedFilePath.value;
+    if (!path) return;
+    const openedInline =
+      codeDiffRefs.get(path)?.openCommentAtSelection() ?? false;
+    if (!openedInline) {
+      if (collapsedFilePaths.value.has(path)) {
+        const next = new Set(collapsedFilePaths.value);
+        next.delete(path);
+        collapsedFilePaths.value = next;
+      }
+      const composers = new Set(openFileComposers.value);
+      composers.add(path);
+      openFileComposers.value = composers;
+    }
+  },
+  toggleViewMode: () => {
+    void workspace.setViewMode(
+      workspace.settings.value.viewMode === "unified" ? "split" : "unified",
+    );
+  },
+  openQuickSearch: () => {
+    quickDialogMode.value = "search";
+    quickDialogOpen.value = true;
+  },
+  openDiffSearch: () => {
+    if (!workspace.repoContext.value) return;
+    if (diffSearchOpen.value) {
+      diffSearchBarRef.value?.focusInput();
+    } else {
+      diffSearchOpen.value = true;
+    }
+  },
+  openSettings: openSettingsDialog,
+  openShortcutsHelp: () => {
+    quickDialogMode.value = "shortcuts";
+    quickDialogOpen.value = true;
+  },
+  zoomIn: () => {
+    void workspace.stepUiZoom(1);
+  },
+  zoomOut: () => {
+    void workspace.stepUiZoom(-1);
+  },
+  resetZoom: () => {
+    void workspace.setUiZoom(100);
+  },
+});
+
+function onWindowKeyDownForScroll(event: KeyboardEvent) {
+  if (
+    pinnedScrollTarget &&
+    (event.key === "PageDown" ||
+      event.key === "PageUp" ||
+      event.key === "Home" ||
+      event.key === "End" ||
+      event.key === " ")
+  ) {
+    clearPinnedScrollTarget();
+  }
+}
+
+let isUnmounted = false;
+let unlistenOpenSettings: UnlistenFn | null = null;
+let unlistenWindowFullscreen: UnlistenFn | null = null;
+const hasOverlayTitlebar = ref(isMacOsTauri());
+
+onMounted(() => {
+  window.addEventListener("keydown", onWindowKeyDownForScroll, { passive: true });
+  void listenOpenSettings(openSettingsDialog)
+    .then((unlisten) => {
+      if (isUnmounted) {
+        unlisten();
+      } else {
+        unlistenOpenSettings = unlisten;
+      }
+    })
+    .catch(() => {
+      // Non-Tauri preview
+    });
+  if (hasOverlayTitlebar.value) {
+    void watchWindowFullscreen((isFullscreen) => {
+      hasOverlayTitlebar.value = !isFullscreen;
+    })
+      .then((unlisten) => {
+        if (isUnmounted) {
+          unlisten();
+        } else {
+          unlistenWindowFullscreen = unlisten;
+        }
+      })
+      .catch(() => {
+        // Non-Tauri preview
+      });
+  }
+  void workspace.init();
+});
+
+onUnmounted(() => {
+  isUnmounted = true;
+  unlistenOpenSettings?.();
+  unlistenOpenSettings = null;
+  unlistenWindowFullscreen?.();
+  unlistenWindowFullscreen = null;
+  window.removeEventListener("keydown", onWindowKeyDownForScroll);
+  if (scrollSpyRaf !== 0) {
+    cancelAnimationFrame(scrollSpyRaf);
+    scrollSpyRaf = 0;
+  }
+  workspace.dispose();
+});
+</script>
+
+<template>
+  <div class="app-shell">
+    <AppHeader
+      :overlay-titlebar="hasOverlayTitlebar"
+      :repo-context="workspace.repoContext.value"
+      :compare-source="workspace.compareSource.value"
+      :commits="workspace.commits.value"
+      :refs="workspace.refs.value"
+      :reviewed-count="workspace.reviewedCount.value"
+      :total-file-count="workspace.entries.value.length"
+      :draft-comment-count="workspace.draftComments.value.length"
+      :total-comment-count="workspace.session.value?.comments.length ?? 0"
+      :is-loading="workspace.isLoadingEntries.value"
+      :loading-label="workspace.loadingContextLabel.value"
+      :is-running-ai="workspace.isRunningAi.value"
+      :right-panel-open="workspace.isRightPanelOpen.value"
+      :right-panel-tab="workspace.rightPanelTab.value"
+      :ai-stage-count="workspace.activeAiGrouping.value?.stages.length ?? 0"
+      @open-repo="workspace.openRepo($event)"
+      @browse-repo="workspace.browseAndOpenRepo()"
+      @change-source="workspace.setCompareSource($event)"
+      @open-prompt-export="promptExportOpen = true"
+      @toggle-right-panel="workspace.toggleRightPanel($event)"
+      @refresh="workspace.refreshEntries(true)"
+    />
+
+    <!-- Welcome screen when no repository is open -->
+    <main v-if="!workspace.repoContext.value" class="welcome-screen">
+      <section class="welcome-card">
+        <h1>diffreview</h1>
+        <p class="welcome-sub">
+          Локальный просмотр изменений после ИИ-агентов с AST-диффом OmniDiff,
+          сохранением прогресса и экспортом замечаний в промпт.
+        </p>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="Boolean(workspace.loadingContextLabel.value)"
+          @click="workspace.browseAndOpenRepo()"
+        >
+          Открыть Git-репозиторий…
+        </button>
+
+        <div
+          v-if="workspace.loadingContextLabel.value"
+          class="welcome-loading"
+          role="status"
+        >
+          <span class="spinner spinner-sm" aria-hidden="true" />
+          <span>{{ workspace.loadingContextLabel.value }}</span>
+        </div>
+
+        <div
+          v-if="workspace.settings.value.recentRepos.length > 0"
+          class="recent-block"
+        >
+          <h2>Недавние репозитории</h2>
+          <ul class="recent-list">
+            <li
+              v-for="repo in workspace.settings.value.recentRepos"
+              :key="repo.path"
+            >
+              <button
+                type="button"
+                class="recent-item"
+                :disabled="Boolean(workspace.loadingContextLabel.value)"
+                @click="workspace.openRepo(repo.path)"
+              >
+                <span class="recent-name">{{ repo.name }}</span>
+                <span class="recent-path mono">{{ repo.path }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <!-- Main 3-pane review workspace (Left Tree | Center Diff | Right AI Stages) -->
+    <div v-else class="workspace">
+      <FileTreeSidebar
+        v-model:search-query="workspace.searchQuery.value"
+        v-model:hide-reviewed="workspace.hideReviewed.value"
+        v-model:hide-auto-accepted="workspace.hideAutoAccepted.value"
+        v-model:only-updated="workspace.onlyUpdated.value"
+        v-model:only-with-comments="workspace.onlyWithComments.value"
+        :commented-paths="commentedPaths"
+        :entries="workspace.scopedEntries.value"
+        :tree-data="treeData"
+        :selected-file-path="workspace.selectedFilePath.value"
+        :selected-stage="workspace.selectedStage.value"
+        :selected-stage-number="workspace.selectedStageNumber.value"
+        :next-stage="workspace.nextStage.value"
+        :total-additions="workspace.scopedAdditions.value"
+        :total-deletions="workspace.scopedDeletions.value"
+        :is-switching="Boolean(workspace.loadingContextLabel.value)"
+        :icon-theme-mode="workspace.activeScheme.value.mode"
+        :width="leftPane.width.value"
+        @select-file="scrollToFile($event, { expand: true })"
+        @toggle-reviewed="handleToggleReviewed($event)"
+        @toggle-paths-reviewed="handleSetPathsReviewed"
+        @clear-stage-selection="handleClearStageSelection()"
+        @select-next-stage="handleSelectNextStage()"
+      />
+
+      <div
+        class="resize-sash"
+        :class="{ 'is-dragging': leftPane.isDragging.value }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Изменить ширину дерева файлов"
+        @pointerdown="leftPane.onPointerDown"
+        @pointermove="leftPane.onPointerMove"
+        @pointerup="leftPane.onPointerUp"
+        @pointercancel="leftPane.onPointerUp"
+        @lostpointercapture="leftPane.onLostPointerCapture"
+      />
+
+      <main class="diff-workspace">
+        <GlobalDiffBar
+          :engine-mode="workspace.settings.value.diffEngine"
+          :view-mode="workspace.settings.value.viewMode"
+          :ignore-whitespace="workspace.settings.value.ignoreWhitespace"
+          :collapse-imports="workspace.settings.value.collapseImports"
+          :word-wrap="workspace.settings.value.wordWrap"
+          :all-files-collapsed="allFilesCollapsed"
+          :has-comments="(workspace.session.value?.comments.length ?? 0) > 0"
+          @change-engine="workspace.setDiffEngine($event)"
+          @change-view-mode="workspace.setViewMode($event)"
+          @toggle-ignore-whitespace="workspace.toggleIgnoreWhitespace()"
+          @toggle-collapse-imports="workspace.toggleCollapseImports()"
+          @toggle-word-wrap="workspace.toggleWordWrap()"
+          @toggle-collapse-all="toggleCollapseAll()"
+          @open-diff-search="diffSearchOpen = true"
+          @clear-comments="workspace.clearComments()"
+          @reset-session="workspace.resetSession()"
+        />
+
+        <DiffSearchBar
+          v-if="workspace.repoContext.value"
+          ref="diffSearchBarRef"
+          :open="diffSearchOpen"
+          :repo-path="workspace.repoContext.value.rootPath"
+          :source="workspace.compareSource.value"
+          :scope-paths="searchScopePaths"
+          @close="diffSearchOpen = false"
+          @jump-to-match="handleJumpToSearchMatch"
+        />
+
+        <div
+          v-if="workspace.loadingContextLabel.value"
+          class="loading-state"
+          role="status"
+        >
+          <span class="spinner" aria-hidden="true" />
+          <span>{{ workspace.loadingContextLabel.value }}</span>
+        </div>
+
+        <div
+          v-else-if="feedEntries.length > 0"
+          ref="feedScrollRef"
+          class="diff-feed-scroll"
+          @scroll="onFeedScroll"
+          @wheel.passive="clearPinnedScrollTarget"
+          @touchstart.passive="clearPinnedScrollTarget"
+          @pointerdown="clearPinnedScrollTarget"
+        >
+          <div ref="feedListRef" class="diff-feed-list">
+            <section
+              v-for="(entry, fileIdx) in feedEntries"
+              :key="entry.path"
+              :ref="(el) => setSectionRef(entry.path, el)"
+              :data-file-path="entry.path"
+              class="diff-file-section"
+              :class="[
+                `file-pattern-${fileIdx % FILE_HEADER_PATTERN_COUNT}`,
+                {
+                  'is-active-file': entry.path === workspace.selectedFilePath.value,
+                  'is-collapsed-file': collapsedFilePaths.has(entry.path),
+                },
+              ]"
+            >
+              <FileHeaderBar
+                :entry="entry"
+                :can-show-since-last-review="canShowSinceLastReviewFor(entry.path)"
+                :is-showing-since-last-review="isShowingSinceLastReviewFor(entry.path)"
+                :comment-count="fileCommentsFor(entry.path).length"
+                :collapsed="collapsedFilePaths.has(entry.path)"
+                :active="entry.path === workspace.selectedFilePath.value"
+                :icon-theme-mode="workspace.activeScheme.value.mode"
+                :is-svg="isSvgPath(entry.path)"
+                :is-svg-code-view="workspace.svgCodeViewPaths.value.has(entry.path)"
+                :is-markdown="isMarkdownPath(entry.path)"
+                :is-markdown-preview="workspace.markdownPreviewPaths.value.has(entry.path)"
+                :is-explaining="Boolean(workspace.explanationsByFile.value[entry.path]?.loading)"
+                :has-explanation="Boolean(workspace.explanationsByFile.value[entry.path])"
+                @select="workspace.selectedFilePath.value = entry.path"
+                @toggle-collapse="toggleFileCollapse(entry.path)"
+                @toggle-reviewed="handleToggleReviewed(entry.path)"
+                @toggle-file-comments="toggleFileComposer(entry.path)"
+                @toggle-since-last-review="workspace.toggleSinceLastReview(entry.path)"
+                @toggle-svg-code-view="workspace.toggleSvgCodeView(entry.path)"
+                @toggle-markdown-preview="workspace.toggleMarkdownPreview(entry.path)"
+                @explain-file="handleExplainFile(entry.path)"
+                @copy-path="workspace.copyFileLocation(entry.path)"
+                @open-in-editor="workspace.openFileInEditor(entry.path)"
+              />
+
+              <div
+                v-if="!collapsedFilePaths.has(entry.path)"
+                class="diff-file-body"
+              >
+                <div
+                  v-if="entry.changedDefinitions.length > 0"
+                  role="group"
+                  class="changed-symbols-bar"
+                  aria-label="Изменённые символы"
+                >
+                  <button
+                    v-for="(def, dIdx) in entry.changedDefinitions"
+                    :key="`${def.qualifiedName}:${def.line ?? dIdx}`"
+                    type="button"
+                    class="symbol-pill mono"
+                    :class="`symbol-${def.changeKind}`"
+                    :title="`${def.changeKind} ${def.kind} ${def.qualifiedName}${def.line ? ` (L${def.line})` : ''}`"
+                    @click="handleJumpToDefinition(entry.path, def)"
+                  >
+                    <span class="symbol-prefix">{{
+                      definitionChangePrefix(def.changeKind)
+                    }}</span>
+                    <span>{{ def.name }}</span>
+                  </button>
+                </div>
+
+                <AiExplainCard
+                  v-if="workspace.explanationsByFile.value[entry.path]"
+                  :state="workspace.explanationsByFile.value[entry.path]"
+                  @toggle-collapse="workspace.toggleExplanationCollapsed(entry.path)"
+                  @refresh="
+                    workspace.explainFileChange(entry.path, {
+                      startLine: workspace.explanationsByFile.value[entry.path]?.startLine,
+                      endLine: workspace.explanationsByFile.value[entry.path]?.endLine,
+                      snippet: workspace.explanationsByFile.value[entry.path]?.snippet,
+                      forceRefresh: true,
+                    })
+                  "
+                  @close="workspace.closeExplanation(entry.path)"
+                />
+
+                <CommentThread
+                  v-if="
+                    fileLevelCommentsFor(entry.path).length > 0 ||
+                    openFileComposers.has(entry.path)
+                  "
+                  :comments="fileLevelCommentsFor(entry.path)"
+                  :composer-open="openFileComposers.has(entry.path)"
+                  :file-path="entry.path"
+                  :start-line="null"
+                  :end-line="null"
+                  :side="null"
+                  :code-snippet="null"
+                  @save="workspace.saveReviewComment($event)"
+                  @delete="workspace.deleteReviewComment($event)"
+                  @set-status="(ids, st) => workspace.updateCommentsStatus(ids, st)"
+                  @close-composer="closeFileComposer(entry.path)"
+                />
+
+                <div
+                  v-if="workspace.fileErrorsByPath.value[entry.path]"
+                  class="diff-file-placeholder is-error"
+                >
+                  <span>
+                    Ошибка загрузки: {{ workspace.fileErrorsByPath.value[entry.path] }}
+                  </span>
+                  <button
+                    type="button"
+                    class="btn-subtle"
+                    @click="
+                      workspace.ensureFileLoaded(entry.path, {
+                        forceReload: true,
+                        priority: 'high',
+                      })
+                    "
+                  >
+                    Повторить
+                  </button>
+                </div>
+
+                <ImageDiffView
+                  v-else-if="
+                    workspace.imageDiffsByPath.value[entry.path] &&
+                    !workspace.svgCodeViewPaths.value.has(entry.path)
+                  "
+                  :image-diff="workspace.imageDiffsByPath.value[entry.path]"
+                />
+
+                <MarkdownDiffView
+                  v-else-if="
+                    workspace.fileDiffsByPath.value[entry.path] &&
+                    isMarkdownPath(entry.path) &&
+                    workspace.markdownPreviewPaths.value.has(entry.path)
+                  "
+                  :detail="workspace.fileDiffsByPath.value[entry.path]"
+                />
+
+                <FileSummaryCard
+                  v-else-if="
+                    workspace.fileDiffsByPath.value[entry.path] &&
+                    summaryCardModeFor(entry.path)
+                  "
+                  :detail="workspace.fileDiffsByPath.value[entry.path]"
+                  :mode="summaryCardModeFor(entry.path)!"
+                  @show-full-diff="
+                    summaryCardModeFor(entry.path) === 'large'
+                      ? workspace.forceShowLargeFile(entry.path)
+                      : workspace.revealMechanicalDiff(entry.path)
+                  "
+                />
+
+                <CodeDiffView
+                  v-else-if="workspace.fileDiffsByPath.value[entry.path]"
+                  :ref="(inst) => setCodeDiffRef(entry.path, inst)"
+                  :detail="workspace.fileDiffsByPath.value[entry.path]"
+                  :view-mode="workspace.settings.value.viewMode"
+                  :shiki-theme="workspace.activeScheme.value.shikiTheme"
+                  :collapse-imports="workspace.settings.value.collapseImports"
+                  :word-wrap="workspace.settings.value.wordWrap"
+                  :comments="fileCommentsFor(entry.path)"
+                  @save-comment="workspace.saveReviewComment($event)"
+                  @delete-comment="workspace.deleteReviewComment($event)"
+                  @update-comments-status="
+                    (ids, st) => workspace.updateCommentsStatus(ids, st)
+                  "
+                  @explain-selection="
+                    (startLine, endLine, snippet) =>
+                      workspace.explainFileChange(entry.path, {
+                        startLine,
+                        endLine,
+                        snippet,
+                      })
+                  "
+                  @copy-location="
+                    (line) => workspace.copyFileLocation(entry.path, line)
+                  "
+                  @open-in-editor="
+                    (line) => workspace.openFileInEditor(entry.path, line)
+                  "
+                />
+
+                <div v-else class="diff-file-placeholder">
+                  <span v-if="workspace.loadingPaths.value.has(entry.path)">
+                    Загрузка диффа…
+                  </span>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn-subtle"
+                    @click="
+                      workspace.ensureFileLoaded(entry.path, { priority: 'high' })
+                    "
+                  >
+                    Загрузить дифф
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div v-else class="empty-diff-state">
+          <p v-if="workspace.isLoadingEntries.value">Сканирование изменений…</p>
+          <p v-else-if="workspace.entries.value.length === 0">
+            Нет изменений для выбранного источника ({{
+              workspace.sourceLabel.value
+            }}).
+          </p>
+          <p v-else-if="workspace.selectedStage.value">
+            Все файлы этапа скрыты текущими фильтрами.
+          </p>
+          <p v-else>Все файлы скрыты текущими фильтрами.</p>
+        </div>
+      </main>
+
+      <template v-if="workspace.isRightPanelOpen.value">
+        <div
+          class="resize-sash"
+          :class="{ 'is-dragging': rightPane.isDragging.value }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину правой панели"
+          @pointerdown="rightPane.onPointerDown"
+          @pointermove="rightPane.onPointerMove"
+          @pointerup="rightPane.onPointerUp"
+          @pointercancel="rightPane.onPointerUp"
+          @lostpointercapture="rightPane.onLostPointerCapture"
+        />
+
+        <aside
+          class="right-sidebar"
+          :style="{ width: `${rightPane.width.value}px` }"
+          aria-label="Дополнительная панель ревью"
+        >
+          <header class="right-sidebar-header">
+            <div
+              role="tablist"
+              aria-label="Вкладки правой панели"
+              class="right-tabs"
+              @keydown="onRightTabKeyDown"
+            >
+              <button
+                id="right-tab-ai"
+                ref="rightTabAiRef"
+                type="button"
+                role="tab"
+                class="right-tab"
+                :aria-selected="workspace.rightPanelTab.value === 'ai'"
+                :tabindex="workspace.rightPanelTab.value === 'ai' ? 0 : -1"
+                @click="workspace.openRightPanel('ai')"
+              >
+                <span>Этапы</span>
+                <span
+                  v-if="workspace.activeAiGrouping.value"
+                  class="stage-count tabular"
+                >
+                  {{ workspace.activeAiGrouping.value.stages.length }}
+                </span>
+              </button>
+              <button
+                id="right-tab-comments"
+                ref="rightTabCommentsRef"
+                type="button"
+                role="tab"
+                class="right-tab"
+                :aria-selected="workspace.rightPanelTab.value === 'comments'"
+                :tabindex="workspace.rightPanelTab.value === 'comments' ? 0 : -1"
+                @click="workspace.openRightPanel('comments')"
+              >
+                <span>Комментарии</span>
+                <span
+                  v-if="(workspace.session.value?.comments.length ?? 0) > 0"
+                  class="stage-count tabular"
+                >
+                  {{ workspace.session.value?.comments.length }}
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              class="close-panel-btn"
+              aria-label="Скрыть правую панель"
+              @click="workspace.isRightPanelOpen.value = false"
+            >
+              ✕
+            </button>
+          </header>
+
+          <div
+            v-show="workspace.rightPanelTab.value === 'ai'"
+            role="tabpanel"
+            aria-labelledby="right-tab-ai"
+            class="right-tabpanel"
+          >
+            <AiStagesPanel
+              :entries="workspace.entries.value"
+              :selected-file-path="workspace.selectedFilePath.value"
+              :ai-grouping="workspace.activeAiGrouping.value"
+              :selected-stage-id="workspace.selectedStageId.value"
+              :is-running="workspace.isRunningAi.value"
+              :error="workspace.aiError.value"
+              @select-file="handleSelectStageFile"
+              @toggle-stage-selection="handleToggleStageSelection($event)"
+              @clear-stage-selection="handleClearStageSelection()"
+              @toggle-stage-reviewed="handleSetPathsReviewed"
+              @run-grouping="workspace.triggerAiGrouping()"
+            />
+          </div>
+
+          <div
+            v-show="workspace.rightPanelTab.value === 'comments'"
+            role="tabpanel"
+            aria-labelledby="right-tab-comments"
+            class="right-tabpanel"
+          >
+            <CommentsPanel
+              :comments="workspace.session.value?.comments ?? []"
+              @jump-to-comment="jumpToFileLine"
+              @set-status="(ids, st) => workspace.updateCommentsStatus(ids, st)"
+              @delete-comment="workspace.deleteReviewComment($event)"
+              @open-prompt-export="promptExportOpen = true"
+            />
+          </div>
+        </aside>
+      </template>
+    </div>
+
+    <SettingsDialog
+      :open="settingsOpen"
+      :settings="workspace.settings.value"
+      @close="settingsOpen = false"
+      @save="workspace.updateSettings($event)"
+    />
+
+    <PromptExportDialog
+      :open="promptExportOpen"
+      :comments="workspace.session.value?.comments ?? []"
+      :repo-name="workspace.repoContext.value?.displayName ?? 'repo'"
+      :source-label="workspace.sourceLabel.value"
+      @close="promptExportOpen = false"
+      @mark-as-sent="(ids) => workspace.updateCommentsStatus(ids, 'sent')"
+      @notify="workspace.notify($event)"
+    />
+
+    <QuickSearchDialog
+      :open="quickDialogOpen"
+      :mode="quickDialogMode"
+      :entries="workspace.entries.value"
+      @close="quickDialogOpen = false"
+      @select-file="handleQuickSearchSelectFile($event)"
+      @select-symbol="jumpToFileLine"
+    />
+
+    <p role="status" class="toast-region">
+      {{ workspace.statusMessage.value }}
+    </p>
+  </div>
+</template>
+
+<style scoped>
+.app-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.resize-sash {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 5;
+  touch-action: none;
+}
+
+.resize-sash::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border-subtle);
+}
+
+.resize-sash:hover::after,
+.resize-sash.is-dragging::after {
+  left: 1px;
+  width: 3px;
+  background: var(--accent);
+}
+
+.diff-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.diff-feed-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  position: relative;
+  background: var(--bg-canvas);
+  padding-bottom: 40vh;
+}
+
+.diff-feed-list {
+  position: relative;
+}
+
+.diff-file-section {
+  position: relative;
+  overflow-x: clip;
+  background-color: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 28px;
+}
+
+.diff-file-section.file-pattern-0 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  --file-header-pattern: radial-gradient(
+    circle,
+    var(--file-pattern-ink) 1px,
+    transparent 1.35px
+  );
+  --file-pattern-size: 12px 12px;
+}
+
+.diff-file-section.file-pattern-1 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8.5%, transparent);
+  --file-header-pattern: linear-gradient(
+    45deg,
+    var(--file-pattern-ink) 0 0.5px,
+    transparent 0.5px calc(50% - 0.5px),
+    var(--file-pattern-ink) calc(50% - 0.5px) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px) calc(100% - 0.5px),
+    var(--file-pattern-ink) calc(100% - 0.5px)
+  );
+  --file-pattern-size: 14px 14px;
+}
+
+.diff-file-section.file-pattern-2 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  --file-header-pattern:
+    linear-gradient(
+      to right,
+      transparent 0 8px,
+      var(--file-pattern-ink) 8px 9px,
+      transparent 9px
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0 8px,
+      var(--file-pattern-ink) 8px 9px,
+      transparent 9px
+    );
+  --file-pattern-size: 17px 17px;
+  --file-pattern-position: calc(50% + 8.5px) calc(50% + 8.5px);
+}
+
+.diff-file-section.file-pattern-3 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
+  --file-header-pattern:
+    linear-gradient(
+      45deg,
+      var(--file-pattern-ink) 0 0.5px,
+      transparent 0.5px calc(50% - 0.5px),
+      var(--file-pattern-ink) calc(50% - 0.5px) calc(50% + 0.5px),
+      transparent calc(50% + 0.5px) calc(100% - 0.5px),
+      var(--file-pattern-ink) calc(100% - 0.5px)
+    ),
+    linear-gradient(
+      -45deg,
+      var(--file-pattern-ink) 0 0.5px,
+      transparent 0.5px calc(50% - 0.5px),
+      var(--file-pattern-ink) calc(50% - 0.5px) calc(50% + 0.5px),
+      transparent calc(50% + 0.5px) calc(100% - 0.5px),
+      var(--file-pattern-ink) calc(100% - 0.5px)
+    );
+  --file-pattern-size: 20px 20px;
+}
+
+.diff-file-section.file-pattern-4 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8.5%, transparent);
+  --file-header-pattern: linear-gradient(
+    to right,
+    transparent 0 5px,
+    var(--file-pattern-ink) 5px 6px,
+    transparent 6px
+  );
+  --file-pattern-size: 11px 100%;
+}
+
+.diff-file-section.file-pattern-5 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  --file-header-pattern: radial-gradient(
+    circle,
+    transparent 2.4px,
+    var(--file-pattern-ink) 2.7px 3.5px,
+    transparent 3.8px
+  );
+  --file-pattern-size: 16px 16px;
+  --file-pattern-position: calc(50% + 8px) calc(50% + 8px);
+}
+
+.diff-file-section.file-pattern-6 {
+  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8.5%, transparent);
+  --file-header-pattern: linear-gradient(
+    to bottom,
+    transparent 0 5px,
+    var(--file-pattern-ink) 5px 6px,
+    transparent 6px
+  );
+  --file-pattern-size: 100% 11px;
+}
+
+.diff-file-section.is-collapsed-file {
+  margin-bottom: 10px;
+}
+
+.diff-file-body {
+  background: transparent;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+
+.diff-file-placeholder {
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 16px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.diff-file-placeholder.is-error {
+  color: var(--diff-del-text);
+}
+
+.right-sidebar {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.right-sidebar-header {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 0 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.right-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.right-tab {
+  position: relative;
+  border-radius: 0;
+  padding: 0 10px;
+  min-block-size: 36px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.right-tab[aria-selected="true"] {
+  color: var(--text-primary);
+}
+
+.right-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--accent);
+}
+
+.right-tabpanel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.changed-symbols-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  background: color-mix(in srgb, var(--bg-surface) 65%, var(--bg-canvas));
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.symbol-pill {
+  min-block-size: 20px;
+  padding: 1px 7px;
+  font-size: 11.5px;
+  gap: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.symbol-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.symbol-prefix {
+  font-weight: 600;
+}
+
+.symbol-added .symbol-prefix {
+  color: var(--diff-add-text);
+}
+
+.symbol-removed .symbol-prefix {
+  color: var(--diff-del-text);
+}
+
+.symbol-renamed .symbol-prefix,
+.symbol-moved .symbol-prefix {
+  color: var(--diff-move-text);
+}
+
+.symbol-modified .symbol-prefix {
+  color: var(--diff-upd-text);
+}
+
+.stage-count {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+
+.close-panel-btn {
+  min-block-size: 22px;
+  padding: 2px 6px;
+  color: var(--text-muted);
+}
+
+.welcome-screen {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+.welcome-card {
+  max-width: 520px;
+  width: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.welcome-card h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.welcome-sub {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.welcome-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.recent-block {
+  width: 100%;
+  margin-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+}
+
+.recent-block h2 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recent-item {
+  width: 100%;
+  justify-content: space-between;
+  padding: 6px 8px;
+}
+
+.recent-name {
+  font-weight: 500;
+}
+
+.recent-path {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loading-state,
+.empty-diff-state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.empty-diff-state {
+  color: var(--text-muted);
+}
+</style>
