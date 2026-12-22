@@ -1750,6 +1750,8 @@ onUnmounted(() => {
 
 .diff-feed-scroll {
   flex: 1;
+  /* Clip the seam above the sticky file header at fractional zoom. */
+  clip-path: inset(1px 0 0);
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;

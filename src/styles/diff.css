@@ -24,38 +24,50 @@
   overflow-wrap: normal;
 }
 
-.diff-hunk-header {
-  display: flex;
+.diff-gap-row {
+  display: grid;
+  grid-template-columns: 138px minmax(0, 1fr);
   align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  padding: 3px 12px;
+  min-height: 24px;
   background: color-mix(in srgb, var(--bg-surface) 70%, var(--bg-canvas));
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-muted);
+  border-block: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
   font-size: 11px;
   user-select: none;
 }
 
-.diff-hunk-header .hunk-context {
-  color: var(--text-secondary);
+.hunk-context {
+  grid-column: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
 }
 
-.diff-gap-row {
+.gap-controls {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
+  padding-left: 12px;
+}
+
+.diff-gap-row button {
+  min-block-size: 24px;
+  padding: 0 5px;
   gap: 4px;
-  padding-block: 2px;
-  color: var(--text-muted);
-  font-family: var(--font-ui);
-  font-size: 12px;
+  color: inherit;
+  font: inherit;
+}
+
+.diff-gap-row button.gap-controls {
+  padding-left: 17px;
+}
+
+.diff-gap-row button:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .diff-gap-row:not(:hover):not(:focus-within) .gap-step {
+    opacity: 0;
+  }
 }
 
 .diff-row-unified {

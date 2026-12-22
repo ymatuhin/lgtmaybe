@@ -71,18 +71,13 @@ type DisplayRow =
       kind: "gap";
       id: string;
       gap: CollapsedGap;
+      contextHeader?: string | null;
       remaining: number;
       allowDown: boolean;
       allowUp: boolean;
     }
   | { kind: "import-collapsed"; id: string; hunkId: string; lineCount: number }
-  | {
-      kind: "hunk-header";
-      id: string;
-      hunkIndex: number;
-      header: string;
-      contextHeader: string | null;
-    }
+  | { kind: "hunk-header"; id: string }
   | { kind: "unified-line"; id: string; line: DiffLine; tokenKey: string }
   | {
       kind: "split-row";
@@ -309,13 +304,12 @@ const baseRows = computed<DisplayRow[]>(() => {
       return;
     }
 
-    rows.push({
-      kind: "hunk-header",
-      id: `hdr:${hunk.id}`,
-      hunkIndex,
-      header: hunk.header,
-      contextHeader: hunk.contextHeader ?? null,
-    });
+    const previous = rows[rows.length - 1];
+    if (previous?.kind === "gap") {
+      previous.contextHeader = hunk.contextHeader ?? null;
+    } else {
+      rows.push({ kind: "hunk-header", id: `hdr:${hunk.id}` });
+    }
 
     if (props.viewMode === "unified") {
       hunk.lines.forEach((line, i) => {
@@ -1027,81 +1021,64 @@ defineExpose({ openCommentAtSelection, scrollToLine });
           :key="row.id"
           :data-row-id="row.id"
           class="diff-flow-row"
-          :class="{
-            'compact-gap': row.kind === 'import-collapsed' ||
-              (row.kind === 'gap' && row.remaining <= CONTEXT_STEP),
-          }"
         >
-          <!-- Collapsed unchanged context gap -->
-          <div v-if="row.kind === 'gap'" class="diff-gap-row">
-            <button
-              v-if="row.remaining <= CONTEXT_STEP"
-              :aria-label="m.codeDiff.expandLines(row.remaining)"
-              :title="m.codeDiff.hiddenUnchangedLines(row.remaining)"
-              type="button"
-              class="tiny-gap-btn"
-              :disabled="inFlightGapIds.has(row.gap.id)"
-              @click="expandGap(row.gap, 'all')"
-            >
-              <span aria-hidden="true">+</span>{{ m.codeDiff.lineCount(row.remaining) }}
-            </button>
-            <template v-else>
-              <span>{{ m.codeDiff.hiddenUnchangedLines(row.remaining) }}</span>
-              <button
-                v-if="row.allowDown"
-                type="button"
-                class="tiny-gap-btn"
-                :disabled="inFlightGapIds.has(row.gap.id)"
-                @click="expandGap(row.gap, 'down')"
-              >
-                {{ m.codeDiff.expandDown(CONTEXT_STEP) }}
-              </button>
-              <button
-                v-if="row.allowUp"
-                type="button"
-                class="tiny-gap-btn"
-                :disabled="inFlightGapIds.has(row.gap.id)"
-                @click="expandGap(row.gap, 'up')"
-              >
-                {{ m.codeDiff.expandUp(CONTEXT_STEP) }}
-              </button>
+          <!-- Keep a navigation target when the context is fully visible. -->
+          <div v-if="row.kind === 'hunk-header'" class="diff-hunk-header" />
+          <div
+            v-else-if="row.kind === 'gap'"
+            class="diff-gap-row"
+            :class="{ 'diff-hunk-header': 'contextHeader' in row }"
+          >
+            <div class="gap-controls">
               <button
                 type="button"
-                class="tiny-gap-btn"
+                :aria-label="m.codeDiff.expandLines(row.remaining)"
+                :title="m.codeDiff.expandAll(row.remaining)"
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'all')"
               >
-                {{ m.codeDiff.expandAll(row.remaining) }}
+                <AppIcon name="expand" small />{{ row.remaining }}
               </button>
-            </template>
+              <template v-if="row.remaining > CONTEXT_STEP">
+                <button
+                  v-if="row.allowDown"
+                  type="button"
+                  class="gap-step"
+                  :aria-label="m.codeDiff.expandDown(CONTEXT_STEP)"
+                  :title="m.codeDiff.expandDown(CONTEXT_STEP)"
+                  :disabled="inFlightGapIds.has(row.gap.id)"
+                  @click="expandGap(row.gap, 'down')"
+                >
+                  <AppIcon name="down" small />
+                </button>
+                <button
+                  v-if="row.allowUp"
+                  type="button"
+                  class="gap-step"
+                  :aria-label="m.codeDiff.expandUp(CONTEXT_STEP)"
+                  :title="m.codeDiff.expandUp(CONTEXT_STEP)"
+                  :disabled="inFlightGapIds.has(row.gap.id)"
+                  @click="expandGap(row.gap, 'up')"
+                >
+                  <AppIcon name="up" small />
+                </button>
+              </template>
+            </div>
+            <span v-if="row.contextHeader" class="hunk-context" :title="row.contextHeader">
+              {{ row.contextHeader }}
+            </span>
           </div>
 
-          <!-- Collapsed import block (FR-15) -->
           <div v-else-if="row.kind === 'import-collapsed'" class="diff-gap-row">
             <button
               type="button"
-              class="tiny-gap-btn"
+              class="gap-controls"
               :title="m.codeDiff.expandImports"
               :aria-label="m.codeDiff.expandImports + ' (' + row.lineCount + ')'"
               @click="expandImportHunk(row.hunkId)"
             >
-              <span aria-hidden="true">+</span>{{ m.codeDiff.importCount(row.lineCount) }}
+              <AppIcon name="expand" small />{{ m.codeDiff.importCount(row.lineCount) }}
             </button>
-          </div>
-
-          <!-- Hunk header -->
-          <div
-            v-else-if="row.kind === 'hunk-header'"
-            class="diff-hunk-header mono"
-          >
-            <span>{{ row.header }}</span>
-            <span
-              v-if="row.contextHeader"
-              class="hunk-context"
-              :title="row.contextHeader"
-            >
-              {{ row.contextHeader }}
-            </span>
           </div>
 
           <!-- Unified code line -->
@@ -1497,21 +1474,6 @@ defineExpose({ openCommentAtSelection, scrollToLine });
   background: transparent;
   color: var(--text-muted);
   font-size: 13px;
-}
-
-.compact-gap {
-  width: auto;
-}
-
-.tiny-gap-btn {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  padding: 2px 8px;
-}
-
-.tiny-gap-btn:hover:not(:disabled) {
-  color: var(--accent);
 }
 
 .diff-lineno {
