@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 
+import { useI18n } from "../i18n";
 import type { ImageDiffDetail } from "../types/ipc";
 import { formatBytes } from "../utils/format";
 
@@ -8,6 +9,7 @@ const props = defineProps<{
   imageDiff: ImageDiffDetail;
 }>();
 
+const { locale, m } = useI18n();
 const compareMode = ref<"side-by-side" | "onion">("side-by-side");
 const overlayOpacityPercent = ref(50);
 
@@ -29,13 +31,13 @@ function formatDimensions(w: number | null, h: number | null): string {
 <template>
   <div class="image-diff">
     <div class="image-controls">
-      <div role="group" aria-label="Режим сравнения изображений" class="btn-group">
+      <div role="group" :aria-label="m.imageDiff.modeAria" class="segmented">
         <button
           type="button"
           :aria-pressed="compareMode === 'side-by-side'"
           @click="compareMode = 'side-by-side'"
         >
-          Side-by-side
+          {{ m.imageDiff.sideBySide }}
         </button>
         <button
           type="button"
@@ -43,12 +45,12 @@ function formatDimensions(w: number | null, h: number | null): string {
           :disabled="!imageDiff.before || !imageDiff.after"
           @click="compareMode = 'onion'"
         >
-          Наложение
+          {{ m.imageDiff.overlay }}
         </button>
       </div>
 
       <label v-if="compareMode === 'onion'" class="opacity-slider">
-        <span>Прозрачность «стало»: {{ overlayOpacityPercent }}%</span>
+        <span>{{ m.imageDiff.overlayOpacity(overlayOpacityPercent) }}</span>
         <input
           v-model.number="overlayOpacityPercent"
           type="range"
@@ -59,15 +61,15 @@ function formatDimensions(w: number | null, h: number | null): string {
 
       <div class="image-meta-summary tabular">
         <span v-if="imageDiff.before">
-          Было: {{ imageDiff.before.format }},
+          {{ m.imageDiff.beforeLabel }} {{ imageDiff.before.format }},
           {{ formatDimensions(imageDiff.before.width, imageDiff.before.height) }},
-          {{ formatBytes(imageDiff.before.sizeBytes) }}
+          {{ formatBytes(imageDiff.before.sizeBytes, locale) }}
         </span>
         <span v-if="imageDiff.before && imageDiff.after">→</span>
         <span v-if="imageDiff.after">
-          Стало: {{ imageDiff.after.format }},
+          {{ m.imageDiff.afterLabel }} {{ imageDiff.after.format }},
           {{ formatDimensions(imageDiff.after.width, imageDiff.after.height) }},
-          {{ formatBytes(imageDiff.after.sizeBytes) }}
+          {{ formatBytes(imageDiff.after.sizeBytes, locale) }}
         </span>
         <span
           class="delta"
@@ -80,7 +82,7 @@ function formatDimensions(w: number | null, h: number | null): string {
           "
         >
           ({{ imageDiff.sizeDeltaBytes >= 0 ? "+" : ""
-          }}{{ formatBytes(imageDiff.sizeDeltaBytes) }})
+          }}{{ formatBytes(imageDiff.sizeDeltaBytes, locale) }})
         </span>
       </div>
     </div>
@@ -88,37 +90,37 @@ function formatDimensions(w: number | null, h: number | null): string {
     <div v-if="compareMode === 'side-by-side'" class="image-side-by-side">
       <figure class="image-pane">
         <figcaption>
-          <span>Было</span>
+          <span>{{ m.imageDiff.before }}</span>
           <span v-if="imageDiff.before" class="muted tabular">
             {{ formatDimensions(imageDiff.before.width, imageDiff.before.height) }}
-            · {{ formatBytes(imageDiff.before.sizeBytes) }}
+            · {{ formatBytes(imageDiff.before.sizeBytes, locale) }}
           </span>
         </figcaption>
         <div class="checkerboard">
           <img
             v-if="imageDiff.before"
             :src="imageDiff.before.dataUrl"
-            :alt="`До: ${imageDiff.path}`"
+            :alt="m.imageDiff.beforeAlt(imageDiff.path)"
           />
-          <span v-else class="muted">Файл добавлен</span>
+          <span v-else class="muted">{{ m.imageDiff.fileAdded }}</span>
         </div>
       </figure>
 
       <figure class="image-pane">
         <figcaption>
-          <span>Стало</span>
+          <span>{{ m.imageDiff.after }}</span>
           <span v-if="imageDiff.after" class="muted tabular">
             {{ formatDimensions(imageDiff.after.width, imageDiff.after.height) }}
-            · {{ formatBytes(imageDiff.after.sizeBytes) }}
+            · {{ formatBytes(imageDiff.after.sizeBytes, locale) }}
           </span>
         </figcaption>
         <div class="checkerboard">
           <img
             v-if="imageDiff.after"
             :src="imageDiff.after.dataUrl"
-            :alt="`После: ${imageDiff.path}`"
+            :alt="m.imageDiff.afterAlt(imageDiff.path)"
           />
-          <span v-else class="muted">Файл удалён</span>
+          <span v-else class="muted">{{ m.imageDiff.fileDeleted }}</span>
         </div>
       </figure>
     </div>
@@ -128,13 +130,13 @@ function formatDimensions(w: number | null, h: number | null): string {
         <img
           v-if="imageDiff.before"
           :src="imageDiff.before.dataUrl"
-          :alt="`База: ${imageDiff.path}`"
+          :alt="m.imageDiff.baseAlt(imageDiff.path)"
           class="onion-base"
         />
         <img
           v-if="imageDiff.after"
           :src="imageDiff.after.dataUrl"
-          :alt="`Наложение: ${imageDiff.path}`"
+          :alt="m.imageDiff.overlayAlt(imageDiff.path)"
           class="onion-overlay"
           :style="{ opacity: overlayOpacityPercent / 100 }"
         />
@@ -158,15 +160,6 @@ function formatDimensions(w: number | null, h: number | null): string {
   padding: 8px 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-}
-
-.btn-group {
-  display: inline-flex;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 1px;
-  gap: 1px;
 }
 
 .opacity-slider {

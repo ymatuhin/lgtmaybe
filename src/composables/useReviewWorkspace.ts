@@ -15,6 +15,7 @@ import {
   loadFileDiff,
   loadImageDiff,
   loadRefs,
+  loadRepoContext,
   openInEditor as invokeOpenInEditor,
   openRepo as invokeOpenRepo,
   pickRepoDirectory,
@@ -25,9 +26,18 @@ import {
   saveSettings,
   setFileReviewed,
   setFilesReviewed,
+  switchBranch as invokeSwitchBranch,
+  syncAppLocale,
   updateCommentsStatus as invokeUpdateCommentsStatus,
   upsertComment,
 } from "../api/tauri";
+import {
+  getLocale,
+  getMessages,
+  messages,
+  refreshSystemLocale,
+  setLanguagePreference,
+} from "../i18n";
 import { resolveScheme } from "../themes/schemes";
 import type { FileFilter } from "../utils/fileTree";
 import type {
@@ -39,7 +49,6 @@ import type {
   CommentStatus,
   CommitEntry,
   CompareSource,
-  DiffEngineMode,
   DiffFileEntry,
   EntryAstSummaryUpdate,
   FileDiffDetail,
@@ -49,6 +58,7 @@ import type {
   RepoContext,
   ReviewComment,
   ReviewSession,
+  UiLocale,
   ViewMode,
 } from "../types/ipc";
 
@@ -69,7 +79,6 @@ function defaultPreviewForFileType(fileType: PreviewFileType): boolean {
 export interface FileExplanationState {
   key: string;
   requestId: number;
-  label: string | null;
   startLine: number | null;
   endLine: number | null;
   snippet: string | null;
@@ -84,11 +93,21 @@ export const UI_ZOOM_STEPS = [
   80, 90, 100, 110, 120, 125, 135, 150, 175, 200,
 ] as const;
 
-export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
+export type SidebarSide = "left" | "right";
+
+export const PANEL_WIDTH_BOUNDS = {
+  left: { default: 290, min: 200, max: 540 },
+  right: { default: 310, min: 240, max: 540 },
+} as const;
+
+export function createDefaultAutoAcceptRules(
+  locale: UiLocale = "en",
+): AutoAcceptRule[] {
+  const names = getMessages(locale).defaultRules;
   return [
     {
       id: "default-lock-files",
-      name: "Lock-файлы",
+      name: names["default-lock-files"],
       enabled: true,
       globPattern:
         "{*.lock,package-lock.json,pnpm-lock.yaml,bun.lockb,go.sum,Package.resolved}",
@@ -97,7 +116,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-generated-files",
-      name: "Сгенерированные файлы",
+      name: names["default-generated-files"],
       enabled: true,
       globPattern:
         "{*.generated.*,*.gen.*,*.pb.go,*_pb2.py,*.min.js,*.min.css,**/dist/**}",
@@ -106,7 +125,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-snapshots",
-      name: "Снапшоты",
+      name: names["default-snapshots"],
       enabled: true,
       globPattern: "{*.snap,**/__snapshots__/**}",
       mechanicalCategories: [],
@@ -114,7 +133,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-tests",
-      name: "Тесты",
+      name: names["default-tests"],
       enabled: true,
       globPattern: "{*.test.*,*.spec.*,*_test.*,test_*.*,**/__tests__/**}",
       mechanicalCategories: [],
@@ -122,7 +141,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-stories",
-      name: "Стори",
+      name: names["default-stories"],
       enabled: true,
       globPattern: "{*.stories.*,*.story.*}",
       mechanicalCategories: [],
@@ -130,7 +149,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-mocks",
-      name: "Моки",
+      name: names["default-mocks"],
       enabled: true,
       globPattern:
         "{*.mock.*,*.mocks.*,*_mock.*,mock_*.*,mock.*,mocks.*,**/__mocks__/**,**/mocks/**,**/mock/**}",
@@ -139,7 +158,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-pure-rename",
-      name: "Чистый перенос файла",
+      name: names["default-pure-rename"],
       enabled: true,
       globPattern: null,
       mechanicalCategories: ["pureFileRename"],
@@ -147,7 +166,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-formatting-only",
-      name: "Только форматирование",
+      name: names["default-formatting-only"],
       enabled: true,
       globPattern: null,
       mechanicalCategories: ["formattingOnly"],
@@ -155,7 +174,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-imports-only",
-      name: "Только импорты",
+      name: names["default-imports-only"],
       enabled: true,
       globPattern: null,
       mechanicalCategories: ["importsOnly"],
@@ -163,7 +182,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
     },
     {
       id: "default-comments-only",
-      name: "Только комментарии",
+      name: names["default-comments-only"],
       enabled: true,
       globPattern: null,
       mechanicalCategories: ["commentsOnly"],
@@ -173,6 +192,7 @@ export function createDefaultAutoAcceptRules(): AutoAcceptRule[] {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  language: "system",
   themeMode: "system",
   darkScheme: "zed-one-dark",
   lightScheme: "zed-one-light",
@@ -186,6 +206,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ignoreWhitespace: false,
   collapseImports: false,
   wordWrap: true,
+  leftPanelOpen: true,
+  rightPanelOpen: true,
+  leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
+  rightPanelWidthPx: PANEL_WIDTH_BOUNDS.right.default,
   previewByFileType: {},
   largeFileLineLimit: 5000,
   largeFileByteLimit: 1048576,
@@ -206,6 +230,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
   recentRepos: [],
 };
 
+function createDefaultSettings(recentRepos: RecentRepo[] = []): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    previewByFileType: {},
+    autoAcceptRules: createDefaultAutoAcceptRules(),
+    aiCli: { ...DEFAULT_SETTINGS.aiCli },
+    editor: { ...DEFAULT_SETTINGS.editor },
+    recentRepos: recentRepos.map((repo) => ({ ...repo })),
+  };
+}
+
 const MAX_CONCURRENT_FILE_LOADS = 4;
 
 type LoadPriority = "high" | "normal";
@@ -216,15 +251,32 @@ function compareSourceTargetKey(source: CompareSource): string {
   return `range:${source.base}..${source.head}`;
 }
 
-function workspaceTargetKey(repoPath: string, source: CompareSource): string {
-  return `${repoPath}\0${compareSourceTargetKey(source)}`;
+function workspaceTargetKey(
+  ctx: Pick<RepoContext, "rootPath" | "currentBranch" | "headSha">,
+  source: CompareSource,
+): string {
+  return `${ctx.rootPath}\0${ctx.currentBranch}\0${ctx.headSha ?? ""}\0${compareSourceTargetKey(source)}`;
+}
+
+function clampPanelWidthPx(
+  side: SidebarSide,
+  value: number | undefined,
+): number {
+  const bounds = PANEL_WIDTH_BOUNDS[side];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return bounds.default;
+  }
+  return Math.min(bounds.max, Math.max(bounds.min, Math.round(value)));
 }
 
 function normalizeSettings(raw: AppSettings): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    language: raw.language ?? DEFAULT_SETTINGS.language,
     wordWrap: raw.wordWrap ?? DEFAULT_SETTINGS.wordWrap,
+    leftPanelWidthPx: clampPanelWidthPx("left", raw.leftPanelWidthPx),
+    rightPanelWidthPx: clampPanelWidthPx("right", raw.rightPanelWidthPx),
     previewByFileType: { ...(raw.previewByFileType ?? {}) },
     aiCli: {
       ...DEFAULT_SETTINGS.aiCli,
@@ -242,7 +294,7 @@ function sameRecentRepoPaths(a: RecentRepo[], b: RecentRepo[]): boolean {
 }
 
 export function useReviewWorkspace() {
-  const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS });
+  const settings = ref<AppSettings>(createDefaultSettings());
   const prefersDark = ref(
     typeof window !== "undefined"
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -275,10 +327,8 @@ export function useReviewWorkspace() {
   const explanationsByFile = shallowRef<Record<string, FileExplanationState>>({});
 
   // Sidebar filter toggles & right panel UI state
-  const fileFilter = ref<FileFilter>("all");
+  const fileFilter = ref<FileFilter>("unreviewed");
   const searchQuery = ref("");
-  const isLeftPanelOpen = ref(true);
-  const isRightPanelOpen = ref(true);
   const rightPanelTab = ref<RightPanelTab>("ai");
   const selectedStageId = ref<string | null>(null);
 
@@ -298,12 +348,15 @@ export function useReviewWorkspace() {
   let mediaChangeHandler: ((ev: MediaQueryListEvent) => void) | null = null;
   let entriesRequestSeq = 0;
   let repoSwitchSeq = 0;
-  let recentReposSeq = 0;
+  let repoContextSeq = 0;
+  let refsRequestSeq = 0;
   let contextLoadingSeq = 0;
+  let isSwitchingBranch = false;
   let feedGeneration = 0;
   const pathRequestSeq = new Map<string, number>();
-  let zoomRequestSeq = 0;
+  let settingsSaveSeq = 0;
   let explainRequestSeq = 0;
+  let lastSyncedLocale: UiLocale | null = null;
 
   // Bounded concurrency queue for lazy file diff loading (path -> forceReload)
   let activeFileLoads = 0;
@@ -321,7 +374,7 @@ export function useReviewWorkspace() {
 
   const currentWorkspaceTarget = computed(() =>
     repoContext.value
-      ? workspaceTargetKey(repoContext.value.rootPath, compareSource.value)
+      ? workspaceTargetKey(repoContext.value, compareSource.value)
       : null,
   );
 
@@ -406,15 +459,24 @@ export function useReviewWorkspace() {
 
   function openRightPanel(tab: RightPanelTab) {
     rightPanelTab.value = tab;
-    isRightPanelOpen.value = true;
+    if (!settings.value.rightPanelOpen) {
+      patchSettings({ rightPanelOpen: true });
+    }
   }
 
   function toggleRightPanel() {
-    isRightPanelOpen.value = !isRightPanelOpen.value;
+    patchSettings({ rightPanelOpen: !settings.value.rightPanelOpen });
   }
 
   function toggleLeftPanel() {
-    isLeftPanelOpen.value = !isLeftPanelOpen.value;
+    patchSettings({ leftPanelOpen: !settings.value.leftPanelOpen });
+  }
+
+  function setPanelWidth(side: SidebarSide, widthPx: number) {
+    const clamped = clampPanelWidthPx(side, widthPx);
+    const key = side === "left" ? "leftPanelWidthPx" : "rightPanelWidthPx";
+    if (settings.value[key] === clamped) return;
+    patchSettings({ [key]: clamped });
   }
 
   function selectStage(stageId: string | null) {
@@ -444,8 +506,9 @@ export function useReviewWorkspace() {
 
   const sourceLabel = computed(() => {
     const src = compareSource.value;
-    if (src.kind === "uncommitted") return "Незакоммиченное";
-    if (src.kind === "commit") return `Коммит ${src.sha.slice(0, 7)}`;
+    const msg = messages.value.workspace;
+    if (src.kind === "uncommitted") return msg.uncommittedSource;
+    if (src.kind === "commit") return msg.commitSource(src.sha.slice(0, 7));
     return `${src.base}..${src.head}`;
   });
 
@@ -457,7 +520,16 @@ export function useReviewWorkspace() {
     }, 3500);
   }
 
+  function syncResolvedLocale(resolved: UiLocale) {
+    if (lastSyncedLocale === resolved) return;
+    lastSyncedLocale = resolved;
+    void syncAppLocale(resolved).catch(() => {
+      // Non-Tauri preview
+    });
+  }
+
   function applyThemeAndTypography() {
+    syncResolvedLocale(setLanguagePreference(settings.value.language));
     if (typeof document === "undefined") return;
     const root = document.documentElement;
     const scheme = activeScheme.value;
@@ -474,10 +546,10 @@ export function useReviewWorkspace() {
   }
 
   async function refreshRecentRepos() {
-    const seq = ++recentReposSeq;
+    const seq = ++repoContextSeq;
     try {
       const valid = await pruneRecentRepos();
-      if (seq !== recentReposSeq) return;
+      if (seq !== repoContextSeq) return;
       if (!sameRecentRepoPaths(settings.value.recentRepos, valid)) {
         settings.value = { ...settings.value, recentRepos: valid };
       }
@@ -492,6 +564,51 @@ export function useReviewWorkspace() {
     }
   }
 
+  async function refreshRepoContext() {
+    const current = repoContext.value;
+    if (!current) return;
+    const switchId = repoSwitchSeq;
+    const seq = ++repoContextSeq;
+    try {
+      const next = await loadRepoContext(current.rootPath);
+      if (switchId !== repoSwitchSeq || seq !== repoContextSeq) return;
+      if (!sameRecentRepoPaths(settings.value.recentRepos, next.recentRepos)) {
+        settings.value = { ...settings.value, recentRepos: next.recentRepos };
+      }
+      if (next.rootPath !== current.rootPath) return;
+      repoContext.value = next;
+    } catch {
+      if (switchId === repoSwitchSeq && seq === repoContextSeq) {
+        void refreshRecentRepos();
+      }
+    }
+  }
+
+  function handleWindowFocus() {
+    const current = repoContext.value;
+    if (current) {
+      const switchId = repoSwitchSeq;
+      const refsSeq = ++refsRequestSeq;
+      void refreshRepoContext();
+      void loadRefs(current.rootPath)
+        .then((refList) => {
+          if (switchId !== repoSwitchSeq || refsSeq !== refsRequestSeq) {
+            return;
+          }
+          refs.value = refList;
+        })
+        .catch(() => {
+          // Non-Tauri preview or unavailable repo
+        });
+    } else {
+      void refreshRecentRepos();
+    }
+  }
+
+  function handleLanguageChange() {
+    syncResolvedLocale(refreshSystemLocale());
+  }
+
   async function init() {
     if (typeof window !== "undefined") {
       mediaQueryList = window.matchMedia("(prefers-color-scheme: dark)");
@@ -500,11 +617,12 @@ export function useReviewWorkspace() {
         applyThemeAndTypography();
       };
       mediaQueryList.addEventListener("change", mediaChangeHandler);
-      window.addEventListener("focus", refreshRecentRepos);
+      window.addEventListener("focus", handleWindowFocus);
+      window.addEventListener("languagechange", handleLanguageChange);
     }
 
     try {
-      recentReposSeq += 1;
+      repoContextSeq += 1;
       settings.value = normalizeSettings(await getSettings());
     } catch {
       // Fallback to defaults if running outside Tauri
@@ -513,7 +631,11 @@ export function useReviewWorkspace() {
 
     try {
       unlistenWatcher = await listenRepoChanged(({ repoPath, gitChanged }) => {
-        if (!repoContext.value || repoContext.value.rootPath !== repoPath) {
+        if (
+          isSwitchingBranch ||
+          !repoContext.value ||
+          repoContext.value.rootPath !== repoPath
+        ) {
           return;
         }
         if (compareSource.value.kind !== "uncommitted" && !gitChanged) {
@@ -597,7 +719,8 @@ export function useReviewWorkspace() {
       mediaChangeHandler = null;
     }
     if (typeof window !== "undefined") {
-      window.removeEventListener("focus", refreshRecentRepos);
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("languagechange", handleLanguageChange);
     }
     if (statusTimer) clearTimeout(statusTimer);
     if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
@@ -605,15 +728,30 @@ export function useReviewWorkspace() {
 
   async function handleLiveRepoChange(gitChanged: boolean) {
     if (!repoContext.value) return;
+    const switchId = repoSwitchSeq;
+    const rootPath = repoContext.value.rootPath;
+    const tasks: Promise<unknown>[] = [refreshEntries(true)];
     if (gitChanged) {
-      const [commitList, refList] = await Promise.all([
-        loadCommits(repoContext.value.rootPath).catch(() => commits.value),
-        loadRefs(repoContext.value.rootPath).catch(() => refs.value),
-      ]);
-      commits.value = commitList;
-      refs.value = refList;
+      const refsSeq = ++refsRequestSeq;
+      tasks.push(
+        refreshRepoContext(),
+        Promise.all([
+          loadCommits(rootPath).catch(() => commits.value),
+          loadRefs(rootPath).catch(() => refs.value),
+        ]).then(([commitList, refList]) => {
+          if (switchId !== repoSwitchSeq) return;
+          commits.value = commitList;
+          if (refsSeq === refsRequestSeq) {
+            refs.value = refList;
+          }
+        }),
+      );
     }
-    await refreshEntries(true);
+    await Promise.all(tasks);
+  }
+
+  async function refreshRepo() {
+    await handleLiveRepoChange(true);
   }
 
   function clearLoadedDiffs(onlyCode = false) {
@@ -639,46 +777,60 @@ export function useReviewWorkspace() {
     }
   }
 
-  function reloadVisibleFiles(onlyCode = false) {
-    const targets = new Set<string>(visiblePaths);
-    if (selectedFilePath.value) {
-      targets.add(selectedFilePath.value);
-    }
-    for (const path of targets) {
-      const entry = entriesByPath.value.get(path);
-      if (!entry) continue;
-      if (onlyCode && shouldLoadAsImage(entry)) continue;
-      ensureFileLoaded(path, { forceReload: true, priority: "normal" });
-    }
+  function resetDiffState() {
+    entries.value = [];
+    feedResetVersion.value += 1;
+    session.value = null;
+    totalAdditions.value = 0;
+    totalDeletions.value = 0;
+    selectedFilePath.value = null;
+    selectedStageId.value = null;
+    temporaryCodeViewPaths.value = new Set();
+    explanationsByFile.value = {};
+    clearLoadedDiffs();
   }
 
-  async function openRepo(path: string, refArg?: string | null) {
+  async function runRepoTransition(options: {
+    initialLabel: string;
+    execute: () => Promise<{
+      ctx: RepoContext;
+      nextSource: CompareSource;
+      scanLabel: string;
+    }>;
+    errorPrefix: string;
+    onError?: () => void;
+    blockWatcher?: boolean;
+  }) {
+    if (refreshDebounceTimer) {
+      clearTimeout(refreshDebounceTimer);
+      refreshDebounceTimer = null;
+    }
     const switchId = ++repoSwitchSeq;
     const loadToken = ++contextLoadingSeq;
-    const repoName = path.replace(/\/+$/, "").split("/").pop() || path;
-    loadingContextLabel.value = `Открытие ${repoName}…`;
+    if (options.blockWatcher) {
+      isSwitchingBranch = true;
+    }
+    loadingContextLabel.value = options.initialLabel;
     isLoadingEntries.value = true;
     try {
-      const [ctx, parsedSource] = await invokeOpenRepo(path, refArg);
+      const { ctx, nextSource, scanLabel } = await options.execute();
       if (switchId !== repoSwitchSeq) return;
+      if (refreshDebounceTimer) {
+        clearTimeout(refreshDebounceTimer);
+        refreshDebounceTimer = null;
+      }
 
-      recentReposSeq += 1;
+      repoContextSeq += 1;
+      const refsSeq = ++refsRequestSeq;
       repoContext.value = ctx;
-      settings.value = { ...settings.value, recentRepos: ctx.recentRepos };
-      compareSource.value = parsedSource ?? { kind: "uncommitted" };
-      entries.value = [];
-      feedResetVersion.value += 1;
-      session.value = null;
-      totalAdditions.value = 0;
-      totalDeletions.value = 0;
+      if (!sameRecentRepoPaths(settings.value.recentRepos, ctx.recentRepos)) {
+        settings.value = { ...settings.value, recentRepos: ctx.recentRepos };
+      }
+      compareSource.value = nextSource;
       commits.value = [];
       refs.value = [];
-      selectedFilePath.value = null;
-      selectedStageId.value = null;
-      temporaryCodeViewPaths.value = new Set();
-      explanationsByFile.value = {};
-      clearLoadedDiffs();
-      loadingContextLabel.value = `Сканирование изменений (${ctx.displayName})…`;
+      resetDiffState();
+      loadingContextLabel.value = scanLabel;
 
       // Load commits and refs in parallel with diff entries so git log doesn't block diff display
       const metaPromise = Promise.all([
@@ -687,7 +839,9 @@ export function useReviewWorkspace() {
       ]).then(([commitList, refList]) => {
         if (switchId !== repoSwitchSeq) return;
         commits.value = commitList;
-        refs.value = refList;
+        if (refsSeq === refsRequestSeq) {
+          refs.value = refList;
+        }
       });
 
       await refreshEntries(false);
@@ -700,13 +854,17 @@ export function useReviewWorkspace() {
       await metaPromise;
     } catch (err) {
       if (switchId === repoSwitchSeq) {
-        if (loadToken === contextLoadingSeq) {
-          loadingContextLabel.value = null;
-        }
-        void refreshRecentRepos();
-        notify(`Ошибка открытия репозитория: ${formatError(err)}`);
+        options.onError?.();
+        notify(`${options.errorPrefix}: ${formatError(err)}`);
       }
     } finally {
+      if (options.blockWatcher) {
+        isSwitchingBranch = false;
+        if (refreshDebounceTimer) {
+          clearTimeout(refreshDebounceTimer);
+          refreshDebounceTimer = null;
+        }
+      }
       if (switchId === repoSwitchSeq) {
         if (loadToken === contextLoadingSeq) {
           loadingContextLabel.value = null;
@@ -714,6 +872,51 @@ export function useReviewWorkspace() {
         isLoadingEntries.value = false;
       }
     }
+  }
+
+  async function openRepo(path: string, refArg?: string | null) {
+    const repoName = path.replace(/\/+$/, "").split("/").pop() || path;
+    const msg = getMessages().workspace;
+    await runRepoTransition({
+      initialLabel: msg.openingRepo(repoName),
+      execute: async () => {
+        const [ctx, parsedSource] = await invokeOpenRepo(path, refArg);
+        return {
+          ctx,
+          nextSource: parsedSource ?? { kind: "uncommitted" },
+          scanLabel: getMessages().workspace.scanningChanges(ctx.displayName),
+        };
+      },
+      errorPrefix: msg.openRepoError,
+      onError: () => {
+        void refreshRecentRepos();
+      },
+    });
+  }
+
+  async function switchBranch(branch: string, isRemote = false) {
+    const current = repoContext.value;
+    if (!current || isSwitchingBranch) return;
+    if (!isRemote && branch === current.currentBranch) return;
+    const rootPath = current.rootPath;
+    const msg = getMessages().workspace;
+    await runRepoTransition({
+      initialLabel: msg.switchingBranch(branch),
+      execute: async () => {
+        const ctx = await invokeSwitchBranch(rootPath, branch, isRemote);
+        const nextSource: CompareSource =
+          compareSource.value.kind === "commit"
+            ? { kind: "uncommitted" }
+            : compareSource.value;
+        return {
+          ctx,
+          nextSource,
+          scanLabel: getMessages().workspace.scanningChanges(ctx.currentBranch),
+        };
+      },
+      errorPrefix: msg.switchBranchError,
+      blockWatcher: true,
+    });
   }
 
   async function browseAndOpenRepo() {
@@ -725,23 +928,15 @@ export function useReviewWorkspace() {
 
   async function setCompareSource(source: CompareSource) {
     const loadToken = ++contextLoadingSeq;
+    const msg = getMessages().workspace;
     const label =
       source.kind === "uncommitted"
-        ? "Загрузка незакоммиченных изменений…"
+        ? msg.loadingUncommitted
         : source.kind === "commit"
-          ? `Загрузка коммита ${source.sha.slice(0, 7)}…`
-          : `Сравнение ${source.base}..${source.head}…`;
+          ? msg.loadingCommit(source.sha.slice(0, 7))
+          : msg.loadingRange(source.base, source.head);
     compareSource.value = source;
-    entries.value = [];
-    feedResetVersion.value += 1;
-    session.value = null;
-    totalAdditions.value = 0;
-    totalDeletions.value = 0;
-    selectedFilePath.value = null;
-    selectedStageId.value = null;
-    temporaryCodeViewPaths.value = new Set();
-    explanationsByFile.value = {};
-    clearLoadedDiffs();
+    resetDiffState();
     loadingContextLabel.value = label;
     try {
       await refreshEntries(false);
@@ -841,7 +1036,7 @@ export function useReviewWorkspace() {
       if (imageDiffsPruned) imageDiffsByPath.value = { ...prunedImageDiffs };
     } catch (err) {
       if (reqId === entriesRequestSeq) {
-        notify(`Ошибка загрузки диффа: ${formatError(err)}`);
+        notify(getMessages().workspace.diffLoadError(formatError(err)));
       }
     } finally {
       if (reqId === entriesRequestSeq) {
@@ -1047,11 +1242,12 @@ export function useReviewWorkspace() {
     if (!repoContext.value) return false;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
-    const entryPaths = new Set(entries.value.map((e) => e.path));
-    const targetPaths = Array.from(new Set(paths)).filter((p) =>
-      entryPaths.has(p),
-    );
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
+    const targetPaths = Array.from(new Set(paths)).filter((p) => {
+      const entry = entriesByPath.value.get(p);
+      if (!entry) return false;
+      return !(reviewed && entry.autoAccepted && entry.reviewStatus === "reviewed");
+    });
     if (targetPaths.length === 0) return false;
 
     try {
@@ -1078,6 +1274,8 @@ export function useReviewWorkspace() {
               ...item,
               reviewStatus: reviewed ? "reviewed" : "unreviewed",
               autoAccepted: false,
+              autoAcceptRuleName: null,
+              autoAcceptRuleId: null,
             }
           : item,
       );
@@ -1088,23 +1286,38 @@ export function useReviewWorkspace() {
       }
       syncCachedDiffsAfterReviewChange(targetPaths);
       if (targetPaths.length > 1) {
+        const msg = getMessages().workspace;
         notify(
           reviewed
-            ? `Отмечено просмотренными: ${targetPaths.length}`
-            : `Снята отметка с файлов: ${targetPaths.length}`,
+            ? msg.markedReviewedCount(targetPaths.length)
+            : msg.unmarkedReviewedCount(targetPaths.length),
         );
       }
       return true;
     } catch (err) {
-      notify(`Не удалось обновить статус файлов: ${formatError(err)}`);
+      notify(getMessages().workspace.updateFileStatusError(formatError(err)));
       return false;
     }
   }
 
-  async function updateSettings(next: AppSettings) {
+  async function saveAndApplySettings(
+    next: AppSettings,
+    options: {
+      getSavedLabel: () => string;
+      getErrorPrefix: () => string;
+      clearTemporaryCodeViews?: boolean;
+    },
+  ) {
     const prevAutoRun = settings.value.aiCli.autoRunOnLoad;
+    settingsSaveSeq += 1;
     try {
       settings.value = normalizeSettings(await saveSettings(next));
+      if (
+        options.clearTemporaryCodeViews &&
+        temporaryCodeViewPaths.value.size > 0
+      ) {
+        temporaryCodeViewPaths.value = new Set();
+      }
       applyThemeAndTypography();
       if (repoContext.value) {
         clearLoadedDiffs(true);
@@ -1116,26 +1329,39 @@ export function useReviewWorkspace() {
       const autoCount = entries.value.filter(
         (e) => e.autoAccepted && e.reviewStatus === "reviewed",
       ).length;
+      const savedLabel = options.getSavedLabel();
       notify(
         autoCount > 0
-          ? `Настройки сохранены · принято автоматически: ${autoCount}`
-          : "Настройки сохранены",
+          ? getMessages().workspace.settingsSavedWithAuto(savedLabel, autoCount)
+          : savedLabel,
       );
     } catch (err) {
-      notify(`Ошибка сохранения настроек: ${formatError(err)}`);
+      notify(`${options.getErrorPrefix()}: ${formatError(err)}`);
     }
   }
 
-  function patchSettings(patch: Partial<AppSettings>) {
-    settings.value = { ...settings.value, ...patch };
-    void saveSettings(settings.value).catch(() => {});
+  async function updateSettings(next: AppSettings) {
+    await saveAndApplySettings(next, {
+      getSavedLabel: () => getMessages().workspace.settingsSaved,
+      getErrorPrefix: () => getMessages().workspace.saveSettingsError,
+    });
   }
 
-  async function setDiffEngine(engine: DiffEngineMode) {
-    if (settings.value.diffEngine === engine) return;
-    patchSettings({ diffEngine: engine });
-    clearLoadedDiffs(true);
-    reloadVisibleFiles(true);
+  async function resetSettings() {
+    await saveAndApplySettings(
+      createDefaultSettings(settings.value.recentRepos),
+      {
+        getSavedLabel: () => getMessages().workspace.settingsReset,
+        getErrorPrefix: () => getMessages().workspace.resetSettingsError,
+        clearTemporaryCodeViews: true,
+      },
+    );
+  }
+
+  function patchSettings(patch: Partial<AppSettings>) {
+    settingsSaveSeq += 1;
+    settings.value = { ...settings.value, ...patch };
+    void saveSettings(settings.value).catch(() => {});
   }
 
   async function setViewMode(mode: ViewMode) {
@@ -1146,20 +1372,20 @@ export function useReviewWorkspace() {
   async function setUiZoom(nextPercent: number) {
     const clamped = Math.min(200, Math.max(75, Math.round(nextPercent)));
     if (settings.value.uiZoomPercent === clamped) return;
-    const reqId = ++zoomRequestSeq;
+    const reqId = ++settingsSaveSeq;
     const next: AppSettings = { ...settings.value, uiZoomPercent: clamped };
     settings.value = next;
     applyThemeAndTypography();
     try {
       const saved = await saveSettings(next);
-      if (reqId === zoomRequestSeq) {
-        settings.value = saved;
+      if (reqId === settingsSaveSeq) {
+        settings.value = normalizeSettings(saved);
         applyThemeAndTypography();
       }
     } catch {
       // Non-Tauri preview
     }
-    notify(`Масштаб интерфейса: ${clamped}%`);
+    notify(getMessages().workspace.uiZoomToast(clamped));
   }
 
   async function stepUiZoom(direction: 1 | -1) {
@@ -1175,7 +1401,15 @@ export function useReviewWorkspace() {
   function toggleIgnoreWhitespace() {
     patchSettings({ ignoreWhitespace: !settings.value.ignoreWhitespace });
     clearLoadedDiffs(true);
-    reloadVisibleFiles(true);
+    const targets = new Set<string>(visiblePaths);
+    if (selectedFilePath.value) {
+      targets.add(selectedFilePath.value);
+    }
+    for (const path of targets) {
+      const entry = entriesByPath.value.get(path);
+      if (!entry || shouldLoadAsImage(entry)) continue;
+      ensureFileLoaded(path, { forceReload: true, priority: "normal" });
+    }
   }
 
   function toggleCollapseImports() {
@@ -1283,12 +1517,6 @@ export function useReviewWorkspace() {
           : `${startLine}`
         : "file";
     const key = `${path}:${entry.contentHash}:${rangeTag}`;
-    const label =
-      startLine != null
-        ? endLine != null && endLine !== startLine
-          ? `Строки ${startLine}–${endLine}`
-          : `Строка ${startLine}`
-        : null;
 
     const existing = explanationsByFile.value[path];
     if (
@@ -1308,7 +1536,7 @@ export function useReviewWorkspace() {
 
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     const requestId = ++explainRequestSeq;
 
     const setState = (
@@ -1319,7 +1547,6 @@ export function useReviewWorkspace() {
         [path]: {
           key,
           requestId,
-          label,
           startLine,
           endLine,
           snippet,
@@ -1343,6 +1570,7 @@ export function useReviewWorkspace() {
         startLine,
         endLine,
         snippet,
+        locale: getLocale(),
       });
       if (
         currentWorkspaceTarget.value !== reqTargetKey ||
@@ -1391,9 +1619,9 @@ export function useReviewWorkspace() {
     const text = line != null ? `${path}:${line}` : path;
     try {
       await copyTextToClipboard(text);
-      notify(`Скопировано: ${text}`);
+      notify(getMessages().workspace.copiedToast(text));
     } catch (err) {
-      notify(`Не удалось скопировать: ${formatError(err)}`);
+      notify(getMessages().workspace.copyFailedToast(formatError(err)));
     }
   }
 
@@ -1431,14 +1659,14 @@ export function useReviewWorkspace() {
     if (!repoContext.value) return;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     try {
       const updated = await upsertComment(reqRepoPath, reqSource, comment);
       if (currentWorkspaceTarget.value !== reqTargetKey) return;
       session.value = updated;
-      notify("Комментарий сохранён");
+      notify(getMessages().workspace.commentSaved);
     } catch (err) {
-      notify(`Ошибка сохранения комментария: ${formatError(err)}`);
+      notify(getMessages().workspace.commentSaveError(formatError(err)));
     }
   }
 
@@ -1446,14 +1674,14 @@ export function useReviewWorkspace() {
     if (!repoContext.value) return;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     try {
       const updated = await deleteComment(reqRepoPath, reqSource, commentId);
       if (currentWorkspaceTarget.value !== reqTargetKey) return;
       session.value = updated;
-      notify("Комментарий удалён");
+      notify(getMessages().workspace.commentDeleted);
     } catch (err) {
-      notify(`Ошибка удаления комментария: ${formatError(err)}`);
+      notify(getMessages().workspace.commentDeleteError(formatError(err)));
     }
   }
 
@@ -1461,7 +1689,7 @@ export function useReviewWorkspace() {
     if (!repoContext.value || commentIds.length === 0) return;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     try {
       const updated = await invokeUpdateCommentsStatus(
         reqRepoPath,
@@ -1472,7 +1700,7 @@ export function useReviewWorkspace() {
       if (currentWorkspaceTarget.value !== reqTargetKey) return;
       session.value = updated;
     } catch (err) {
-      notify(`Ошибка обновления комментариев: ${formatError(err)}`);
+      notify(getMessages().workspace.commentsUpdateError(formatError(err)));
     }
   }
 
@@ -1480,14 +1708,14 @@ export function useReviewWorkspace() {
     if (!repoContext.value || (session.value?.comments.length ?? 0) === 0) return;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     try {
       const updated = await invokeClearComments(reqRepoPath, reqSource);
       if (currentWorkspaceTarget.value !== reqTargetKey) return;
       session.value = updated;
-      notify("Комментарии сброшены");
+      notify(getMessages().workspace.commentsCleared);
     } catch (err) {
-      notify(`Ошибка сброса комментариев: ${formatError(err)}`);
+      notify(getMessages().workspace.commentsClearError(formatError(err)));
     }
   }
 
@@ -1495,7 +1723,7 @@ export function useReviewWorkspace() {
     if (!repoContext.value) return;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     sessionResetEpochs.set(
       reqTargetKey,
       (sessionResetEpochs.get(reqTargetKey) ?? 0) + 1,
@@ -1517,9 +1745,9 @@ export function useReviewWorkspace() {
       clearLoadedDiffs();
       feedResetVersion.value += 1;
       await refreshEntries(false);
-      notify("Сессия ревью сброшена");
+      notify(getMessages().workspace.sessionReset);
     } catch (err) {
-      notify(`Ошибка сброса сессии: ${formatError(err)}`);
+      notify(getMessages().workspace.sessionResetError(formatError(err)));
     }
   }
 
@@ -1541,7 +1769,7 @@ export function useReviewWorkspace() {
     if (!repoContext.value || entries.value.length === 0) return null;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(reqRepoPath, reqSource);
+    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     if (inFlightAiTargets.value.has(reqTargetKey)) return null;
 
     const reqEpoch = sessionResetEpochs.get(reqTargetKey) ?? 0;
@@ -1564,6 +1792,7 @@ export function useReviewWorkspace() {
         reqSource,
         reqEntries,
         includeFullDiff,
+        getLocale(),
       );
       const isSameEpoch = (sessionResetEpochs.get(reqTargetKey) ?? 0) === reqEpoch;
       if (
@@ -1577,7 +1806,7 @@ export function useReviewWorkspace() {
         }
         const stageCount =
           activeAiGrouping.value?.stages.length ?? result.stages.length;
-        notify(`Изменения разбиты на этапы: ${stageCount}`);
+        notify(getMessages().workspace.stagesGenerated(stageCount));
       }
       return result;
     } catch (err) {
@@ -1614,8 +1843,6 @@ export function useReviewWorkspace() {
     scopedDeletions,
     session,
     activeAiGrouping,
-    isLeftPanelOpen,
-    isRightPanelOpen,
     rightPanelTab,
     selectedStageId,
     selectedStage,
@@ -1642,15 +1869,16 @@ export function useReviewWorkspace() {
     init,
     dispose,
     openRepo,
+    switchBranch,
     browseAndOpenRepo,
     setCompareSource,
-    refreshEntries,
+    refreshRepo,
     ensureFileLoaded,
     setPathVisible,
     toggleFileReviewed,
     setPathsReviewed,
     updateSettings,
-    setDiffEngine,
+    resetSettings,
     setViewMode,
     setUiZoom,
     stepUiZoom,
@@ -1676,6 +1904,7 @@ export function useReviewWorkspace() {
     openRightPanel,
     toggleRightPanel,
     toggleLeftPanel,
+    setPanelWidth,
     selectStage,
     toggleStageSelection,
     triggerAiGrouping,

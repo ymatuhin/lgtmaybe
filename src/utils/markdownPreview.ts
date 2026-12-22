@@ -1,5 +1,7 @@
 import { marked } from "marked";
 
+import { getMessages } from "../i18n";
+
 const ALLOWED_ELEMENTS = [
   "h1",
   "h2",
@@ -119,7 +121,7 @@ function wrapRenderedTables(container: HTMLElement) {
     wrapper.className = "md-table-wrapper";
     wrapper.tabIndex = 0;
     wrapper.setAttribute("role", "region");
-    wrapper.setAttribute("aria-label", "Таблица");
+    wrapper.setAttribute("aria-label", getMessages().common.tableAriaLabel);
     table.replaceWith(wrapper);
     wrapper.append(table);
   }

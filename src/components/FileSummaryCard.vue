@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import { formatMechanicalSummary, useI18n } from "../i18n";
 import type { FileDiffDetail } from "../types/ipc";
 import { formatBytes } from "../utils/format";
 
-defineProps<{
+const props = defineProps<{
   detail: FileDiffDetail;
   mode: "mechanical" | "large" | "binary" | "pureFileRename";
 }>();
@@ -10,57 +12,79 @@ defineProps<{
 const emit = defineEmits<{
   showFullDiff: [];
 }>();
+
+const { locale, m } = useI18n();
+
+const mechanicalText = computed(() =>
+  props.detail.mechanical
+    ? formatMechanicalSummary(props.detail.mechanical, locale.value)
+    : null,
+);
 </script>
 
 <template>
   <div class="summary-card-wrap">
     <section class="summary-card">
       <template v-if="mode === 'pureFileRename'">
-        <span class="badge badge-mechanical">перенос</span>
+        <span class="badge badge-mechanical">{{
+          m.summaryCard.pureFileRenameBadge
+        }}</span>
         <h2 class="card-title mono">
           {{ detail.oldPath }} → {{ detail.path }}
         </h2>
         <p class="card-desc">
-          Файл перенесён или переименован без изменений содержимого.
+          {{ m.summaryCard.pureFileRenameDesc }}
         </p>
       </template>
 
-      <template v-else-if="mode === 'mechanical' && detail.mechanical">
-        <span class="badge badge-mechanical">механическая правка</span>
-        <h2 class="card-title">{{ detail.mechanical.headline }}</h2>
-        <p v-if="detail.mechanical.details" class="card-desc">
-          {{ detail.mechanical.details }}
+      <template v-else-if="mode === 'mechanical' && mechanicalText">
+        <span class="badge badge-mechanical">{{
+          m.summaryCard.mechanicalBadge
+        }}</span>
+        <h2 class="card-title">{{ mechanicalText.headline }}</h2>
+        <p v-if="mechanicalText.details" class="card-desc">
+          {{ mechanicalText.details }}
         </p>
         <div class="card-actions">
           <button type="button" class="btn-subtle" @click="emit('showFullDiff')">
-            Показать полный дифф
+            {{ m.summaryCard.showFullDiff }}
           </button>
         </div>
       </template>
 
       <template v-else-if="mode === 'large'">
         <span class="badge badge-updated">
-          {{ detail.isMinified ? "минифицированный файл" : "большой файл" }}
+          {{
+            detail.isMinified
+              ? m.summaryCard.minifiedFileBadge
+              : m.summaryCard.largeFileBadge
+          }}
         </span>
         <h2 class="card-title">
-          Дифф скрыт по умолчанию для сохранения отзывчивости
+          {{ m.summaryCard.largeFileTitle }}
         </h2>
         <p class="card-desc">
-          Строк: {{ detail.beforeLineCount }} → {{ detail.afterLineCount }}.
+          {{ m.summaryCard.linesCount(detail.beforeLineCount, detail.afterLineCount) }}
         </p>
         <div class="card-actions">
           <button type="button" class="btn-subtle" @click="emit('showFullDiff')">
-            Показать всё равно
+            {{ m.summaryCard.showAnyway }}
           </button>
         </div>
       </template>
 
       <template v-else-if="mode === 'binary' && detail.binaryInfo">
-        <span class="badge">бинарный файл · {{ detail.binaryInfo.format }}</span>
+        <span class="badge">{{
+          m.summaryCard.binaryFileBadge(detail.binaryInfo.format)
+        }}</span>
         <h2 class="card-title mono">{{ detail.path }}</h2>
         <p class="card-desc tabular">
-          Размер: {{ formatBytes(detail.binaryInfo.beforeSizeBytes) }} →
-          {{ formatBytes(detail.binaryInfo.afterSizeBytes) }}
+          {{
+            m.summaryCard.sizeLabel(
+              formatBytes(detail.binaryInfo.beforeSizeBytes, locale),
+              formatBytes(detail.binaryInfo.afterSizeBytes, locale),
+            )
+          }}
         </p>
       </template>
     </section>

@@ -2,6 +2,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 
 import { formatError, searchDiffText } from "../api/tauri";
+import { useI18n } from "../i18n";
 import type {
   CompareSource,
   DiffSearchMatch,
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   jumpToMatch: [match: DiffSearchMatch];
 }>();
 
+const { m } = useI18n();
 const inputRef = ref<HTMLInputElement | null>(null);
 const query = ref("");
 const isSearching = ref(false);
@@ -168,7 +170,7 @@ function onKeyDown(event: KeyboardEvent) {
   <section
     v-if="open"
     class="diff-search-bar"
-    aria-label="Поиск по тексту диффа"
+    :aria-label="m.diffSearch.sectionAria"
   >
     <div class="search-row">
       <input
@@ -176,8 +178,8 @@ function onKeyDown(event: KeyboardEvent) {
         v-model="query"
         type="search"
         class="search-field mono"
-        placeholder="Поиск по тексту диффа… (Enter / Shift+Enter)"
-        aria-label="Текст для поиска в диффе"
+        :placeholder="m.diffSearch.placeholder"
+        :aria-label="m.diffSearch.inputAria"
         @keydown="onKeyDown"
       />
 
@@ -187,15 +189,15 @@ function onKeyDown(event: KeyboardEvent) {
           {{ activeIndex + 1 }} / {{ response.totalMatches
           }}{{ response.truncated ? "+" : "" }}
         </template>
-        <template v-else>0 совпадений</template>
+        <template v-else>{{ m.diffSearch.zeroMatches }}</template>
       </span>
 
       <button
         type="button"
         class="btn-subtle nav-btn"
         :disabled="matches.length === 0"
-        title="Предыдущее совпадение (Shift+Enter)"
-        aria-label="Предыдущее совпадение"
+        :title="m.diffSearch.prevMatchTitle"
+        :aria-label="m.diffSearch.prevMatchAria"
         @click="stepMatch(-1)"
       >
         ↑
@@ -204,8 +206,8 @@ function onKeyDown(event: KeyboardEvent) {
         type="button"
         class="btn-subtle nav-btn"
         :disabled="matches.length === 0"
-        title="Следующее совпадение (Enter)"
-        aria-label="Следующее совпадение"
+        :title="m.diffSearch.nextMatchTitle"
+        :aria-label="m.diffSearch.nextMatchAria"
         @click="stepMatch(1)"
       >
         ↓
@@ -217,13 +219,13 @@ function onKeyDown(event: KeyboardEvent) {
         :aria-expanded="listExpanded"
         @click="listExpanded = !listExpanded"
       >
-        {{ listExpanded ? "Скрыть список" : "Список" }}
+        {{ listExpanded ? m.diffSearch.hideList : m.diffSearch.showList }}
       </button>
       <button
         type="button"
         class="nav-btn"
-        aria-label="Закрыть поиск"
-        title="Закрыть (Esc)"
+        :aria-label="m.diffSearch.closeAria"
+        :title="m.diffSearch.closeTitle"
         @click="emit('close')"
       >
         ✕
@@ -235,7 +237,7 @@ function onKeyDown(event: KeyboardEvent) {
     <ul
       v-if="listExpanded && highlightedMatches.length > 0"
       class="search-results"
-      aria-label="Результаты поиска"
+      :aria-label="m.diffSearch.resultsAria"
     >
       <li
         v-for="(item, idx) in highlightedMatches"

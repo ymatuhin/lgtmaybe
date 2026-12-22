@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 
+import { useI18n } from "../i18n";
 import type {
   AiGroupingResult,
   AiStage,
@@ -35,6 +36,7 @@ const emit = defineEmits<{
   runGrouping: [];
 }>();
 
+const { m } = useI18n();
 const collapsedStageIds = ref(new Set<string>());
 
 const entriesByPath = computed(() => {
@@ -114,46 +116,44 @@ function handleToggleStageReviewed(item: StageViewItem) {
         <span>
           {{
             isRunning
-              ? "Разбиваю на этапы…"
+              ? m.aiStages.runningBtn
               : aiGrouping
-                ? "Разбить на этапы заново (ИИ)"
-                : "Разбить на этапы (ИИ)"
+                ? m.aiStages.rerunBtn
+                : m.aiStages.runBtn
           }}
         </span>
       </button>
     </div>
 
     <div v-if="error" class="ai-error" role="alert">
-      <strong>Не удалось разбить на этапы:</strong>
+      <strong>{{ m.aiStages.errorTitle }}</strong>
       <p>{{ error }}</p>
     </div>
 
     <div v-if="!aiGrouping && isRunning" class="ai-loading" role="status">
       <span class="spinner spinner-sm" aria-hidden="true" />
-      <span>ИИ разбивает изменения на этапы…</span>
+      <span>{{ m.aiStages.loadingText }}</span>
     </div>
 
     <div v-else-if="!aiGrouping" class="ai-empty">
       <p>
-        Нажмите «Разбить на этапы (ИИ)», чтобы ИИ разделил дифф на смысловые
-        этапы.
+        {{ m.aiStages.emptyMain }}
       </p>
       <p class="muted">
-        Режим отправки полного диффа и автозапуск настраиваются в «Настройки →
-        Этапы (ИИ)».
+        {{ m.aiStages.emptyHint }}
       </p>
     </div>
 
     <div v-else class="stages-list">
       <div class="stages-meta">
-        <span class="stages-meta-cli">CLI: {{ aiGrouping.presetName }}</span>
+        <span class="stages-meta-cli">{{ m.aiStages.cliPrefix(aiGrouping.presetName) }}</span>
         <button
           v-if="selectedStageId"
           type="button"
           class="clear-stage-btn"
           @click="emit('clearStageSelection')"
         >
-          Все файлы
+          {{ m.aiStages.allFiles }}
         </button>
       </div>
 
@@ -173,13 +173,13 @@ function handleToggleStageReviewed(item: StageViewItem) {
             :aria-expanded="!isStageCollapsed(item.stage.id)"
             :aria-label="
               isStageCollapsed(item.stage.id)
-                ? `Развернуть этап «${item.stage.title}»`
-                : `Свернуть этап «${item.stage.title}»`
+                ? m.aiStages.expandStageAria(item.stage.title)
+                : m.aiStages.collapseStageAria(item.stage.title)
             "
             :title="
               isStageCollapsed(item.stage.id)
-                ? 'Развернуть этап'
-                : 'Свернуть этап'
+                ? m.aiStages.expandStageTitle
+                : m.aiStages.collapseStageTitle
             "
             @click="toggleStageCollapse(item.stage.id)"
           >
@@ -208,8 +208,8 @@ function handleToggleStageReviewed(item: StageViewItem) {
             :aria-pressed="item.stage.id === selectedStageId"
             :title="
               item.stage.id === selectedStageId
-                ? 'Отменить выбор этапа'
-                : 'Выбрать этап и показать его файлы'
+                ? m.aiStages.clearStageTitle
+                : m.aiStages.selectStageTitle
             "
             @click="emit('toggleStageSelection', item.stage.id)"
           >
@@ -220,7 +220,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
           <div class="stage-header-actions">
             <span
               class="stage-progress tabular"
-              :title="`Просмотрено файлов этапа: ${item.reviewedCount} из ${item.paths.length}`"
+              :title="m.aiStages.stageProgressTitle(item.reviewedCount, item.paths.length)"
             >
               {{ item.reviewedCount }}/{{ item.paths.length }}
             </span>
@@ -231,13 +231,13 @@ function handleToggleStageReviewed(item: StageViewItem) {
               :indeterminate.prop="item.indeterminate"
               :title="
                 item.allReviewed
-                  ? 'Снять отметку «Просмотрено» со всего этапа'
-                  : 'Отметить этап просмотренным'
+                  ? m.aiStages.unmarkStageTitle
+                  : m.aiStages.markStageTitle
               "
               :aria-label="
                 item.allReviewed
-                  ? `Снять отметку со всех файлов этапа «${item.stage.title}»`
-                  : `Отметить этап «${item.stage.title}» просмотренным`
+                  ? m.aiStages.unmarkStageAria(item.stage.title)
+                  : m.aiStages.markStageAria(item.stage.title)
               "
               @change="handleToggleStageReviewed(item)"
             />

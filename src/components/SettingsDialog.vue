@@ -7,6 +7,7 @@ import {
   createDefaultAutoAcceptRules,
   UI_ZOOM_STEPS,
 } from "../composables/useReviewWorkspace";
+import { resolveAutoAcceptRuleName, useI18n } from "../i18n";
 import { COLOR_SCHEMES } from "../themes/schemes";
 import type {
   AiReasoningEffort,
@@ -23,18 +24,29 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   save: [settings: AppSettings];
+  reset: [];
 }>();
 
+const { locale, m } = useI18n();
+
 function cloneSettings(value: AppSettings): AppSettings {
-  return JSON.parse(JSON.stringify(value)) as AppSettings;
+  const cloned = JSON.parse(JSON.stringify(value)) as AppSettings;
+  cloned.language = cloned.language ?? "system";
+  cloned.autoAcceptRules = cloned.autoAcceptRules.map((rule) => ({
+    ...rule,
+    name: resolveAutoAcceptRuleName(rule, locale.value),
+  }));
+  return cloned;
 }
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
+const resetButtonRef = ref<HTMLButtonElement | null>(null);
 const activeTab = ref<"appearance" | "autoAccept" | "ai" | "cli">("appearance");
 const draft = ref<AppSettings>(cloneSettings(props.settings));
 const expandedRuleIds = ref<Set<string>>(new Set());
 const cliStatus = ref<string | null>(null);
 const isInstallingCli = ref(false);
+const isConfirmingReset = ref(false);
 
 const darkSchemes = computed(() =>
   COLOR_SCHEMES.filter((s) => s.mode === "dark"),
@@ -50,63 +62,34 @@ const zoomOptions = computed(() => {
   return Array.from(values).sort((a, b) => a - b);
 });
 
-const MECHANICAL_OPTIONS: Array<{
-  value: MechanicalCategory;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: "pureFileRename",
-    label: "Чистый перенос файла",
-    description: "Файл переименован или перемещён без изменения содержимого",
-  },
-  {
-    value: "formattingOnly",
-    label: "Только форматирование",
-    description:
-      "Изменились только пробелы, отступы, переносы строк, запятые или точки с запятой без изменения AST-логики",
-  },
-  {
-    value: "importsOnly",
-    label: "Только импорты",
-    description:
-      "Добавлены, удалены или переупорядочены только инструкции импорта (import / use / include)",
-  },
-  {
-    value: "commentsOnly",
-    label: "Только комментарии",
-    description:
-      "Добавлены, удалены или отредактированы только комментарии без изменения кода",
-  },
-  {
-    value: "typesOnly",
-    label: "Только типы",
-    description:
-      "Изменились только объявления интерфейсов/типов или аннотации типов без изменения исполняемого кода",
-  },
-  {
-    value: "symbolRename",
-    label: "Переименование символа",
-    description:
-      "Переименована функция, класс, переменная или тип вместе с определением и обращениями в файле без изменения логики",
-  },
-  {
-    value: "identifierReplace",
-    label: "Замена идентификатора",
-    description:
-      "В файле обновлены только обращения к переименованному идентификатору без его определения",
-  },
+const MECHANICAL_CATEGORY_ORDER: MechanicalCategory[] = [
+  "pureFileRename",
+  "formattingOnly",
+  "importsOnly",
+  "commentsOnly",
+  "typesOnly",
+  "symbolRename",
+  "identifierReplace",
 ];
+
+const mechanicalOptions = computed(() =>
+  MECHANICAL_CATEGORY_ORDER.map((value) => ({
+    value,
+    label: m.value.settings.mechanicalOptions[value].label,
+    description: m.value.settings.mechanicalOptions[value].description,
+  })),
+);
 
 function describeRule(rule: AutoAcceptRule): {
   text: string;
   compact: string;
   tone: "ok" | "muted" | "warn";
 } {
+  const s = m.value.settings;
   if (!rule.enabled) {
     return {
-      text: "Правило выключено и не применяется",
-      compact: "выключено",
+      text: s.ruleDisabledText,
+      compact: s.ruleDisabledCompact,
       tone: "muted",
     };
   }
@@ -114,53 +97,51 @@ function describeRule(rule: AutoAcceptRule): {
   const compactParts: string[] = [];
   const pattern = rule.globPattern?.trim();
   if (pattern) {
-    fullParts.push(`путь или имя «${pattern}»`);
+    fullParts.push(s.ruleGlobCondition(pattern));
     compactParts.push(pattern);
   }
   if (rule.maxChangedLines != null) {
-    fullParts.push(
-      `не более ${rule.maxChangedLines} изменённых строк (+ и − вместе)`,
-    );
-    compactParts.push(`≤ ${rule.maxChangedLines} стр.`);
+    fullParts.push(s.ruleMaxLinesCondition(rule.maxChangedLines));
+    compactParts.push(s.ruleMaxLinesCompact(rule.maxChangedLines));
   }
   if (rule.mechanicalCategories.length > 0) {
     const labels = rule.mechanicalCategories.map(
-      (cat) =>
-        MECHANICAL_OPTIONS.find((opt) => opt.value === cat)?.label.toLowerCase() ??
-        cat,
+      (cat) => s.mechanicalOptions[cat]?.label.toLowerCase() ?? cat,
     );
-    fullParts.push(`вид: ${labels.join(" или ")}`);
+    fullParts.push(s.ruleKindCondition(labels.join(s.ruleKindJoiner)));
     compactParts.push(labels.join(" / "));
   }
   if (fullParts.length === 0) {
     return {
-      text: "Не сработает: задайте шаблон пути, лимит строк или отметьте вид изменения",
-      compact: "условия не заданы",
+      text: s.ruleEmptyText,
+      compact: s.ruleEmptyCompact,
       tone: "warn",
     };
   }
   return {
-    text: `Автопримет файл, если совпадут все условия: ${fullParts.join(" · ")}`,
+    text: s.ruleActiveText(fullParts.join(" · ")),
     compact: compactParts.join(" · "),
     tone: "ok",
   };
 }
 
-const ANTIGRAVITY_MODELS: Array<{ value: string; label: string }> = [
-  { value: "", label: "По умолчанию (из agy)" },
+const antigravityModels = computed<Array<{ value: string; label: string }>>(() => [
+  { value: "", label: m.value.settings.aiModelDefault },
   { value: "gemini-helium", label: "Gemini Helium" },
   { value: "gemini-4-hydrogen", label: "Gemini Hydrogen" },
   { value: "gemini-4-carbon", label: "Gemini Carbon" },
   { value: "gemini-4-neon", label: "Gemini Neon" },
-];
+]);
 
-const ANTIGRAVITY_EFFORTS: Array<{ value: "" | AiReasoningEffort; label: string }> = [
-  { value: "", label: "По умолчанию" },
-  { value: "low", label: "Low (быстрее)" },
-  { value: "medium", label: "Medium (баланс)" },
-  { value: "high", label: "High (глубже)" },
-  { value: "xhigh", label: "XHigh (максимум)" },
-];
+const antigravityEfforts = computed<
+  Array<{ value: "" | AiReasoningEffort; label: string }>
+>(() => [
+  { value: "", label: m.value.settings.aiEffortDefault },
+  { value: "low", label: m.value.settings.aiEffortLow },
+  { value: "medium", label: m.value.settings.aiEffortMedium },
+  { value: "high", label: m.value.settings.aiEffortHigh },
+  { value: "xhigh", label: m.value.settings.aiEffortXHigh },
+]);
 
 const ANTIGRAVITY_MODEL_FAMILIES = new Set([
   "gemini-helium",
@@ -215,13 +196,47 @@ const { onDialogClick } = useModalDialog(
     draft.value = cloneSettings(props.settings);
     expandedRuleIds.value = new Set();
     cliStatus.value = null;
+    isConfirmingReset.value = false;
   },
 );
+
+function handleClose() {
+  isConfirmingReset.value = false;
+  emit("close");
+}
+
+function cancelResetConfirmationIfOutside(target: EventTarget | null) {
+  if (
+    isConfirmingReset.value &&
+    !(target instanceof Node && resetButtonRef.value?.contains(target))
+  ) {
+    isConfirmingReset.value = false;
+  }
+}
+
+function handleDialogClick(event: MouseEvent) {
+  cancelResetConfirmationIfOutside(event.target);
+  onDialogClick(event, handleClose);
+}
+
+function handleDialogFocusIn(event: FocusEvent) {
+  cancelResetConfirmationIfOutside(event.target);
+}
+
+function handleResetClick() {
+  if (!isConfirmingReset.value) {
+    isConfirmingReset.value = true;
+    return;
+  }
+  isConfirmingReset.value = false;
+  emit("reset");
+  emit("close");
+}
 
 const describedRules = computed(() =>
   draft.value.autoAcceptRules.map((rule) => ({
     rule,
-    title: rule.name.trim() || "Без названия",
+    title: rule.name.trim() || m.value.settings.ruleUntitled,
     summary: describeRule(rule),
   })),
 );
@@ -264,11 +279,12 @@ function toggleAllRules() {
 }
 
 function resetDefaultRules() {
-  draft.value.autoAcceptRules = createDefaultAutoAcceptRules();
+  draft.value.autoAcceptRules = createDefaultAutoAcceptRules(locale.value);
   expandedRuleIds.value = new Set();
 }
 
 function submit() {
+  isConfirmingReset.value = false;
   emit("save", cloneSettings(draft.value));
   emit("close");
 }
@@ -277,7 +293,7 @@ function addRule() {
   const id = crypto.randomUUID();
   draft.value.autoAcceptRules.push({
     id,
-    name: "Новое правило",
+    name: m.value.settings.ruleNewDefaultName,
     enabled: true,
     globPattern: null,
     mechanicalCategories: [],
@@ -308,9 +324,11 @@ async function handleInstallCli() {
   isInstallingCli.value = true;
   try {
     const res = await installCliCommand();
-    cliStatus.value = res.message;
+    cliStatus.value = res.inPath
+      ? m.value.settings.cliInstalledInPath(res.installedPath)
+      : m.value.settings.cliInstalledAddPath(res.installedPath, res.binDir);
   } catch (err) {
-    cliStatus.value = `Ошибка: ${formatError(err)}`;
+    cliStatus.value = m.value.settings.cliError(formatError(err));
   } finally {
     isInstallingCli.value = false;
   }
@@ -322,15 +340,16 @@ async function handleInstallCli() {
     ref="dialogRef"
     aria-labelledby="settings-title"
     closedby="any"
-    @close="emit('close')"
-    @click="onDialogClick($event, () => emit('close'))"
+    @close="handleClose"
+    @click="handleDialogClick"
+    @focusin="handleDialogFocusIn"
   >
     <header class="dialog-header">
-      <h1 id="settings-title">Настройки</h1>
-      <button type="button" aria-label="Закрыть" @click="emit('close')">✕</button>
+      <h1 id="settings-title">{{ m.settings.title }}</h1>
+      <button type="button" :aria-label="m.common.close" @click="handleClose">✕</button>
     </header>
 
-    <div class="settings-tabs" role="tablist" aria-label="Разделы настроек">
+    <div class="settings-tabs" role="tablist" :aria-label="m.settings.tabsAria">
       <button
         type="button"
         role="tab"
@@ -338,7 +357,7 @@ async function handleInstallCli() {
         :class="{ active: activeTab === 'appearance' }"
         @click="activeTab = 'appearance'"
       >
-        Внешний вид
+        {{ m.settings.tabAppearance }}
       </button>
       <button
         type="button"
@@ -347,7 +366,7 @@ async function handleInstallCli() {
         :class="{ active: activeTab === 'autoAccept' }"
         @click="activeTab = 'autoAccept'"
       >
-        Автоприёмка ({{ draft.autoAcceptRules.length }})
+        {{ m.settings.tabAutoAccept(draft.autoAcceptRules.length) }}
       </button>
       <button
         type="button"
@@ -356,7 +375,7 @@ async function handleInstallCli() {
         :class="{ active: activeTab === 'ai' }"
         @click="activeTab = 'ai'"
       >
-        Этапы (ИИ)
+        {{ m.settings.tabAi }}
       </button>
       <button
         type="button"
@@ -365,7 +384,7 @@ async function handleInstallCli() {
         :class="{ active: activeTab === 'cli' }"
         @click="activeTab = 'cli'"
       >
-        Файлы и CLI
+        {{ m.settings.tabCli }}
       </button>
     </div>
 
@@ -374,26 +393,35 @@ async function handleInstallCli() {
       <section v-if="activeTab === 'appearance'" class="form-grid">
         <div class="field-row">
           <label class="field">
-            <span>Тема оформления</span>
-            <select v-model="draft.themeMode">
-              <option value="system">Системная (ОС)</option>
-              <option value="dark">Тёмная</option>
-              <option value="light">Светлая</option>
+            <span>{{ m.settings.languageLabel }}</span>
+            <select v-model="draft.language">
+              <option value="system">{{ m.settings.languageSystem }}</option>
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
             </select>
           </label>
 
-          <label class="field" title="Горячие клавиши: ⌘+ / ⌘− / ⌘0">
-            <span>Масштаб интерфейса</span>
+          <label class="field">
+            <span>{{ m.settings.themeLabel }}</span>
+            <select v-model="draft.themeMode">
+              <option value="system">{{ m.settings.themeSystem }}</option>
+              <option value="dark">{{ m.settings.themeDark }}</option>
+              <option value="light">{{ m.settings.themeLight }}</option>
+            </select>
+          </label>
+
+          <label class="field" :title="m.settings.zoomTitle">
+            <span>{{ m.settings.zoomLabel }}</span>
             <select v-model.number="draft.uiZoomPercent">
               <option v-for="pct in zoomOptions" :key="pct" :value="pct">
-                {{ pct }}%{{ pct === 100 ? " (по умолчанию)" : "" }}
+                {{ pct }}%{{ pct === 100 ? m.settings.zoomDefaultSuffix : "" }}
               </option>
             </select>
           </label>
         </div>
 
         <label class="field">
-          <span>Тёмная цветовая схема</span>
+          <span>{{ m.settings.darkSchemeLabel }}</span>
           <select v-model="draft.darkScheme">
             <option v-for="s in darkSchemes" :key="s.id" :value="s.id">
               {{ s.label }}
@@ -402,7 +430,7 @@ async function handleInstallCli() {
         </label>
 
         <label class="field">
-          <span>Светлая цветовая схема</span>
+          <span>{{ m.settings.lightSchemeLabel }}</span>
           <select v-model="draft.lightScheme">
             <option v-for="s in lightSchemes" :key="s.id" :value="s.id">
               {{ s.label }}
@@ -411,13 +439,13 @@ async function handleInstallCli() {
         </label>
 
         <label class="field">
-          <span>Моноширинный шрифт кода</span>
+          <span>{{ m.settings.fontFamilyLabel }}</span>
           <input v-model="draft.fontFamily" type="text" class="mono" />
         </label>
 
         <div class="field-row">
           <label class="field">
-            <span>Размер шрифта (px)</span>
+            <span>{{ m.settings.fontSizeLabel }}</span>
             <input
               v-model.number="draft.fontSizePx"
               type="number"
@@ -426,7 +454,7 @@ async function handleInstallCli() {
             />
           </label>
           <label class="field">
-            <span>Межстрочный интервал</span>
+            <span>{{ m.settings.lineHeightLabel }}</span>
             <input
               v-model.number="draft.lineHeight"
               type="number"
@@ -436,36 +464,53 @@ async function handleInstallCli() {
             />
           </label>
           <label class="field">
-            <span>Ширина табуляции</span>
+            <span>{{ m.settings.tabSizeLabel }}</span>
             <select v-model.number="draft.tabSize">
-              <option :value="2">2 пробела</option>
-              <option :value="4">4 пробела</option>
-              <option :value="8">8 пробелов</option>
+              <option :value="2">{{ m.settings.tabSpaces(2) }}</option>
+              <option :value="4">{{ m.settings.tabSpaces(4) }}</option>
+              <option :value="8">{{ m.settings.tabSpaces(8) }}</option>
             </select>
           </label>
         </div>
+
+        <label class="checkbox-field">
+          <input
+            type="checkbox"
+            :checked="draft.diffEngine === 'line'"
+            @change="
+              draft.diffEngine = ($event.target as HTMLInputElement).checked
+                ? 'line'
+                : 'structural'
+            "
+          />
+          <span class="checkbox-field-body">
+            <span class="checkbox-field-title">
+              {{ m.settings.lineDiffTitle }}
+            </span>
+            <small class="field-hint">
+              {{ m.settings.lineDiffHint }}
+            </small>
+          </span>
+        </label>
       </section>
 
       <!-- Auto-accept rules (FR-16) -->
       <section v-else-if="activeTab === 'autoAccept'" class="rules-section">
         <p class="muted">
-          Файлы, подходящие под любое включённое правило, автоматически
-          помечаются зелёной галочкой прямо в дереве (и сворачиваются в ленте
-          диффа). Если снять галочку с файла вручную, он вернётся в
-          непросмотренные до следующего изменения.
+          {{ m.settings.autoAcceptIntro }}
         </p>
 
         <div class="rules-toolbar">
           <button type="button" class="btn-subtle" @click="addRule()">
-            + Новое правило
+            {{ m.settings.newRuleBtn }}
           </button>
           <button
             type="button"
             class="btn-subtle"
-            title="Загрузить стандартный набор правил автоприёмки"
+            :title="m.settings.defaultsTitle"
             @click="resetDefaultRules"
           >
-            По умолчанию
+            {{ m.settings.defaultsBtn }}
           </button>
           <button
             v-if="draft.autoAcceptRules.length > 0"
@@ -474,13 +519,12 @@ async function handleInstallCli() {
             :aria-expanded="allRulesExpanded"
             @click="toggleAllRules"
           >
-            {{ allRulesExpanded ? "Свернуть все" : "Развернуть все" }}
+            {{ allRulesExpanded ? m.settings.collapseAll : m.settings.expandAll }}
           </button>
         </div>
 
         <p v-if="draft.autoAcceptRules.length === 0" class="muted">
-          Глобальных правил пока нет — добавьте своё правило или нажмите
-          «По умолчанию».
+          {{ m.settings.noRulesHint }}
         </p>
 
         <div
@@ -491,12 +535,12 @@ async function handleInstallCli() {
         >
           <label
             class="rule-enable-cell"
-            title="Включить или временно отключить правило"
+            :title="m.settings.ruleEnableTitle"
           >
             <input
               v-model="rule.enabled"
               type="checkbox"
-              :aria-label="`Включить правило «${title}»`"
+              :aria-label="m.settings.ruleEnableAria(title)"
             />
           </label>
 
@@ -535,11 +579,11 @@ async function handleInstallCli() {
             <div class="rule-body">
               <div class="rule-head">
                 <label class="field">
-                  <span>Название правила</span>
+                  <span>{{ m.settings.ruleNameLabel }}</span>
                   <input
                     v-model="rule.name"
                     type="text"
-                    placeholder="Название правила"
+                    :placeholder="m.settings.ruleNameLabel"
                   />
                 </label>
                 <button
@@ -547,17 +591,17 @@ async function handleInstallCli() {
                   class="btn-danger rule-remove-btn"
                   @click="removeRule(rule.id)"
                 >
-                  Удалить
+                  {{ m.common.delete }}
                 </button>
               </div>
 
               <div class="field-row">
                 <label class="field">
-                  <span>Glob-паттерн пути</span>
+                  <span>{{ m.settings.ruleGlobLabel }}</span>
                   <input
                     :value="rule.globPattern ?? ''"
                     type="text"
-                    placeholder="например: **/__snapshots__/**"
+                    :placeholder="m.settings.ruleGlobPlaceholder"
                     class="mono"
                     @input="
                       rule.globPattern =
@@ -565,17 +609,17 @@ async function handleInstallCli() {
                     "
                   />
                   <small class="field-hint">
-                    Путь или имя файла: <code>*.lock</code>,
-                    <code>**/__snapshots__/**</code> (пусто — любые файлы)
+                    {{ m.settings.ruleGlobHintBefore }} <code>*.lock</code>,
+                    <code>**/__snapshots__/**</code> {{ m.settings.ruleGlobHintAfter }}
                   </small>
                 </label>
                 <label class="field">
-                  <span>Макс. изменённых строк</span>
+                  <span>{{ m.settings.ruleMaxLinesLabel }}</span>
                   <input
                     :value="rule.maxChangedLines ?? ''"
                     type="number"
                     min="1"
-                    placeholder="без лимита"
+                    :placeholder="m.settings.ruleMaxLinesPlaceholder"
                     @input="
                       rule.maxChangedLines = ($event.target as HTMLInputElement)
                         .value
@@ -584,19 +628,20 @@ async function handleInstallCli() {
                     "
                   />
                   <small class="field-hint">
-                    Сумма <code>+</code> и <code>−</code> строк (пусто — без лимита)
+                    {{ m.settings.ruleMaxLinesHintBefore }} <code>+</code>
+                    {{ m.settings.ruleMaxLinesHintBetween }} <code>−</code>
+                    {{ m.settings.ruleMaxLinesHintAfter }}
                   </small>
                 </label>
               </div>
 
               <div class="rule-cats">
                 <span class="muted">
-                  Вид изменения (AST — достаточно одного из отмеченных; если ничего
-                  не выбрано — любой):
+                  {{ m.settings.ruleCategoriesLabel }}
                 </span>
                 <div class="rule-cats-list">
                   <label
-                    v-for="opt in MECHANICAL_OPTIONS"
+                    v-for="opt in mechanicalOptions"
                     :key="opt.value"
                     class="checkbox-field"
                   >
@@ -627,35 +672,35 @@ async function handleInstallCli() {
       <!-- AI CLI Settings (FR-21) -->
       <section v-else-if="activeTab === 'ai'" class="form-grid">
         <label class="field">
-          <span>Пресет CLI</span>
+          <span>{{ m.settings.aiPresetLabel }}</span>
           <select v-model="draft.aiCli.preset">
             <option value="claude">Claude (claude -p)</option>
             <option value="codex">Codex / GPT (codex exec)</option>
             <option value="antigravity">Antigravity (agy -p)</option>
-            <option value="custom">Произвольная CLI-команда</option>
+            <option value="custom">{{ m.settings.aiPresetCustom }}</option>
           </select>
         </label>
 
         <template v-if="draft.aiCli.preset === 'antigravity'">
           <div class="field-row">
             <label class="field">
-              <span>Модель</span>
+              <span>{{ m.settings.aiModelLabel }}</span>
               <select v-model="antigravityModel">
                 <option
-                  v-for="m in ANTIGRAVITY_MODELS"
-                  :key="m.value || 'default'"
-                  :value="m.value"
+                  v-for="item in antigravityModels"
+                  :key="item.value || 'default'"
+                  :value="item.value"
                 >
-                  {{ m.label }}
+                  {{ item.label }}
                 </option>
               </select>
             </label>
 
             <label class="field">
-              <span>Уровень рассуждений (effort)</span>
+              <span>{{ m.settings.aiEffortLabel }}</span>
               <select v-model="antigravityEffort">
                 <option
-                  v-for="e in ANTIGRAVITY_EFFORTS"
+                  v-for="e in antigravityEfforts"
                   :key="e.value || 'default'"
                   :value="e.value"
                   :disabled="
@@ -668,12 +713,15 @@ async function handleInstallCli() {
             </label>
           </div>
 
-          <p class="muted mono">Команда: {{ antigravityCommandPreview }}</p>
+          <p class="muted mono">{{ m.settings.aiCommandPrefix(antigravityCommandPreview) }}</p>
         </template>
 
         <template v-if="draft.aiCli.preset === 'custom'">
           <label class="field">
-            <span>Команда (можно указать плейсхолдер <code>{prompt}</code>)</span>
+            <span>
+              {{ m.settings.aiCustomCommandLabelBefore }}
+              <code>{prompt}</code>{{ m.settings.aiCustomCommandLabelAfter }}
+            </span>
             <input
               v-model="draft.aiCli.customCommand"
               type="text"
@@ -683,52 +731,51 @@ async function handleInstallCli() {
           </label>
 
           <label class="field">
-            <span>Передача промпта (если нет <code>{prompt}</code>)</span>
+            <span>
+              {{ m.settings.aiDeliveryLabelBefore }}
+              <code>{prompt}</code>{{ m.settings.aiDeliveryLabelAfter }}
+            </span>
             <select v-model="draft.aiCli.delivery">
-              <option value="stdin">Через stdin</option>
-              <option value="arg">Последним аргументом</option>
+              <option value="stdin">{{ m.settings.aiDeliveryStdin }}</option>
+              <option value="arg">{{ m.settings.aiDeliveryArg }}</option>
             </select>
           </label>
         </template>
 
-        <div class="ai-options">
-          <label class="checkbox-field">
-            <input v-model="draft.aiCli.includeFullDiff" type="checkbox" />
-            <span class="checkbox-field-body">
-              <span class="checkbox-field-title">Отправлять полный дифф</span>
-              <small class="field-hint">
-                По умолчанию отправляется компактная сводка файлов и AST-символов.
-                Включите, чтобы передавать в модель полный текст изменений (до 120 КБ).
-              </small>
-            </span>
-          </label>
+        <label class="checkbox-field">
+          <input v-model="draft.aiCli.includeFullDiff" type="checkbox" />
+          <span class="checkbox-field-body">
+            <span class="checkbox-field-title">{{ m.settings.aiFullDiffTitle }}</span>
+            <small class="field-hint">
+              {{ m.settings.aiFullDiffHint }}
+            </small>
+          </span>
+        </label>
 
-          <label class="checkbox-field">
-            <input v-model="draft.aiCli.autoRunOnLoad" type="checkbox" />
-            <span class="checkbox-field-body">
-              <span class="checkbox-field-title">
-                Автоматически разбивать на этапы и открывать панель
-              </span>
-              <small class="field-hint">
-                Сразу после загрузки проекта или коммита откроет правую панель и
-                отправит запрос, если для этой цели ещё нет сохранённых этапов.
-              </small>
+        <label class="checkbox-field">
+          <input v-model="draft.aiCli.autoRunOnLoad" type="checkbox" />
+          <span class="checkbox-field-body">
+            <span class="checkbox-field-title">
+              {{ m.settings.aiAutoRunTitle }}
             </span>
-          </label>
-        </div>
+            <small class="field-hint">
+              {{ m.settings.aiAutoRunHint }}
+            </small>
+          </span>
+        </label>
 
         <p v-if="!draft.aiCli.autoRunOnLoad" class="muted">
-          Внешний ИИ вызывается только вручную по кнопке «Разбить на этапы (ИИ)».
+          {{ m.settings.aiManualNote }}
         </p>
 
         <p class="muted">
-          Перед первым запуском авторизуйтесь в выбранном CLI в терминале (<code
+          {{ m.settings.aiAuthNoteBefore }}<code
             v-if="draft.aiCli.preset === 'claude'"
             >claude</code
           ><code v-else-if="draft.aiCli.preset === 'codex'">codex</code
           ><code v-else-if="draft.aiCli.preset === 'antigravity'">agy</code
-          ><template v-else>ваша CLI-команда</template>), иначе запрос откроет
-          окно входа или завершится по таймауту.
+          ><template v-else>{{ m.settings.aiAuthNoteCustom }}</template
+          >{{ m.settings.aiAuthNoteAfter }}
         </p>
       </section>
 
@@ -736,7 +783,7 @@ async function handleInstallCli() {
       <section v-else class="form-grid">
         <div class="field-row">
           <label class="field">
-            <span>Порог большого файла (строк)</span>
+            <span>{{ m.settings.largeFileLinesLabel }}</span>
             <input
               v-model.number="draft.largeFileLineLimit"
               type="number"
@@ -745,7 +792,7 @@ async function handleInstallCli() {
             />
           </label>
           <label class="field">
-            <span>Порог большого файла (байт)</span>
+            <span>{{ m.settings.largeFileBytesLabel }}</span>
             <input
               v-model.number="draft.largeFileByteLimit"
               type="number"
@@ -755,20 +802,24 @@ async function handleInstallCli() {
           </label>
         </div>
 
-        <div class="cli-box">
-          <h3>Внешний редактор</h3>
+        <div class="settings-group">
+          <h3>{{ m.settings.externalEditorTitle }}</h3>
           <label class="field">
-            <span>Редактор для кнопки «Открыть в редакторе»</span>
+            <span>{{ m.settings.externalEditorLabel }}</span>
             <select v-model="draft.editor.preset">
               <option value="cursor">Cursor (cursor -g)</option>
               <option value="vsCode">VS Code (code -g)</option>
               <option value="zed">Zed (zed)</option>
               <option value="webStorm">WebStorm (webstorm --line)</option>
-              <option value="custom">Произвольная команда</option>
+              <option value="custom">{{ m.settings.externalEditorCustom }}</option>
             </select>
           </label>
           <label v-if="draft.editor.preset === 'custom'" class="field">
-            <span>Команда (плейсхолдеры <code>{path}</code> и <code>{line}</code>)</span>
+            <span>
+              {{ m.settings.externalEditorCommandBefore }} <code>{path}</code>
+              {{ m.settings.externalEditorCommandBetween }}
+              <code>{line}</code>{{ m.settings.externalEditorCommandAfter }}
+            </span>
             <input
               v-model="draft.editor.customCommand"
               type="text"
@@ -778,10 +829,13 @@ async function handleInstallCli() {
           </label>
         </div>
 
-        <div class="cli-box">
-          <h3>Запуск из терминала (<code>lgtmaybe [path] [ref]</code>)</h3>
+        <div class="settings-group">
+          <h3>
+            {{ m.settings.cliSectionTitle }} (<code>lgtmaybe [path] [ref]</code>)
+          </h3>
           <p class="muted">
-            Устанавливает исполняемую обёртку в <code>~/.local/bin/lgtmaybe</code>.
+            {{ m.settings.cliSectionDescBefore }}
+            <code>~/.local/bin/lgtmaybe</code>{{ m.settings.cliSectionDescAfter }}
           </p>
           <button
             type="button"
@@ -789,7 +843,7 @@ async function handleInstallCli() {
             :disabled="isInstallingCli"
             @click="handleInstallCli"
           >
-            {{ isInstallingCli ? "Установка…" : "Установить команду lgtmaybe" }}
+            {{ isInstallingCli ? m.settings.cliInstalling : m.settings.cliInstallBtn }}
           </button>
           <p v-if="cliStatus" class="cli-status">{{ cliStatus }}</p>
         </div>
@@ -797,11 +851,26 @@ async function handleInstallCli() {
     </div>
 
     <footer class="dialog-footer">
-      <button type="button" class="btn-subtle" @click="emit('close')">
-        Отмена
+      <button
+        ref="resetButtonRef"
+        type="button"
+        class="reset-settings-btn"
+        :class="{ 'is-confirming': isConfirmingReset }"
+        aria-live="polite"
+        @click="handleResetClick"
+        @blur="isConfirmingReset = false"
+      >
+        {{
+          isConfirmingReset
+            ? m.settings.resetAllConfirmBtn
+            : m.settings.resetAllBtn
+        }}
+      </button>
+      <button type="button" class="btn-subtle" @click="handleClose">
+        {{ m.common.cancel }}
       </button>
       <button type="button" class="btn-primary" @click="submit">
-        Сохранить
+        {{ m.common.save }}
       </button>
     </footer>
   </dialog>
@@ -852,16 +921,6 @@ async function handleInstallCli() {
 .field input[type="number"],
 .field select {
   width: 100%;
-}
-
-.ai-options {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
 }
 
 .checkbox-field {
@@ -1070,20 +1129,25 @@ async function handleInstallCli() {
   color: var(--diff-upd-text);
 }
 
-.cli-box {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
-  padding: 12px;
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.cli-box h3 {
-  margin: 0 0 4px;
+.settings-group h3 {
+  margin: 0;
   font-size: 13px;
 }
 
+.settings-group > button {
+  align-self: flex-start;
+}
+
 .cli-status {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 12px;
   color: var(--accent);
 }
@@ -1092,5 +1156,30 @@ async function handleInstallCli() {
   color: var(--text-muted);
   font-size: 12px;
   margin: 0;
+}
+
+.reset-settings-btn {
+  margin-right: auto;
+  color: var(--text-muted);
+}
+
+@media (hover: hover) {
+  .reset-settings-btn:hover {
+    color: var(--text-primary);
+  }
+}
+
+.reset-settings-btn.is-confirming {
+  color: var(--diff-del-text);
+  background: var(--diff-del-bg);
+  border-color: var(--diff-del-text);
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .reset-settings-btn.is-confirming:hover {
+    color: var(--diff-del-text);
+    background: color-mix(in srgb, var(--diff-del-text) 22%, transparent);
+  }
 }
 </style>

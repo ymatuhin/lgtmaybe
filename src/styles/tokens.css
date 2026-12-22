@@ -27,6 +27,8 @@
   --text-muted: #6e788a;
   --accent: #5b9cf5;
   --accent-soft: rgba(91, 156, 245, 0.16);
+  --text-on-accent: var(--bg-canvas);
+  --text-on-accent: light-dark(#ffffff, var(--bg-canvas));
   --diff-add-bg: rgba(56, 161, 105, 0.14);
   --diff-add-span: rgba(56, 161, 105, 0.34);
   --diff-add-text: #5fd38d;

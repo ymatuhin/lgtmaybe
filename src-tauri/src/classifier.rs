@@ -113,21 +113,21 @@ fn is_valid_identifier(text: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
-fn definition_kind_ru(kind: DefinitionKind) -> &'static str {
+fn definition_kind_key(kind: DefinitionKind) -> &'static str {
     match kind {
-        DefinitionKind::Function => "функция",
-        DefinitionKind::Method => "метод",
-        DefinitionKind::Struct => "структура",
-        DefinitionKind::Enum => "перечисление",
-        DefinitionKind::Class => "класс",
-        DefinitionKind::Interface => "интерфейс",
-        DefinitionKind::Trait => "трейт",
-        DefinitionKind::TypeAlias => "тип",
-        DefinitionKind::Constant => "константа",
-        DefinitionKind::Variable => "переменная",
-        DefinitionKind::Module => "модуль",
-        DefinitionKind::Macro => "макрос",
-        _ => "символ",
+        DefinitionKind::Function => "function",
+        DefinitionKind::Method => "method",
+        DefinitionKind::Struct => "struct",
+        DefinitionKind::Enum => "enum",
+        DefinitionKind::Class => "class",
+        DefinitionKind::Interface => "interface",
+        DefinitionKind::Trait => "trait",
+        DefinitionKind::TypeAlias => "typeAlias",
+        DefinitionKind::Constant => "constant",
+        DefinitionKind::Variable => "variable",
+        DefinitionKind::Module => "module",
+        DefinitionKind::Macro => "macro",
+        _ => "symbol",
     }
 }
 
@@ -644,11 +644,12 @@ pub fn classify_mechanical(
         let changed_lines = count_changed_lines(before, after);
         return Some(MechanicalSummary {
             category: MechanicalCategory::FormattingOnly,
-            headline: format!("Только форматирование ({changed_lines} строк)"),
-            details: Some("Изменились только пробелы, отступы или переносы строк".to_string()),
+            headline: format!("Formatting only ({changed_lines} lines)"),
+            details: Some("Only whitespace, indentation, or line breaks changed".to_string()),
             occurrences: Some(changed_lines),
             old_symbol: None,
             new_symbol: None,
+            symbol_kind: None,
             imports_added: None,
             imports_removed: None,
         });
@@ -659,11 +660,12 @@ pub fn classify_mechanical(
         let changed_lines = count_changed_lines(before, after);
         return Some(MechanicalSummary {
             category: MechanicalCategory::CommentsOnly,
-            headline: format!("Только комментарии ({changed_lines} строк)"),
-            details: Some("Изменились только комментарии без изменения кода".to_string()),
+            headline: format!("Comments only ({changed_lines} lines)"),
+            details: Some("Only comments changed without code changes".to_string()),
             occurrences: Some(changed_lines),
             old_symbol: None,
             new_symbol: None,
+            symbol_kind: None,
             imports_added: None,
             imports_removed: None,
         });
@@ -715,11 +717,12 @@ pub fn classify_mechanical(
     if has_non_blank_change && all_changes_in_imports && (imports_added > 0 || imports_removed > 0) {
         return Some(MechanicalSummary {
             category: MechanicalCategory::ImportsOnly,
-            headline: format!("Обновлены импорты: +{imports_added} -{imports_removed}"),
-            details: Some("Изменились только инструкции импорта/экспорта".to_string()),
+            headline: format!("Imports updated: +{imports_added} -{imports_removed}"),
+            details: Some("Only import/export statements changed".to_string()),
             occurrences: Some(imports_added + imports_removed),
             old_symbol: None,
             new_symbol: None,
+            symbol_kind: None,
             imports_added: Some(imports_added),
             imports_removed: Some(imports_removed),
         });
@@ -773,16 +776,18 @@ pub fn classify_mechanical(
                 });
 
             if let Some(def_kind) = renamed_def_kind {
-                let kind_label = definition_kind_ru(def_kind);
+                let kind_key = definition_kind_key(def_kind);
+                let kind_label = if kind_key == "typeAlias" { "type" } else { kind_key };
                 return Some(MechanicalSummary {
                     category: MechanicalCategory::SymbolRename,
                     headline: format!(
-                        "Переименован(а) {kind_label} `{old_sym}` → `{new_sym}`, {occurrences} вхожд."
+                        "Renamed {kind_label} `{old_sym}` → `{new_sym}`, {occurrences} occurrences"
                     ),
-                    details: Some("Изменено только имя символа без изменения логики".to_string()),
+                    details: Some("Only symbol name changed without logic changes".to_string()),
                     occurrences: Some(occurrences),
                     old_symbol: Some(old_sym),
                     new_symbol: Some(new_sym),
+                    symbol_kind: Some(kind_key.to_string()),
                     imports_added: None,
                     imports_removed: None,
                 });
@@ -790,11 +795,12 @@ pub fn classify_mechanical(
 
             return Some(MechanicalSummary {
                 category: MechanicalCategory::IdentifierReplace,
-                headline: format!("Замена идентификатора `{old_sym}` → `{new_sym}`, {occurrences} вхожд."),
-                details: Some("В файле обновлены только обращения к идентификатору".to_string()),
+                headline: format!("Replaced identifier `{old_sym}` → `{new_sym}`, {occurrences} occurrences"),
+                details: Some("Only references to the identifier were updated in this file".to_string()),
                 occurrences: Some(occurrences),
                 old_symbol: Some(old_sym),
                 new_symbol: Some(new_sym),
+                symbol_kind: None,
                 imports_added: None,
                 imports_removed: None,
             });
@@ -805,11 +811,12 @@ pub fn classify_mechanical(
     if let Some(type_changes) = check_types_only(before, after, diff) {
         return Some(MechanicalSummary {
             category: MechanicalCategory::TypesOnly,
-            headline: format!("Только типы ({type_changes} изм.)"),
-            details: Some("Изменились только аннотации или объявления типов".to_string()),
+            headline: format!("Types only ({type_changes} changes)"),
+            details: Some("Only type annotations or type declarations changed".to_string()),
             occurrences: Some(type_changes),
             old_symbol: None,
             new_symbol: None,
+            symbol_kind: None,
             imports_added: None,
             imports_removed: None,
         });

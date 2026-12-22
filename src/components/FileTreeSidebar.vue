@@ -2,6 +2,11 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 
+import {
+  formatMechanicalSummary,
+  localizeAutoAcceptRuleName,
+  useI18n,
+} from "../i18n";
 import type {
   AiStage,
   DiffFileEntry,
@@ -53,6 +58,7 @@ const emit = defineEmits<{
   selectNextStage: [];
 }>();
 
+const { locale, m } = useI18n();
 const collapsedDirs = ref(new Set<string>());
 const scrollContainerRef = ref<HTMLElement | null>(null);
 let skipNextAutoScrollForPath: string | null = null;
@@ -66,16 +72,14 @@ const autoAcceptedCount = computed(
     ).length,
 );
 
-const FILTER_LABELS: Record<FileFilter, string> = {
-  all: "Все",
-  unreviewed: "Непросмотренные",
-  updated: "Обновлённые",
-  commented: "С комментариями",
-};
+const filterLabels = computed<Record<FileFilter, string>>(
+  () => m.value.sidebar.filters,
+);
 
 // Show only segments that actually narrow the list; keep the active one visible
 const filterOptions = computed(() => {
   const total = props.entries.length;
+  if (total === 0) return [];
   const narrowing = (["unreviewed", "updated", "commented"] as const)
     .map((value) => ({
       value,
@@ -87,7 +91,11 @@ const filterOptions = computed(() => {
       (o) => (o.count > 0 && o.count < total) || o.value === props.fileFilter,
     );
   if (narrowing.length === 0) return [];
-  return [{ value: "all" as const, count: total }, ...narrowing];
+  const allOption = { value: "all" as const, count: total };
+  const [first, ...rest] = narrowing;
+  return first.value === "unreviewed"
+    ? [first, allOption, ...rest]
+    : [allOption, ...narrowing];
 });
 
 const stageReviewedCount = computed(() =>
@@ -252,50 +260,30 @@ function handleToggleDirReviewed(row: VisibleTreeRow) {
 }
 
 function statusLabel(status: FileStatus): string {
-  switch (status) {
-    case "added":
-      return "Добавлен";
-    case "deleted":
-      return "Удалён";
-    case "renamed":
-      return "Переименован";
-    case "untracked":
-      return "Новый, не в Git";
-    case "typeChanged":
-      return "Изменён тип";
-    default:
-      return "Изменён";
-  }
+  return m.value.sidebar.fileStatus[status] ?? m.value.sidebar.fileStatus.modified;
 }
 
 function mechanicalShortLabel(category: MechanicalCategory): string {
-  switch (category) {
-    case "pureFileRename":
-      return "Перенос";
-    case "formattingOnly":
-      return "Формат";
-    case "importsOnly":
-      return "Импорты";
-    case "commentsOnly":
-      return "Комментарии";
-    case "symbolRename":
-      return "Символ";
-    case "identifierReplace":
-      return "Замена";
-    case "typesOnly":
-      return "Типы";
-  }
+  return m.value.sidebar.mechanicalShort[category];
 }
 
 function autoAcceptTooltip(entry: DiffFileEntry): string {
   const parts: string[] = [];
   if (entry.autoAcceptRuleName) {
-    parts.push(`Правило: ${entry.autoAcceptRuleName}`);
+    parts.push(
+      m.value.sidebar.autoAcceptRulePrefix(
+        localizeAutoAcceptRuleName(
+          entry.autoAcceptRuleId,
+          entry.autoAcceptRuleName,
+          locale.value,
+        ),
+      ),
+    );
   }
-  if (entry.mechanical?.headline) {
-    parts.push(entry.mechanical.headline);
+  if (entry.mechanical) {
+    parts.push(formatMechanicalSummary(entry.mechanical, locale.value).headline);
   }
-  return parts.join(" · ") || "Принято автоматически по правилу";
+  return parts.join(" · ") || m.value.sidebar.autoAcceptFallback;
 }
 
 function statusClass(status: FileStatus): string {
@@ -317,14 +305,18 @@ function statusClass(status: FileStatus): string {
   <aside class="sidebar" :style="{ width: `${width}px` }">
     <div class="sidebar-header">
       <span class="sidebar-title">
-        Файлы
+        {{ m.sidebar.filesTitle }}
         <span
           v-if="!isSwitching"
           class="tab-count tabular"
           :title="
             autoAcceptedCount > 0
-              ? `Показано: ${treeData.visibleMainCount} из ${entries.length} · принято автоматически: ${autoAcceptedCount}`
-              : `Показано: ${treeData.visibleMainCount} из ${entries.length}`
+              ? m.sidebar.shownCountWithAuto(
+                  treeData.visibleMainCount,
+                  entries.length,
+                  autoAcceptedCount,
+                )
+              : m.sidebar.shownCount(treeData.visibleMainCount, entries.length)
           "
         >
           {{
@@ -344,7 +336,7 @@ function statusClass(status: FileStatus): string {
     <div v-if="selectedStage && !isSwitching" class="stage-filter-banner">
       <div class="stage-filter-head">
         <span class="stage-filter-pill tabular">
-          Этап {{ selectedStageNumber ?? "" }}
+          {{ m.sidebar.stagePill(selectedStageNumber ?? null) }}
         </span>
         <span class="stage-filter-title" :title="selectedStage.title">
           {{ selectedStage.title }}
@@ -352,8 +344,8 @@ function statusClass(status: FileStatus): string {
         <button
           type="button"
           class="stage-filter-clear"
-          aria-label="Отменить выбор этапа"
-          title="Показать все файлы"
+          :aria-label="m.sidebar.clearStageAria"
+          :title="m.sidebar.showAllFilesTitle"
           @click="emit('clearStageSelection')"
         >
           ✕
@@ -361,7 +353,7 @@ function statusClass(status: FileStatus): string {
       </div>
       <div class="stage-filter-foot">
         <span class="stage-filter-progress tabular">
-          {{ stageReviewedCount }}/{{ entries.length }} просмотрено
+          {{ m.sidebar.stageReviewedProgress(stageReviewedCount, entries.length) }}
         </span>
         <button
           type="button"
@@ -370,7 +362,11 @@ function statusClass(status: FileStatus): string {
           :disabled="entries.length === 0"
           @click="handleToggleStageReviewed()"
         >
-          {{ isStageAllReviewed ? "Этап просмотрен ✓" : "Отметить этап просмотренным" }}
+          {{
+            isStageAllReviewed
+              ? m.sidebar.stageReviewedDone
+              : m.sidebar.markStageReviewed
+          }}
         </button>
       </div>
       <button
@@ -380,12 +376,12 @@ function statusClass(status: FileStatus): string {
         :class="{ 'is-ready': isStageAllReviewed }"
         :title="
           selectedStageNumber != null
-            ? `Этап ${selectedStageNumber + 1}: ${nextStage.title}`
+            ? m.sidebar.stageNextTitle(selectedStageNumber + 1, nextStage.title)
             : nextStage.title
         "
         @click="emit('selectNextStage')"
       >
-        <span>Следующий этап</span>
+        <span>{{ m.sidebar.nextStage }}</span>
         <span aria-hidden="true">→</span>
       </button>
     </div>
@@ -394,8 +390,8 @@ function statusClass(status: FileStatus): string {
       <input
         type="search"
         class="search-input"
-        placeholder="Фильтр файлов… (/)"
-        aria-label="Поиск файла по имени"
+        :placeholder="m.sidebar.filterPlaceholder"
+        :aria-label="m.sidebar.searchFileAria"
         :value="searchQuery"
         @input="
           emit('update:searchQuery', ($event.target as HTMLInputElement).value)
@@ -405,8 +401,8 @@ function statusClass(status: FileStatus): string {
       <div
         v-if="filterOptions.length > 0"
         role="group"
-        aria-label="Показать файлы"
-        class="filter-segments"
+        :aria-label="m.sidebar.showFilesAria"
+        class="segmented filter-segments"
       >
         <button
           v-for="option in filterOptions"
@@ -415,7 +411,7 @@ function statusClass(status: FileStatus): string {
           :aria-pressed="fileFilter === option.value"
           @click="emit('update:fileFilter', option.value)"
         >
-          {{ FILTER_LABELS[option.value] }}
+          {{ filterLabels[option.value] }}
           <span class="filter-count tabular">{{ option.count }}</span>
         </button>
       </div>
@@ -424,11 +420,11 @@ function statusClass(status: FileStatus): string {
     <div ref="scrollContainerRef" class="tree-scroll">
       <div v-if="isSwitching" class="tree-loading">
         <span class="spinner spinner-sm" aria-hidden="true" />
-        <span>Загрузка файлов…</span>
+        <span>{{ m.sidebar.loadingFiles }}</span>
       </div>
 
       <div v-else-if="visibleRows.length === 0" class="tree-empty">
-        Нет файлов для отображения
+        {{ m.sidebar.noFilesToDisplay }}
       </div>
 
       <div
@@ -469,13 +465,13 @@ function statusClass(status: FileStatus): string {
               :indeterminate.prop="isDirIndeterminate(visibleRows[vRow.index])"
               :title="
                 isDirAllAutoAccepted(visibleRows[vRow.index])
-                  ? 'Все файлы в папке приняты автоматически'
+                  ? m.sidebar.allDirAutoAcceptedTitle
                   : undefined
               "
               :aria-label="
                 isDirAllReviewed(visibleRows[vRow.index])
-                  ? `Снять отметку со всех файлов в папке ${visibleRows[vRow.index].name}`
-                  : `Отметить все файлы в папке ${visibleRows[vRow.index].name} просмотренными`
+                  ? m.sidebar.unmarkDirAria(visibleRows[vRow.index].name)
+                  : m.sidebar.markDirReviewedAria(visibleRows[vRow.index].name)
               "
               @click.stop
               @keydown.space.stop
@@ -548,7 +544,7 @@ function statusClass(status: FileStatus): string {
                   ? autoAcceptTooltip(visibleRows[vRow.index].entry!)
                   : undefined
               "
-              :aria-label="`Отметить ${visibleRows[vRow.index].name} просмотренным`"
+              :aria-label="m.sidebar.markFileReviewedAria(visibleRows[vRow.index].name)"
               @click.stop
               @keydown.space.stop
               @keydown.enter.stop
@@ -572,14 +568,19 @@ function statusClass(status: FileStatus): string {
             <span
               v-if="visibleRows[vRow.index].entry!.reviewStatus === 'updated'"
               class="badge badge-updated mini-badge"
-              title="Файл изменился после прошлого просмотра"
+              :title="m.sidebar.updatedBadgeTitle"
             >
-              Обновлён
+              {{ m.sidebar.updatedBadge }}
             </span>
             <span
               v-else-if="visibleRows[vRow.index].entry!.mechanical"
               class="badge badge-mechanical mini-badge"
-              :title="visibleRows[vRow.index].entry!.mechanical!.headline"
+              :title="
+                formatMechanicalSummary(
+                  visibleRows[vRow.index].entry!.mechanical!,
+                  locale,
+                ).headline
+              "
             >
               {{
                 mechanicalShortLabel(
@@ -678,7 +679,7 @@ function statusClass(status: FileStatus): string {
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--text-on-accent);
   flex-shrink: 0;
 }
 
@@ -749,25 +750,14 @@ function statusClass(status: FileStatus): string {
 .filter-segments {
   display: flex;
   flex-wrap: wrap;
-  gap: 1px;
-  padding: 1px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
 }
 
 .filter-segments button {
   flex: 1 1 0;
   justify-content: center;
   gap: 4px;
-  min-block-size: 22px;
-  padding: 1px 6px;
+  padding-inline: 6px;
   font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.filter-segments button[aria-pressed="true"] {
-  color: var(--text-primary);
 }
 
 .filter-count {
@@ -937,6 +927,7 @@ function statusClass(status: FileStatus): string {
 }
 
 .review-check-auto {
+  --checkbox-accent: var(--diff-add-text);
   accent-color: var(--diff-add-text);
 }
 

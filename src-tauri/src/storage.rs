@@ -41,7 +41,7 @@ pub struct Storage {
 impl Storage {
     pub fn new(base_dir: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&base_dir)
-            .map_err(|e| format!("Не удалось создать папку данных {}: {e}", base_dir.display()))?;
+            .map_err(|e| format!("Failed to create data directory {}: {e}", base_dir.display()))?;
         Ok(Self {
             base_dir,
             io_lock: Mutex::new(()),
@@ -51,7 +51,7 @@ impl Storage {
     fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|e| format!("Не удалось создать директорию {}: {e}", parent.display()))?;
+                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
         }
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let file_name = path
@@ -60,9 +60,9 @@ impl Storage {
             .unwrap_or_else(|| "file".to_string());
         let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
         fs::write(&tmp, bytes)
-            .map_err(|e| format!("Не удалось записать временный файл {}: {e}", tmp.display()))?;
+            .map_err(|e| format!("Failed to write temporary file {}: {e}", tmp.display()))?;
         fs::rename(&tmp, path)
-            .map_err(|e| format!("Не удалось сохранить файл {}: {e}", path.display()))?;
+            .map_err(|e| format!("Failed to save file {}: {e}", path.display()))?;
         Ok(())
     }
 
@@ -89,7 +89,7 @@ impl Storage {
     fn save_settings_unlocked(&self, settings: &AppSettings) -> Result<(), String> {
         let path = self.base_dir.join("settings.json");
         let json = serde_json::to_vec_pretty(settings)
-            .map_err(|e| format!("Ошибка сериализации настроек: {e}"))?;
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
         Self::write_atomic(&path, &json)
     }
 
@@ -165,7 +165,7 @@ impl Storage {
         if mutate(&mut session) {
             let (_, path) = self.session_path(repo_root, target_key);
             let json = serde_json::to_vec_pretty(&session)
-                .map_err(|e| format!("Ошибка сериализации сессии: {e}"))?;
+                .map_err(|e| format!("Failed to serialize session: {e}"))?;
             Self::write_atomic(&path, &json)?;
         }
         Ok(session)
@@ -180,7 +180,7 @@ impl Storage {
         let _guard = self.io_lock.lock().unwrap();
         let (_, path) = self.session_path(repo_root, target_key);
         let json = serde_json::to_vec_pretty(session)
-            .map_err(|e| format!("Ошибка сериализации сессии: {e}"))?;
+            .map_err(|e| format!("Failed to serialize session: {e}"))?;
         Self::write_atomic(&path, &json)
     }
 
@@ -199,7 +199,7 @@ impl Storage {
         let (repo_hash, path) = self.session_path(repo_root, target_key);
         if path.exists() {
             fs::remove_file(&path)
-                .map_err(|e| format!("Не удалось удалить файл сессии: {e}"))?;
+                .map_err(|e| format!("Failed to delete session file: {e}"))?;
         }
         Ok(ReviewSession {
             repo_hash,
@@ -239,10 +239,15 @@ mod tests {
         let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
 
         let mut settings = storage.load_settings();
+        settings.language = crate::models::LanguagePreference::En;
         settings.font_size_px = 15;
         settings.ui_zoom_percent = 125;
         settings.ignore_whitespace = true;
         settings.collapse_imports = true;
+        settings.left_panel_open = false;
+        settings.right_panel_open = false;
+        settings.left_panel_width_px = 360;
+        settings.right_panel_width_px = 420;
         settings
             .preview_by_file_type
             .insert("markdown".into(), true);
@@ -253,10 +258,15 @@ mod tests {
         settings.ai_cli.auto_run_on_load = true;
         storage.save_settings(&settings).unwrap();
         let reloaded = storage.load_settings();
+        assert_eq!(reloaded.language, crate::models::LanguagePreference::En);
         assert_eq!(reloaded.font_size_px, 15);
         assert_eq!(reloaded.ui_zoom_percent, 125);
         assert!(reloaded.ignore_whitespace);
         assert!(reloaded.collapse_imports);
+        assert!(!reloaded.left_panel_open);
+        assert!(!reloaded.right_panel_open);
+        assert_eq!(reloaded.left_panel_width_px, 360);
+        assert_eq!(reloaded.right_panel_width_px, 420);
         assert_eq!(reloaded.preview_by_file_type.get("markdown"), Some(&true));
         assert_eq!(reloaded.preview_by_file_type.get("svg"), Some(&false));
         assert_eq!(reloaded.ai_cli.model.as_deref(), Some("gemini-helium"));
@@ -305,11 +315,22 @@ mod tests {
         fs::write(tmp.path().join("settings.json"), legacy_json).unwrap();
 
         let loaded = storage.load_settings();
+        assert_eq!(loaded.language, crate::models::LanguagePreference::System);
         assert_eq!(loaded.font_size_px, 15);
         assert_eq!(loaded.ui_zoom_percent, 100);
         assert!(!loaded.ignore_whitespace);
         assert!(!loaded.collapse_imports);
         assert!(loaded.word_wrap);
+        assert!(loaded.left_panel_open);
+        assert!(loaded.right_panel_open);
+        assert_eq!(
+            loaded.left_panel_width_px,
+            crate::models::DEFAULT_LEFT_PANEL_WIDTH_PX
+        );
+        assert_eq!(
+            loaded.right_panel_width_px,
+            crate::models::DEFAULT_RIGHT_PANEL_WIDTH_PX
+        );
         assert!(loaded.preview_by_file_type.is_empty());
         assert_eq!(loaded.editor.preset, crate::models::EditorPreset::Cursor);
         assert!(loaded.ai_cli.model.is_none());

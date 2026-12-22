@@ -14,8 +14,11 @@ import type {
 const apiMocks = vi.hoisted(() => ({
   getLaunchTarget: vi.fn(),
   getSettings: vi.fn(),
+  saveSettings: vi.fn(),
   pruneRecentRepos: vi.fn(),
   openRepo: vi.fn(),
+  loadRepoContext: vi.fn(),
+  switchBranch: vi.fn(),
   loadCommits: vi.fn(),
   loadRefs: vi.fn(),
   loadDiffEntries: vi.fn(),
@@ -37,8 +40,11 @@ vi.mock("./api/tauri", async (importOriginal) => {
     ...actual,
     getLaunchTarget: apiMocks.getLaunchTarget,
     getSettings: apiMocks.getSettings,
+    saveSettings: apiMocks.saveSettings,
     pruneRecentRepos: apiMocks.pruneRecentRepos,
     openRepo: apiMocks.openRepo,
+    loadRepoContext: apiMocks.loadRepoContext,
+    switchBranch: apiMocks.switchBranch,
     loadCommits: apiMocks.loadCommits,
     loadRefs: apiMocks.loadRefs,
     loadDiffEntries: apiMocks.loadDiffEntries,
@@ -160,9 +166,11 @@ function setupDefaultApiMocks() {
     repoPath: null,
     initialRefArg: null,
   });
-  apiMocks.getSettings.mockResolvedValue(DEFAULT_SETTINGS);
+  apiMocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, language: "ru" });
+  apiMocks.saveSettings.mockImplementation(async (next) => next);
   apiMocks.pruneRecentRepos.mockResolvedValue([]);
   apiMocks.openRepo.mockResolvedValue([makeRepoContext(), null]);
+  apiMocks.loadRepoContext.mockResolvedValue(makeRepoContext());
   apiMocks.loadCommits.mockResolvedValue([]);
   apiMocks.loadRefs.mockResolvedValue([]);
   apiMocks.loadDiffEntries.mockResolvedValue(makeDiffResponse([]));
@@ -221,6 +229,15 @@ function pressKey(key: string) {
       cancelable: true,
     }),
   );
+}
+
+async function selectFilterSegment(container: HTMLElement, label: string) {
+  const segment = Array.from(
+    container.querySelectorAll<HTMLButtonElement>(".filter-segments button"),
+  ).find((el) => el.textContent?.includes(label));
+  expect(segment).toBeDefined();
+  segment!.click();
+  await nextTick();
 }
 
 describe("App mount", () => {
@@ -299,6 +316,48 @@ describe("App mount", () => {
 
     expect(unlistenWindowFullscreen).toHaveBeenCalledTimes(1);
   });
+
+  it("saves the selected language and updates the interface", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp(App);
+    app.mount(container);
+
+    try {
+      const title = container.querySelector("#settings-title");
+      await vi.waitFor(() => expect(title?.textContent).toBe("Настройки"));
+      openSettingsHandler?.();
+      await nextTick();
+
+      const languageField = Array.from(container.querySelectorAll("label")).find(
+        (label) => label.querySelector("span")?.textContent === "Язык интерфейса",
+      );
+      const languageSelect = languageField!.querySelector("select")!;
+      expect(Array.from(languageSelect.options, (option) => option.value)).toEqual([
+        "system",
+        "ru",
+        "en",
+      ]);
+      expect(languageSelect.value).toBe("ru");
+      languageSelect.value = "en";
+      languageSelect.dispatchEvent(new Event("change"));
+      await nextTick();
+
+      const save = Array.from(container.querySelectorAll("dialog button")).find(
+        (button) => button.textContent?.trim() === "Сохранить",
+      );
+      (save as HTMLButtonElement).click();
+
+      await vi.waitFor(() => expect(title?.textContent).toBe("Settings"));
+      expect(document.documentElement.lang).toBe("en");
+      expect(apiMocks.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ language: "en" }),
+      );
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
 });
 
 describe("App keyboard shortcut v", () => {
@@ -319,6 +378,7 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
+      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("a.ts");
 
       pressKey("v");
@@ -364,6 +424,7 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
+      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("a.ts");
 
       pressKey("v");
@@ -382,8 +443,7 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      pressKey("j");
-      await nextTick();
+      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("b.ts");
 
       pressKey("v");
@@ -407,6 +467,9 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
+      await selectFilterSegment(container, "Все");
+      pressKey("k");
+      await nextTick();
       expect(activeFilePath(container)).toBe("a.ts");
       expect(
         sectionFor(container, "a.ts")?.classList.contains("is-collapsed-file"),
@@ -431,7 +494,7 @@ describe("App keyboard shortcut v", () => {
     }
   });
 
-  it("advances to the following file when the unreviewed filter removes the marked middle file", async () => {
+  it("enables the unreviewed filter by default as the first segment and advances when marking the middle file", async () => {
     const { container, unmount } = await mountAppWithFiles([
       makeEntry("a.ts", "reviewed"),
       makeEntry("b.ts"),
@@ -439,13 +502,17 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      const unreviewedSegment = Array.from(
+      const segments = Array.from(
         container.querySelectorAll<HTMLButtonElement>(".filter-segments button"),
-      ).find((el) => el.textContent?.includes("Непросмотренные"));
-      expect(unreviewedSegment).toBeDefined();
-      unreviewedSegment!.click();
-      await nextTick();
-
+      );
+      expect(segments[0]?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        "Непросмотренные 2",
+      );
+      expect(segments[0]?.getAttribute("aria-pressed")).toBe("true");
+      expect(segments[1]?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        "Все 3",
+      );
+      expect(sectionFor(container, "a.ts")).toBeNull();
       expect(activeFilePath(container)).toBe("b.ts");
 
       pressKey("v");
@@ -465,6 +532,7 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
+      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("a.ts");
       const toggle = sectionFor(container, "a.ts")?.querySelector<HTMLButtonElement>(
         ".reviewed-toggle",
@@ -547,6 +615,134 @@ describe("App keyboard shortcut v", () => {
       );
       await nextTick();
       expect(container.querySelector(".diff-search-bar")).not.toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe("App sidebar persistence", () => {
+  beforeEach(() => {
+    macOsTauri = false;
+    setupDefaultApiMocks();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("restores saved sidebar widths and open states and persists resize and toggle actions", async () => {
+    apiMocks.getSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      language: "ru",
+      leftPanelOpen: true,
+      rightPanelOpen: false,
+      leftPanelWidthPx: 360,
+      rightPanelWidthPx: 410,
+    });
+
+    const { container, unmount } = await mountAppWithFiles([makeEntry("a.ts")]);
+
+    try {
+      const leftSidebar = container.querySelector<HTMLElement>(".sidebar");
+      expect(leftSidebar?.style.width).toBe("360px");
+      expect(container.querySelector(".right-sidebar")).toBeNull();
+
+      // Drag left sidebar sash by +40px -> commits once on pointerup
+      const leftSash = container.querySelector<HTMLElement>(
+        '.resize-sash[aria-label="Изменить ширину дерева файлов"]',
+      );
+      expect(leftSash).not.toBeNull();
+      leftSash!.dispatchEvent(
+        new PointerEvent("pointerdown", { button: 0, clientX: 360, pointerId: 1 }),
+      );
+      leftSash!.dispatchEvent(
+        new PointerEvent("pointermove", { button: 0, clientX: 400, pointerId: 1 }),
+      );
+      await nextTick();
+      expect(leftSidebar?.style.width).toBe("400px");
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      leftSash!.dispatchEvent(
+        new PointerEvent("pointerup", { button: 0, clientX: 400, pointerId: 1 }),
+      );
+      await nextTick();
+      expect(leftSidebar?.style.width).toBe("400px");
+      expect(apiMocks.saveSettings).toHaveBeenCalledTimes(1);
+      expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ leftPanelWidthPx: 400 }),
+      );
+
+      // Show right sidebar -> restores persisted 410px width and saves rightPanelOpen: true
+      const rightToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Правая панель"]',
+      );
+      expect(rightToggle).not.toBeNull();
+      rightToggle!.click();
+      await nextTick();
+
+      const rightSidebar = container.querySelector<HTMLElement>(".right-sidebar");
+      expect(rightSidebar).not.toBeNull();
+      expect(rightSidebar?.style.width).toBe("410px");
+      expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ rightPanelOpen: true, rightPanelWidthPx: 410 }),
+      );
+
+      // Drag right sidebar sash left by 30px -> widens to 440px and commits on pointerup
+      const rightSash = container.querySelector<HTMLElement>(
+        '.resize-sash[aria-label="Изменить ширину правой панели"]',
+      );
+      expect(rightSash).not.toBeNull();
+      apiMocks.saveSettings.mockClear();
+      rightSash!.dispatchEvent(
+        new PointerEvent("pointerdown", { button: 0, clientX: 600, pointerId: 2 }),
+      );
+      rightSash!.dispatchEvent(
+        new PointerEvent("pointermove", { button: 0, clientX: 570, pointerId: 2 }),
+      );
+      await nextTick();
+      expect(rightSidebar?.style.width).toBe("440px");
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      rightSash!.dispatchEvent(
+        new PointerEvent("pointerup", { button: 0, clientX: 570, pointerId: 2 }),
+      );
+      await nextTick();
+      expect(rightSidebar?.style.width).toBe("440px");
+      expect(apiMocks.saveSettings).toHaveBeenCalledTimes(1);
+      expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ rightPanelWidthPx: 440 }),
+      );
+
+      // Cancelled drag via pointercancel restores previous width without saving
+      apiMocks.saveSettings.mockClear();
+      rightSash!.dispatchEvent(
+        new PointerEvent("pointerdown", { button: 0, clientX: 570, pointerId: 3 }),
+      );
+      rightSash!.dispatchEvent(
+        new PointerEvent("pointermove", { button: 0, clientX: 500, pointerId: 3 }),
+      );
+      await nextTick();
+      expect(rightSidebar?.style.width).toBe("510px");
+      rightSash!.dispatchEvent(
+        new PointerEvent("pointercancel", { button: 0, clientX: 500, pointerId: 3 }),
+      );
+      await nextTick();
+      expect(rightSidebar?.style.width).toBe("440px");
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      // Hide left sidebar -> removes it and saves leftPanelOpen: false
+      const leftToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Левая панель"]',
+      );
+      expect(leftToggle).not.toBeNull();
+      leftToggle!.click();
+      await nextTick();
+
+      expect(container.querySelector(".sidebar")).toBeNull();
+      expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ leftPanelOpen: false, leftPanelWidthPx: 400 }),
+      );
     } finally {
       unmount();
     }

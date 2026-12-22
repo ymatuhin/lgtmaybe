@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import {
+  formatMechanicalSummary,
+  localizeAutoAcceptRuleName,
+  useI18n,
+} from "../i18n";
 import type { DiffFileEntry, MechanicalCategory } from "../types/ipc";
 import { resolveFileIconUrl, type IconThemeMode } from "../utils/fileIcons";
 import { formatBytes } from "../utils/format";
@@ -33,7 +38,22 @@ const emit = defineEmits<{
   select: [];
 }>();
 
+const { locale, m } = useI18n();
 const isReviewed = computed(() => props.entry.reviewStatus === "reviewed");
+const localizedRuleName = computed(() =>
+  props.entry.autoAcceptRuleName
+    ? localizeAutoAcceptRuleName(
+        props.entry.autoAcceptRuleId,
+        props.entry.autoAcceptRuleName,
+        locale.value,
+      )
+    : null,
+);
+const mechanicalHeadline = computed(() =>
+  props.entry.mechanical
+    ? formatMechanicalSummary(props.entry.mechanical, locale.value).headline
+    : "",
+);
 
 const pathParts = computed(() => {
   const idx = props.entry.path.lastIndexOf("/");
@@ -47,22 +67,7 @@ const pathParts = computed(() => {
 });
 
 function categoryLabel(cat: MechanicalCategory): string {
-  switch (cat) {
-    case "pureFileRename":
-      return "перенос";
-    case "importsOnly":
-      return "только импорты";
-    case "symbolRename":
-      return "переименование символа";
-    case "identifierReplace":
-      return "замена идентификатора";
-    case "formattingOnly":
-      return "только форматирование";
-    case "commentsOnly":
-      return "только комментарии";
-    case "typesOnly":
-      return "только типы";
-  }
+  return m.value.fileHeader.mechanicalBadge[cat];
 }
 
 function onHeaderClick(event: MouseEvent) {
@@ -79,7 +84,7 @@ function onHeaderClick(event: MouseEvent) {
     <div
       class="file-header-bar"
       :class="{ 'is-active': active, 'is-collapsed': collapsed }"
-      aria-label="Заголовок файла"
+      :aria-label="m.fileHeader.headerAria"
       @click="onHeaderClick"
     >
     <div class="file-header-left">
@@ -87,8 +92,8 @@ function onHeaderClick(event: MouseEvent) {
         type="button"
         class="collapse-btn"
         :aria-expanded="!collapsed"
-        :aria-label="collapsed ? 'Развернуть файл' : 'Свернуть файл'"
-        :title="collapsed ? 'Развернуть файл' : 'Свернуть файл'"
+        :aria-label="collapsed ? m.fileHeader.expandFile : m.fileHeader.collapseFile"
+        :title="collapsed ? m.fileHeader.expandFile : m.fileHeader.collapseFile"
         @click.stop="emit('toggleCollapse')"
       >
         <svg
@@ -130,21 +135,21 @@ function onHeaderClick(event: MouseEvent) {
       <span
         v-if="entry.mechanical"
         class="badge badge-mechanical"
-        :title="entry.mechanical.headline"
+        :title="mechanicalHeadline"
       >
         {{ categoryLabel(entry.mechanical.category) }}
       </span>
 
       <span v-if="entry.reviewStatus === 'updated'" class="badge badge-updated">
-        Обновлён
+        {{ m.fileHeader.updatedBadge }}
       </span>
 
       <span
         v-if="entry.autoAccepted && entry.reviewStatus === 'reviewed'"
         class="badge badge-reviewed"
-        :title="entry.autoAcceptRuleName ?? 'Принято автоматически по правилу'"
+        :title="localizedRuleName ?? m.fileHeader.autoAcceptedFallback"
       >
-        Принято автоматически
+        {{ m.fileHeader.autoAcceptedBadge }}
       </span>
 
       <button
@@ -152,10 +157,10 @@ function onHeaderClick(event: MouseEvent) {
         type="button"
         class="btn-subtle since-btn"
         :aria-pressed="isShowingSinceLastReview"
-        title="Показать только изменения после последней отметки «Просмотрено»"
+        :title="m.fileHeader.sinceLastReviewTitle"
         @click.stop="emit('toggleSinceLastReview')"
       >
-        Только новое
+        {{ m.fileHeader.sinceLastReview }}
       </button>
     </div>
 
@@ -163,8 +168,8 @@ function onHeaderClick(event: MouseEvent) {
       <div
         v-if="isSvg"
         role="group"
-        aria-label="Режим просмотра SVG"
-        class="header-mode-group"
+        :aria-label="m.fileHeader.svgViewModeAria"
+        class="segmented header-mode-group"
         @click.stop
       >
         <button
@@ -172,22 +177,22 @@ function onHeaderClick(event: MouseEvent) {
           :aria-pressed="!isSvgCodeView"
           @click="isSvgCodeView && emit('toggleSvgCodeView')"
         >
-          Вид
+          {{ m.fileHeader.svgView }}
         </button>
         <button
           type="button"
           :aria-pressed="Boolean(isSvgCodeView)"
           @click="!isSvgCodeView && emit('toggleSvgCodeView')"
         >
-          Код
+          {{ m.fileHeader.code }}
         </button>
       </div>
 
       <div
         v-if="isMarkdown"
         role="group"
-        aria-label="Режим просмотра Markdown"
-        class="header-mode-group"
+        :aria-label="m.fileHeader.markdownViewModeAria"
+        class="segmented header-mode-group"
         @click.stop
       >
         <button
@@ -195,14 +200,14 @@ function onHeaderClick(event: MouseEvent) {
           :aria-pressed="!isMarkdownPreview"
           @click="isMarkdownPreview && emit('toggleMarkdownPreview')"
         >
-          Код
+          {{ m.fileHeader.code }}
         </button>
         <button
           type="button"
           :aria-pressed="Boolean(isMarkdownPreview)"
           @click="!isMarkdownPreview && emit('toggleMarkdownPreview')"
         >
-          Превью
+          {{ m.fileHeader.preview }}
         </button>
       </div>
 
@@ -216,18 +221,18 @@ function onHeaderClick(event: MouseEvent) {
           class="btn-subtle header-action-btn"
           :aria-pressed="Boolean(hasExplanation)"
           :disabled="Boolean(isExplaining)"
-          title="Объяснить изменения через ИИ-CLI"
+          :title="m.fileHeader.explainTitle"
           @click.stop="emit('explainFile')"
         >
           <span v-if="isExplaining" class="spinner spinner-sm" aria-hidden="true" />
-          <span>Объяснить</span>
+          <span>{{ m.fileHeader.explain }}</span>
         </button>
 
         <button
           type="button"
           class="btn-subtle header-icon-btn"
-          aria-label="Копировать путь к файлу"
-          title="Копировать путь к файлу"
+          :aria-label="m.fileHeader.copyPath"
+          :title="m.fileHeader.copyPath"
           @click.stop="emit('copyPath')"
         >
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -239,8 +244,8 @@ function onHeaderClick(event: MouseEvent) {
         <button
           type="button"
           class="btn-subtle header-icon-btn"
-          aria-label="Открыть файл в редакторе"
-          title="Открыть файл в редакторе"
+          :aria-label="m.fileHeader.openInEditor"
+          :title="m.fileHeader.openInEditor"
           @click.stop="emit('openInEditor')"
         >
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -255,16 +260,16 @@ function onHeaderClick(event: MouseEvent) {
         <span class="stat-del">-{{ entry.deletions }}</span>
       </span>
       <span v-else class="file-line-stats mono muted">
-        {{ formatBytes(entry.beforeSizeBytes) }} →
-        {{ formatBytes(entry.afterSizeBytes) }}
+        {{ formatBytes(entry.beforeSizeBytes, locale) }} →
+        {{ formatBytes(entry.afterSizeBytes, locale) }}
       </span>
 
       <button
         type="button"
         class="btn-subtle comment-icon-btn"
         :class="{ 'has-comments': commentCount > 0 }"
-        aria-label="Комментарии к файлу"
-        title="Комментарии к файлу (c)"
+        :aria-label="m.fileHeader.fileCommentsAria"
+        :title="m.fileHeader.fileCommentsTitle"
         @click.stop="emit('toggleFileComments')"
       >
         <svg
@@ -292,13 +297,15 @@ function onHeaderClick(event: MouseEvent) {
         :aria-pressed="isReviewed"
         :title="
           isReviewed && entry.autoAccepted
-            ? `Принято автоматически${entry.autoAcceptRuleName ? `: ${entry.autoAcceptRuleName}` : ''} · клавиша v`
-            : 'Клавиша v'
+            ? localizedRuleName
+              ? m.fileHeader.reviewedAutoWithRuleTitle(localizedRuleName)
+              : m.fileHeader.reviewedAutoTitle
+            : m.fileHeader.reviewedShortcutTitle
         "
         @click.stop="emit('toggleReviewed')"
       >
         <span class="reviewed-box" aria-hidden="true">{{ isReviewed ? "✓" : "" }}</span>
-        <span>Просмотрено</span>
+        <span>{{ m.fileHeader.reviewed }}</span>
       </button>
     </div>
     </div>
@@ -382,7 +389,7 @@ function onHeaderClick(event: MouseEvent) {
 .file-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -417,7 +424,7 @@ function onHeaderClick(event: MouseEvent) {
 .hover-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   visibility: hidden;
 }
 
@@ -497,15 +504,6 @@ function onHeaderClick(event: MouseEvent) {
 .comment-count {
   font-size: 11px;
   font-weight: 600;
-}
-
-.header-mode-group {
-  display: inline-flex;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 1px;
-  gap: 1px;
 }
 
 .header-mode-group button {

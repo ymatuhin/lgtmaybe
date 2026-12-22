@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 import type { FileExplanationState } from "../composables/useReviewWorkspace";
+import { useI18n } from "../i18n";
 import { safeRenderMarkdown } from "../utils/markdownPreview";
 
 const props = defineProps<{
@@ -14,10 +15,19 @@ const emit = defineEmits<{
   close: [];
 }>();
 
+const { locale, m } = useI18n();
 const contentRef = ref<HTMLElement | null>(null);
 
+const lineLabel = computed(() => {
+  const { startLine, endLine } = props.state;
+  if (startLine == null) return null;
+  return endLine != null && endLine !== startLine
+    ? m.value.workspace.explainLinesLabel(startLine, endLine)
+    : m.value.workspace.explainLineLabel(startLine);
+});
+
 watch(
-  [contentRef, () => props.state.result?.explanation, () => props.state.collapsed],
+  [contentRef, () => props.state.result?.explanation, () => props.state.collapsed, locale],
   async ([el, markdown, collapsed], _prev, onCleanup) => {
     let cancelled = false;
     onCleanup(() => {
@@ -31,7 +41,7 @@ watch(
 </script>
 
 <template>
-  <section class="explain-card" aria-label="Объяснение изменений от ИИ">
+  <section class="explain-card" :aria-label="m.aiExplain.sectionAria">
     <header class="explain-header">
       <button
         type="button"
@@ -40,8 +50,8 @@ watch(
         @click="emit('toggleCollapse')"
       >
         <span class="explain-chevron" :class="{ 'is-collapsed': state.collapsed }">▾</span>
-        <span class="explain-title">Объяснение ИИ</span>
-        <span v-if="state.label" class="badge">{{ state.label }}</span>
+        <span class="explain-title">{{ m.aiExplain.title }}</span>
+        <span v-if="lineLabel" class="badge">{{ lineLabel }}</span>
         <span v-if="state.result?.presetName" class="explain-meta">
           {{ state.result.presetName }}
         </span>
@@ -52,8 +62,8 @@ watch(
           type="button"
           class="tiny-btn btn-subtle"
           :disabled="state.loading"
-          aria-label="Запросить объяснение заново"
-          title="Запросить объяснение заново"
+          :aria-label="m.aiExplain.refreshAria"
+          :title="m.aiExplain.refreshAria"
           @click="emit('refresh')"
         >
           ↻
@@ -61,8 +71,8 @@ watch(
         <button
           type="button"
           class="tiny-btn"
-          aria-label="Закрыть объяснение"
-          title="Закрыть"
+          :aria-label="m.aiExplain.closeAria"
+          :title="m.common.close"
           @click="emit('close')"
         >
           ✕
@@ -73,7 +83,7 @@ watch(
     <div v-if="!state.collapsed" class="explain-body">
       <div v-if="state.loading" class="explain-status" role="status">
         <span class="spinner spinner-sm" aria-hidden="true" />
-        <span>Анализ изменений…</span>
+        <span>{{ m.aiExplain.analyzing }}</span>
       </div>
       <div v-else-if="state.error" class="explain-error" role="alert">
         {{ state.error }}

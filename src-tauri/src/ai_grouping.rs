@@ -9,7 +9,7 @@ use tokio::process::Command;
 use crate::git::{RawChangedFile, read_file_sides};
 use crate::models::{
     AiCliPreset, AiCliSettings, AiExplainResult, AiGroupingResult, AiStage, AiStageFile,
-    CompareSource, DiffFileEntry, PromptDelivery,
+    CompareSource, DiffFileEntry, PromptDelivery, UiLocale,
 };
 use crate::storage::now_unix_secs;
 
@@ -56,10 +56,13 @@ pub fn build_grouping_prompt(
     source: &CompareSource,
     raw_files: &[RawChangedFile],
     include_full_diff: bool,
+    locale: UiLocale,
 ) -> String {
-    let mut prompt = String::from(
-        "Ты помогаешь разработчику провести код-ревью изменений. \
+    let mut prompt = match locale {
+        UiLocale::Ru => String::from(
+            "Ты помогаешь разработчику провести код-ревью изменений. \
 Сгруппируй изменённые файлы в логические смысловые этапы в рекомендуемом порядке ревью.\n\
+Пиши названия, описания и заметки к файлам на русском.\n\
 Не вызывай инструменты и не читай файлы с диска — используй только данные из этого сообщения.\n\
 Верни ТОЛЬКО валидный JSON без пояснений вокруг, строго по схеме:\n\
 {\n\
@@ -75,14 +78,44 @@ pub fn build_grouping_prompt(
   ]\n\
 }\n\n\
 Список изменений:\n",
-    );
+        ),
+        UiLocale::En => String::from(
+            "You are helping a developer conduct a code review. \
+Group the changed files into logical review stages in the recommended review order.\n\
+Write stage titles, descriptions, and file notes in English.\n\
+Do not call tools or read files from disk — use only the data in this message.\n\
+Return ONLY valid JSON with no surrounding explanation, strictly matching this schema:\n\
+{\n\
+  \"stages\": [\n\
+    {\n\
+      \"title\": \"Short stage title in English\",\n\
+      \"description\": \"Brief explanation of the stage (1-2 sentences)\",\n\
+      \"order\": 1,\n\
+      \"files\": [\n\
+        { \"path\": \"exact/path/from/list\", \"note\": \"why to review\", \"symbol\": \"optional function/type name\" }\n\
+      ]\n\
+    }\n\
+  ]\n\
+}\n\n\
+Changed files:\n",
+        ),
+    };
+
+    let mech_label = match locale {
+        UiLocale::Ru => "механическая правка",
+        UiLocale::En => "mechanical edit",
+    };
+    let ast_label = match locale {
+        UiLocale::Ru => "AST-изменения",
+        UiLocale::En => "AST changes",
+    };
 
     for entry in entries {
         let status = format!("{:?}", entry.status);
         let mech = entry
             .mechanical
             .as_ref()
-            .map(|m| format!(" | механическая правка: {}", m.headline))
+            .map(|m| format!(" | {mech_label}: {}", m.headline))
             .unwrap_or_default();
         prompt.push_str(&format!(
             "- {} [{}] +{} -{}{}\n",
@@ -95,12 +128,15 @@ pub fn build_grouping_prompt(
                 .take(12)
                 .map(|d| format!("{} {} ({})", d.change_kind, d.qualified_name, d.kind))
                 .collect();
-            prompt.push_str(&format!("  AST-изменения: {}\n", defs.join(", ")));
+            prompt.push_str(&format!("  {ast_label}: {}\n", defs.join(", ")));
         }
     }
 
     if include_full_diff {
-        prompt.push_str("\nПолный текст изменений (усечён при превышении лимита):\n");
+        prompt.push_str(match locale {
+            UiLocale::Ru => "\nПолный текст изменений (усечён при превышении лимита):\n",
+            UiLocale::En => "\nFull diff text (truncated if over limit):\n",
+        });
         let mut budget = 120_000usize;
         for raw in raw_files {
             if budget == 0 {
@@ -216,7 +252,7 @@ pub fn resolve_cli_invocation(settings: &AiCliSettings, prompt: &str) -> Result<
         AiCliPreset::Custom => {
             let mut parts = split_command_line(&settings.custom_command);
             if parts.is_empty() {
-                return Err("Команда ИИ-CLI не задана в настройках".to_string());
+                return Err("AI CLI command is not configured in Settings".to_string());
             }
             let program = parts.remove(0);
             let mut replaced_placeholder = false;
@@ -242,7 +278,7 @@ pub fn resolve_cli_invocation(settings: &AiCliSettings, prompt: &str) -> Result<
 pub fn parse_ai_grouping_json(raw_output: &str, preset_name: &str) -> Result<AiGroupingResult, String> {
     let trimmed = raw_output.trim();
     if trimmed.is_empty() {
-        return Err("ИИ-CLI вернул пустой ответ".to_string());
+        return Err("AI CLI returned an empty response".to_string());
     }
 
     // Strip optional markdown ```json ... ``` fences
@@ -267,17 +303,17 @@ pub fn parse_ai_grouping_json(raw_output: &str, preset_name: &str) -> Result<AiG
         (Some(s), Some(e)) if e >= s => &unwrapped[s..=e],
         _ => {
             return Err(
-                "Ответ модели не содержит JSON-объект со списком этапов. Попробуйте повторить запрос."
+                "Model response does not contain a JSON object with stages. Please try again."
                     .to_string(),
             );
         }
     };
 
     let parsed: RawAiResponse = serde_json::from_str(json_slice)
-        .map_err(|e| format!("Невалидный JSON от ИИ-CLI: {e}"))?;
+        .map_err(|e| format!("Invalid JSON from AI CLI: {e}"))?;
 
     if parsed.stages.is_empty() {
-        return Err("Модель вернула пустой список этапов".to_string());
+        return Err("Model returned an empty list of stages".to_string());
     }
 
     let mut stages: Vec<AiStage> = parsed
@@ -321,21 +357,23 @@ pub fn build_explain_prompt(
     diff_excerpt: &str,
     start_line: Option<usize>,
     end_line: Option<usize>,
+    locale: UiLocale,
 ) -> String {
-    let location = match (start_line, end_line) {
-        (Some(s), Some(e)) if e != s => format!("{path} (строки {s}–{e})"),
-        (Some(s), _) => format!("{path} (строка {s})"),
-        _ => path.to_string(),
-    };
     let trimmed_diff = truncate_utf8_bytes(diff_excerpt, 24_000);
-    let truncated_note = if trimmed_diff.len() < diff_excerpt.len() {
-        "\n\n[Дифф усечён до 24 КБ]"
-    } else {
-        ""
-    };
-
-    format!(
-        "Ты помогаешь разработчику быстро провести код-ревью.\n\
+    match locale {
+        UiLocale::Ru => {
+            let location = match (start_line, end_line) {
+                (Some(s), Some(e)) if e != s => format!("{path} (строки {s}–{e})"),
+                (Some(s), _) => format!("{path} (строка {s})"),
+                _ => path.to_string(),
+            };
+            let truncated_note = if trimmed_diff.len() < diff_excerpt.len() {
+                "\n\n[Дифф усечён до 24 КБ]"
+            } else {
+                ""
+            };
+            format!(
+                "Ты помогаешь разработчику быстро провести код-ревью.\n\
 Не вызывай инструменты и не читай файлы с диска — анализируй только приведённый ниже фрагмент.\n\
 Кратко и по делу объясни на русском (в Markdown, 3–6 пунктов):\n\
 1. Что именно изменилось и зачем.\n\
@@ -344,7 +382,32 @@ pub fn build_explain_prompt(
 ```diff\n\
 {trimmed_diff}{truncated_note}\n\
 ```\n"
-    )
+            )
+        }
+        UiLocale::En => {
+            let location = match (start_line, end_line) {
+                (Some(s), Some(e)) if e != s => format!("{path} (lines {s}–{e})"),
+                (Some(s), _) => format!("{path} (line {s})"),
+                _ => path.to_string(),
+            };
+            let truncated_note = if trimmed_diff.len() < diff_excerpt.len() {
+                "\n\n[Diff truncated to 24 KB]"
+            } else {
+                ""
+            };
+            format!(
+                "You are helping a developer perform a fast code review.\n\
+Do not call tools or read files from disk — analyze only the snippet below.\n\
+Explain concisely in English (in Markdown, 3–6 bullet points):\n\
+1. What changed and why.\n\
+2. Potential risks, bugs, or edge cases to watch out for.\n\n\
+Target: {location}\n\n\
+```diff\n\
+{trimmed_diff}{truncated_note}\n\
+```\n"
+            )
+        }
+    }
 }
 
 async fn run_ai_cli_raw(
@@ -367,7 +430,7 @@ async fn run_ai_cli_raw(
         });
 
     let mut child = cmd.spawn().map_err(|e| {
-        format!("Не удалось запустить `{program}`: {e}. Проверьте, что CLI установлен и доступен в PATH.")
+        format!("Failed to launch `{program}`: {e}. Check that the CLI is installed and available in PATH.")
     })?;
 
     if let Some(payload) = stdin_payload
@@ -379,8 +442,8 @@ async fn run_ai_cli_raw(
 
     let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
         .await
-        .map_err(|_| format!("Истекло время ожидания ответа от `{program}` (120 с)"))?
-        .map_err(|e| format!("Ошибка выполнения `{program}`: {e}"))?;
+        .map_err(|_| format!("Timed out waiting for `{program}` (120s)"))?
+        .map_err(|e| format!("Failed while running `{program}`: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -390,9 +453,9 @@ async fn run_ai_cli_raw(
             stderr
         };
         return Err(if detail.is_empty() {
-            format!("`{program}` завершился с ошибкой ({:?})", output.status.code())
+            format!("`{program}` exited with status ({:?})", output.status.code())
         } else {
-            format!("`{program}` вернул ошибку: {detail}")
+            format!("`{program}` returned an error: {detail}")
         });
     }
 
@@ -416,7 +479,7 @@ pub async fn run_ai_cli_explain(
 ) -> Result<AiExplainResult, String> {
     let (stdout, preset_name) = run_ai_cli_raw(settings, prompt, repo_root).await?;
     if stdout.is_empty() {
-        return Err("ИИ-CLI вернул пустое объяснение".to_string());
+        return Err("AI CLI returned an empty explanation".to_string());
     }
     Ok(AiExplainResult {
         explanation: stdout,
@@ -550,12 +613,31 @@ mod tests {
 
     #[test]
     fn builds_explain_prompt_with_location_and_utf8_safe_truncation() {
-        let prompt = build_explain_prompt("src/app.ts", "+const x = 1;\n", Some(10), Some(15));
-        assert!(prompt.contains("src/app.ts (строки 10–15)"));
-        assert!(prompt.contains("+const x = 1;"));
+        let prompt_ru = build_explain_prompt(
+            "src/app.ts",
+            "+const x = 1;\n",
+            Some(10),
+            Some(15),
+            UiLocale::Ru,
+        );
+        assert!(prompt_ru.contains("src/app.ts (строки 10–15)"));
+        assert!(prompt_ru.contains("+const x = 1;"));
+
+        let prompt_en = build_explain_prompt(
+            "src/app.ts",
+            "+const x = 1;\n",
+            Some(10),
+            Some(15),
+            UiLocale::En,
+        );
+        assert!(prompt_en.contains("src/app.ts (lines 10–15)"));
+        assert!(prompt_en.contains("Explain concisely in English"));
 
         let big = "Ж".repeat(20_000);
-        let truncated = build_explain_prompt("src/big.ts", &big, None, None);
-        assert!(truncated.contains("усечён до 24 КБ"));
+        let truncated_ru = build_explain_prompt("src/big.ts", &big, None, None, UiLocale::Ru);
+        assert!(truncated_ru.contains("усечён до 24 КБ"));
+
+        let truncated_en = build_explain_prompt("src/big.ts", &big, None, None, UiLocale::En);
+        assert!(truncated_en.contains("Diff truncated to 24 KB"));
     }
 }

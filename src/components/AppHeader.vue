@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 
+import HeaderPicker from "./HeaderPicker.vue";
+import { useI18n } from "../i18n";
 import { pickDefaultBaseRef } from "../utils/gitRefs";
 import type {
   CommitEntry,
   CompareSource,
   GitRefEntry,
   RepoContext,
+  WorktreeInfo,
 } from "../types/ipc";
 
 const props = defineProps<{
@@ -24,6 +27,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openRepo: [path: string];
+  switchBranch: [payload: { branch: string; isRemote: boolean }];
   browseRepo: [];
   changeSource: [source: CompareSource];
   openPromptExport: [];
@@ -31,21 +35,44 @@ const emit = defineEmits<{
   toggleRightPanel: [];
   refresh: [];
   openSettings: [];
-  openShortcuts: [];
 }>();
 
-const repoSelectRef = ref<HTMLSelectElement | null>(null);
+const { m } = useI18n();
 const selectedBaseRef = ref("main");
 const selectedHeadRef = ref("HEAD");
 
-watch(
-  () => [props.loadingLabel, props.repoContext?.rootPath],
-  ([label, rootPath]) => {
-    if (label === null && rootPath) {
-      if (repoSelectRef.value) repoSelectRef.value.value = rootPath;
-    }
-  },
+const otherWorktrees = computed(() =>
+  (props.repoContext?.worktrees ?? []).filter(
+    (wt) => !wt.isBare && !wt.isCurrent && wt.path !== props.repoContext?.rootPath,
+  ),
 );
+
+const localBranches = computed(() =>
+  props.refs.filter((r) => r.kind === "branch"),
+);
+
+const localBranchNames = computed(
+  () => new Set(localBranches.value.map((r) => r.name)),
+);
+
+const remoteOnlyBranches = computed(() =>
+  props.refs.filter((r) => {
+    if (r.kind !== "remote") return false;
+    const slashIndex = r.name.indexOf("/");
+    const shortName = slashIndex >= 0 ? r.name.slice(slashIndex + 1) : r.name;
+    return !localBranchNames.value.has(shortName);
+  }),
+);
+
+const otherWorktreeByBranch = computed(() => {
+  const map = new Map<string, WorktreeInfo>();
+  for (const wt of otherWorktrees.value) {
+    if (wt.branch && wt.branch !== "(detached)") {
+      map.set(wt.branch, wt);
+    }
+  }
+  return map;
+});
 
 watch(
   () => props.compareSource,
@@ -58,14 +85,15 @@ watch(
   { immediate: true },
 );
 
-const otherWorktrees = computed(() =>
-  (props.repoContext?.worktrees ?? []).filter(
-    (wt) => !wt.isBare && wt.path !== props.repoContext?.rootPath,
-  ),
-);
-
 function folderName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+function formatLocalBranchLabel(branch: string): string {
+  const otherWorktree = otherWorktreeByBranch.value.get(branch);
+  return otherWorktree
+    ? m.value.header.worktreeBranchLabel(branch, folderName(otherWorktree.path))
+    : branch;
 }
 
 const otherRecentRepos = computed(() => {
@@ -133,19 +161,48 @@ function applyRange() {
   });
 }
 
-function onRepoSelect(event: Event) {
-  const val = (event.target as HTMLSelectElement).value;
-  if (val === "__browse__") {
-    emit("browseRepo");
-    if (props.repoContext) {
-      (event.target as HTMLSelectElement).value = props.repoContext.rootPath;
-    }
-    return;
+const mainPath = computed(() => props.repoContext?.worktrees[0]?.path ?? props.repoContext?.rootPath ?? "");
+
+const projectItems = computed(() => [
+  { label: folderName(mainPath.value), detail: mainPath.value, current: true },
+  ...otherRecentRepos.value.map(repo => ({
+    label: repo.name,
+    detail: repo.path,
+    group: m.value.header.recentReposGroup,
+    select: () => emit("openRepo", repo.path),
+  })),
+]);
+
+const treeItems = computed(() => {
+  const repo = props.repoContext!;
+  const trees = repo.worktrees.filter(tree => !tree.isBare);
+  if (!trees.some(tree => tree.isCurrent || tree.path === repo.rootPath)) {
+    trees.unshift({ path: repo.rootPath, branch: repo.currentBranch, headSha: repo.headSha ?? "", isCurrent: true, isBare: false });
   }
-  if (val && val !== props.repoContext?.rootPath) {
-    emit("openRepo", val);
-  }
-}
+  return trees.map(tree => ({
+    label: tree.path === mainPath.value ? m.value.header.mainTree : folderName(tree.path),
+    detail: [tree.branch, tree.headSha.slice(0, 7), tree.path].filter(Boolean).join(" · "),
+    current: tree.isCurrent || tree.path === repo.rootPath,
+    select: () => emit("openRepo", tree.path),
+  }));
+});
+
+const branchItems = computed(() => {
+  const repo = props.repoContext!;
+  const items = [...localBranches.value, ...remoteOnlyBranches.value].map(ref => {
+    const isRemote = ref.kind === "remote";
+    const tree = !isRemote && otherWorktreeByBranch.value.get(ref.name);
+    return {
+      label: isRemote ? ref.name : formatLocalBranchLabel(ref.name),
+      group: isRemote ? m.value.header.remoteBranchesGroup : m.value.header.localBranchesGroup,
+      detail: [ref.author, ref.date, ref.subject].filter(Boolean).join(" · ") || ref.sha,
+      current: !isRemote && ref.name === repo.currentBranch,
+      select: () => tree ? emit("openRepo", tree.path) : emit("switchBranch", { branch: ref.name, isRemote }),
+    };
+  });
+  if (localBranchNames.value.has(repo.currentBranch)) return items;
+  return [{ label: repo.currentBranch, current: true }, ...items];
+});
 
 </script>
 
@@ -160,9 +217,9 @@ function onRepoSelect(event: Event) {
         v-if="repoContext"
         type="button"
         class="btn-subtle icon-btn"
-        aria-label="Левая панель"
+        :aria-label="m.header.leftPanelAria"
         :aria-expanded="leftPanelOpen"
-        :title="leftPanelOpen ? 'Скрыть левую панель' : 'Показать левую панель'"
+        :title="leftPanelOpen ? m.header.hideLeftPanel : m.header.showLeftPanel"
         @click="emit('toggleLeftPanel')"
       >
         <svg
@@ -180,57 +237,57 @@ function onRepoSelect(event: Event) {
           <path d="M9 3v18" />
         </svg>
       </button>
-      <select
-        v-if="repoContext"
-        ref="repoSelectRef"
-        aria-label="Репозиторий и рабочее дерево"
-        class="header-select repo-select"
-        :title="repoContext.rootPath"
-        :value="repoContext.rootPath"
-        @change="onRepoSelect"
-      >
-        <option :value="repoContext.rootPath">
-          {{ repoContext.displayName }} / {{ repoContext.currentBranch }}
-        </option>
-        <optgroup label="Рабочие деревья">
-          <option
-            v-for="wt in otherWorktrees"
-            :key="wt.path"
-            :value="wt.path"
-          >
-            {{ folderName(wt.path) }} / {{ wt.branch }}
-          </option>
-          <option v-if="otherWorktrees.length === 0" disabled>
-            Других рабочих деревьев нет
-          </option>
-        </optgroup>
-        <optgroup
-          v-if="otherRecentRepos.length > 0"
-          label="Недавние репозитории"
+      <template v-if="repoContext">
+        <HeaderPicker
+          :label="m.header.project"
+          :value="folderName(mainPath)"
+          :placeholder="m.header.searchProjects"
+          :items="projectItems"
+          :disabled="Boolean(loadingLabel)"
+          compact
         >
-          <option
-            v-for="repo in otherRecentRepos"
-            :key="repo.path"
-            :value="repo.path"
-          >
-            {{ repo.name }} — {{ repo.path }}
-          </option>
-        </optgroup>
-        <option value="__browse__">Открыть папку…</option>
-      </select>
+          <template #footer>
+            <button type="button" @click="emit('browseRepo')">{{ m.header.openFolder }}</button>
+          </template>
+        </HeaderPicker>
+        <HeaderPicker
+          :label="m.header.worktree"
+          :value="repoContext.rootPath === mainPath ? 'main' : repoContext.displayName"
+          :placeholder="m.header.searchTrees"
+          :items="treeItems"
+          :disabled="Boolean(loadingLabel)"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M1 8h5l7-6m-5 0h5v5M7 10l6 4m-5 0h5V9" />
+          </svg>
+        </HeaderPicker>
+        <span class="separator">/</span>
+        <HeaderPicker
+          :label="m.header.branchAria"
+          :value="repoContext.currentBranch"
+          :placeholder="m.header.searchBranches"
+          :items="branchItems"
+          :disabled="Boolean(loadingLabel)"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="4" cy="12" r="2" /><circle cx="12" cy="4" r="2" />
+            <path d="M4 10V1m0 9q0-6 6-6" />
+          </svg>
+        </HeaderPicker>
+      </template>
       <button v-else type="button" class="btn-subtle" @click="emit('browseRepo')">
-        Открыть репозиторий…
+        {{ m.header.openRepo }}
       </button>
     </div>
 
     <div v-if="repoContext" class="header-center">
-      <div role="group" aria-label="Режим сравнения" class="segmented">
+      <div role="group" :aria-label="m.header.compareModeAria" class="segmented">
         <button
           type="button"
           :aria-pressed="modeKind === 'uncommitted'"
           @click="switchMode('uncommitted')"
         >
-          Незакоммиченное
+          {{ m.header.uncommitted }}
         </button>
         <button
           type="button"
@@ -238,20 +295,20 @@ function onRepoSelect(event: Event) {
           :disabled="commits.length === 0"
           @click="switchMode('commit')"
         >
-          Коммит
+          {{ m.header.commit }}
         </button>
         <button
           type="button"
           :aria-pressed="modeKind === 'range'"
           @click="switchMode('range')"
         >
-          Сравнение
+          {{ m.header.range }}
         </button>
       </div>
 
       <select
         v-if="modeKind === 'commit'"
-        aria-label="Выбрать коммит"
+        :aria-label="m.header.selectCommitAria"
         class="header-select commit-select"
         :value="selectedCommitSha"
         @change="onSelectCommit"
@@ -263,7 +320,7 @@ function onRepoSelect(event: Event) {
 
       <div v-if="modeKind === 'range'" class="range-form">
         <label class="range-field">
-          <span class="range-label">База</span>
+          <span class="range-label">{{ m.header.base }}</span>
           <select
             v-model="selectedBaseRef"
             class="header-select range-select"
@@ -275,8 +332,8 @@ function onRepoSelect(event: Event) {
           </select>
         </label>
         <span class="range-sep" aria-hidden="true">→</span>
-        <label class="range-field" title="HEAD — текущая ветка">
-          <span class="range-label">Сравнить с</span>
+        <label class="range-field" :title="m.header.headTooltip">
+          <span class="range-label">{{ m.header.compareWith }}</span>
           <select
             v-model="selectedHeadRef"
             class="header-select range-select"
@@ -294,9 +351,9 @@ function onRepoSelect(event: Event) {
       <button
         type="button"
         class="btn-subtle refresh-btn"
-        aria-label="Обновить дифф"
+        :aria-label="m.header.refreshRepo"
         :aria-busy="isLoading"
-        title="Обновить дифф"
+        :title="m.header.refreshRepo"
         @click="emit('refresh')"
       >
         <span class="refresh-glyph" :class="{ 'is-spinning': isLoading }">↻</span>
@@ -305,17 +362,8 @@ function onRepoSelect(event: Event) {
       <button
         type="button"
         class="btn-subtle icon-btn"
-        aria-label="Горячие клавиши"
-        title="Горячие клавиши (?)"
-        @click="emit('openShortcuts')"
-      >
-        ?
-      </button>
-      <button
-        type="button"
-        class="btn-subtle icon-btn"
-        aria-label="Настройки"
-        title="Настройки (⌘,)"
+        :aria-label="m.header.settings"
+        :title="m.header.settingsTitle"
         @click="emit('openSettings')"
       >
         <svg
@@ -342,7 +390,7 @@ function onRepoSelect(event: Event) {
         class="btn-primary"
         @click="emit('openPromptExport')"
       >
-        Скопировать промпт
+        {{ m.header.copyPrompt }}
         <span class="count-chip tabular">
           {{ draftCommentCount }}
         </span>
@@ -351,9 +399,9 @@ function onRepoSelect(event: Event) {
       <button
         type="button"
         class="btn-subtle icon-btn"
-        aria-label="Правая панель"
+        :aria-label="m.header.rightPanelAria"
         :aria-expanded="rightPanelOpen"
-        :title="rightPanelOpen ? 'Скрыть правую панель' : 'Показать правую панель'"
+        :title="rightPanelOpen ? m.header.hideRightPanel : m.header.showRightPanel"
         @click="emit('toggleRightPanel')"
       >
         <svg
@@ -421,25 +469,12 @@ function onRepoSelect(event: Event) {
   max-width: 300px;
 }
 
-.repo-select {
-  max-width: 280px;
-}
-
-.segmented {
-  display: inline-flex;
-  height: 28px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 2px;
+.header-left {
   gap: 2px;
 }
 
-.segmented button {
-  min-block-size: 0;
-  padding: 0 9px;
-  font-size: 12px;
-  border-radius: var(--radius-sm);
+.separator {
+  color: var(--text-muted);
 }
 
 .range-form {

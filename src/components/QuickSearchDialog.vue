@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 
 import { useModalDialog } from "../composables/useModalDialog";
+import { useI18n } from "../i18n";
 import type { DiffFileEntry } from "../types/ipc";
 
 const props = defineProps<{
@@ -38,6 +39,7 @@ type QuickMatchItem =
       side: "before" | "after" | null;
     };
 
+const { m } = useI18n();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const inputRef = ref<HTMLInputElement | null>(null);
 const query = ref("");
@@ -136,20 +138,7 @@ function onInputKeyDown(event: KeyboardEvent) {
   }
 }
 
-const SHORTCUTS = [
-  { keys: "j / ↓", desc: "Следующий файл" },
-  { keys: "k / ↑", desc: "Предыдущий файл" },
-  { keys: "] / [", desc: "Следующий / предыдущий ханк" },
-  { keys: "n", desc: "Следующий непросмотренный файл" },
-  { keys: "v", desc: "Переключить «Просмотрено» и перейти к следующему" },
-  { keys: "c", desc: "Комментарий к выделенной строке или файлу" },
-  { keys: "s", desc: "Переключить «Одна колонка» / «Две колонки»" },
-  { keys: "/ или ⌘P", desc: "Быстрый поиск файла или символа" },
-  { keys: "⌘F", desc: "Поиск по тексту диффа" },
-  { keys: "⌘,", desc: "Открыть настройки" },
-  { keys: "⌘+ / ⌘− / ⌘0", desc: "Масштаб интерфейса (увеличить / уменьшить / 100%)" },
-  { keys: "?", desc: "Справка по горячим клавишам" },
-];
+const shortcuts = computed(() => m.value.quickSearch.shortcuts);
 </script>
 
 <template>
@@ -163,8 +152,8 @@ const SHORTCUTS = [
   >
     <template v-if="mode === 'search'">
       <header class="dialog-header">
-        <h1 id="quick-search-title">Быстрый переход к файлу или символу</h1>
-        <button type="button" aria-label="Закрыть" @click="emit('close')">✕</button>
+        <h1 id="quick-search-title">{{ m.quickSearch.searchTitle }}</h1>
+        <button type="button" :aria-label="m.common.close" @click="emit('close')">✕</button>
       </header>
       <div class="dialog-body search-body">
         <input
@@ -172,7 +161,7 @@ const SHORTCUTS = [
           v-model="query"
           type="search"
           class="quick-input mono"
-          placeholder="Введите часть пути, имени файла или символа…"
+          :placeholder="m.quickSearch.searchPlaceholder"
           @keydown="onInputKeyDown"
         />
         <ul class="quick-list">
@@ -202,7 +191,7 @@ const SHORTCUTS = [
             </button>
           </li>
           <li v-if="matches.length === 0" class="quick-empty">
-            Ничего не найдено
+            {{ m.quickSearch.nothingFound }}
           </li>
         </ul>
       </div>
@@ -210,12 +199,12 @@ const SHORTCUTS = [
 
     <template v-else>
       <header class="dialog-header">
-        <h1 id="shortcuts-title">Горячие клавиши</h1>
-        <button type="button" aria-label="Закрыть" @click="emit('close')">✕</button>
+        <h1 id="shortcuts-title">{{ m.quickSearch.shortcutsTitle }}</h1>
+        <button type="button" :aria-label="m.common.close" @click="emit('close')">✕</button>
       </header>
       <div class="dialog-body">
         <dl class="shortcuts-list">
-          <div v-for="item in SHORTCUTS" :key="item.keys" class="shortcut-row">
+          <div v-for="item in shortcuts" :key="item.keys" class="shortcut-row">
             <dt><kbd class="mono">{{ item.keys }}</kbd></dt>
             <dd>{{ item.desc }}</dd>
           </div>

@@ -1,4 +1,5 @@
-import type { ReviewComment } from "../types/ipc";
+import { getMessages } from "../i18n";
+import type { ReviewComment, UiLocale } from "../types/ipc";
 
 const EXT_TO_LANG: Record<string, string> = {
   ts: "ts",
@@ -56,12 +57,14 @@ export function formatDraftCommentsAsMarkdown(
   repoName: string,
   sourceLabel: string,
   generalNote?: string,
+  locale?: UiLocale,
 ): { markdown: string; draftIds: string[] } {
   const drafts = comments.filter((c) => c.status === "draft");
   if (drafts.length === 0) {
     return { markdown: "", draftIds: [] };
   }
 
+  const msg = getMessages(locale).promptExport;
   const byFile = new Map<string, ReviewComment[]>();
   for (const comment of drafts) {
     const list = byFile.get(comment.filePath) ?? [];
@@ -70,9 +73,9 @@ export function formatDraftCommentsAsMarkdown(
   }
 
   const sections: string[] = [
-    `# Замечания по код-ревью (${repoName} — ${sourceLabel})`,
+    msg.mdHeader(repoName, sourceLabel),
     "",
-    "Исправь, пожалуйста, следующие замечания:",
+    msg.mdIntro,
     "",
   ];
 
@@ -94,10 +97,10 @@ export function formatDraftCommentsAsMarkdown(
     for (const comment of sorted) {
       const location =
         comment.startLine == null
-          ? "Весь файл"
+          ? msg.mdWholeFile
           : comment.endLine != null && comment.endLine !== comment.startLine
-            ? `Строки ${comment.startLine}–${comment.endLine}`
-            : `Строка ${comment.startLine}`;
+            ? msg.mdLines(comment.startLine, comment.endLine)
+            : msg.mdLine(comment.startLine);
 
       sections.push(`### ${location}`);
       if (comment.codeSnippet && comment.codeSnippet.trim().length > 0) {

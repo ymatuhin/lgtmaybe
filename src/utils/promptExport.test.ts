@@ -49,6 +49,7 @@ describe("formatDraftCommentsAsMarkdown", () => {
       "lgtmaybe",
       "Uncommitted",
       "Обрати особое внимание на обработку ошибок.",
+      "ru",
     );
 
     expect(draftIds).toEqual(["1", "2"]);
@@ -58,5 +59,21 @@ describe("formatDraftCommentsAsMarkdown", () => {
     expect(markdown).toContain("### Строки 10–14");
     expect(markdown).toContain("```ts\nconst token = getToken();\n```");
     expect(markdown).not.toContain("src/other.ts");
+
+    const enExport = formatDraftCommentsAsMarkdown(
+      comments,
+      "lgtmaybe",
+      "Uncommitted",
+      "Check edge cases.",
+      "en",
+    );
+    expect(enExport.markdown).toContain(
+      "# Code review comments (lgtmaybe — Uncommitted)",
+    );
+    expect(enExport.markdown).toContain(
+      "Please address the following review comments:",
+    );
+    expect(enExport.markdown).toContain("### Whole file");
+    expect(enExport.markdown).toContain("### Lines 10–14");
   });
 });

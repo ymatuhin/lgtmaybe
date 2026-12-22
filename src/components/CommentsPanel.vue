@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 
+import { useI18n } from "../i18n";
 import type { CommentStatus, ReviewComment } from "../types/ipc";
 
 type FilterKind = "all" | CommentStatus;
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   openPromptExport: [];
 }>();
 
+const { m } = useI18n();
 const activeFilter = ref<FilterKind>("all");
 
 const counts = computed(() => {
@@ -47,7 +49,7 @@ const filteredComments = computed(() => {
 });
 
 function locationLabel(comment: ReviewComment): string {
-  if (comment.startLine == null) return "Весь файл";
+  if (comment.startLine == null) return m.value.commentsPanel.wholeFile;
   if (comment.endLine != null && comment.endLine !== comment.startLine) {
     return `L${comment.startLine}–${comment.endLine}`;
   }
@@ -55,9 +57,7 @@ function locationLabel(comment: ReviewComment): string {
 }
 
 function statusLabel(status: CommentStatus): string {
-  if (status === "draft") return "Черновик";
-  if (status === "sent") return "Отправлен";
-  return "Решено";
+  return m.value.commentThread.status[status];
 }
 
 function statusBadgeClass(status: CommentStatus): string {
@@ -75,18 +75,18 @@ function statusBadgeClass(status: CommentStatus): string {
         class="btn-primary export-btn"
         @click="emit('openPromptExport')"
       >
-        Скопировать промпт ({{ counts.draft }})
+        {{ m.commentsPanel.copyPromptCount(counts.draft) }}
       </button>
     </div>
 
-    <div class="comments-filters" role="group" aria-label="Фильтр комментариев">
+    <div class="comments-filters" role="group" :aria-label="m.commentsPanel.filterAria">
       <button
         type="button"
         class="filter-chip"
         :aria-pressed="activeFilter === 'all'"
         @click="activeFilter = 'all'"
       >
-        Все <span class="tabular">{{ counts.all }}</span>
+        {{ m.commentsPanel.filterAll }} <span class="tabular">{{ counts.all }}</span>
       </button>
       <button
         type="button"
@@ -94,7 +94,7 @@ function statusBadgeClass(status: CommentStatus): string {
         :aria-pressed="activeFilter === 'draft'"
         @click="activeFilter = 'draft'"
       >
-        Черновики <span class="tabular">{{ counts.draft }}</span>
+        {{ m.commentsPanel.filterDraft }} <span class="tabular">{{ counts.draft }}</span>
       </button>
       <button
         type="button"
@@ -102,7 +102,7 @@ function statusBadgeClass(status: CommentStatus): string {
         :aria-pressed="activeFilter === 'sent'"
         @click="activeFilter = 'sent'"
       >
-        Отправленные <span class="tabular">{{ counts.sent }}</span>
+        {{ m.commentsPanel.filterSent }} <span class="tabular">{{ counts.sent }}</span>
       </button>
       <button
         type="button"
@@ -110,20 +110,21 @@ function statusBadgeClass(status: CommentStatus): string {
         :aria-pressed="activeFilter === 'resolved'"
         @click="activeFilter = 'resolved'"
       >
-        Решённые <span class="tabular">{{ counts.resolved }}</span>
+        {{ m.commentsPanel.filterResolved }} <span class="tabular">{{ counts.resolved }}</span>
       </button>
     </div>
 
     <div v-if="comments.length === 0" class="comments-empty">
-      <p>Комментариев пока нет.</p>
+      <p>{{ m.commentsPanel.emptyTitle }}</p>
       <p class="muted">
-        Нажмите <code>+</code> слева от строки кода или клавишу <code>c</code>,
-        чтобы оставить замечание.
+        {{ m.commentsPanel.emptyHintBeforePlus }} <code>+</code>
+        {{ m.commentsPanel.emptyHintBetween }} <code>c</code
+        >{{ m.commentsPanel.emptyHintAfterKey }}
       </p>
     </div>
 
     <div v-else-if="filteredComments.length === 0" class="comments-empty">
-      <p>Нет комментариев с выбранным статусом.</p>
+      <p>{{ m.commentsPanel.emptyFiltered }}</p>
     </div>
 
     <ul v-else class="comments-list">
@@ -165,7 +166,7 @@ function statusBadgeClass(status: CommentStatus): string {
               class="tiny-btn"
               @click="emit('setStatus', [comment.id], 'resolved')"
             >
-              Решено
+              {{ m.commentThread.resolveBtn }}
             </button>
             <button
               v-if="comment.status !== 'draft'"
@@ -173,7 +174,7 @@ function statusBadgeClass(status: CommentStatus): string {
               class="tiny-btn"
               @click="emit('setStatus', [comment.id], 'draft')"
             >
-              Переоткрыть
+              {{ m.commentThread.reopenBtn }}
             </button>
             <button
               v-if="comment.status === 'draft'"
@@ -181,12 +182,12 @@ function statusBadgeClass(status: CommentStatus): string {
               class="tiny-btn"
               @click="emit('setStatus', [comment.id], 'sent')"
             >
-              Отправлен
+              {{ m.commentThread.status.sent }}
             </button>
             <button
               type="button"
               class="tiny-btn btn-danger"
-              aria-label="Удалить комментарий"
+              :aria-label="m.commentsPanel.deleteCommentAria"
               @click="emit('deleteComment', comment.id)"
             >
               ✕

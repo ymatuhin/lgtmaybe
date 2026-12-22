@@ -71,6 +71,9 @@ pub enum GitRefKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitRefEntry {
+    pub author: String,
+    pub date: String,
+    pub subject: String,
     pub name: String,
     pub kind: GitRefKind,
     pub sha: String,
@@ -109,6 +112,8 @@ pub struct MechanicalSummary {
     pub occurrences: Option<usize>,
     pub old_symbol: Option<String>,
     pub new_symbol: Option<String>,
+    #[serde(default)]
+    pub symbol_kind: Option<String>,
     pub imports_added: Option<usize>,
     pub imports_removed: Option<usize>,
 }
@@ -118,10 +123,11 @@ impl MechanicalSummary {
         Self {
             category: MechanicalCategory::PureFileRename,
             headline: format!("{old_path} → {new_path}"),
-            details: Some("Файл перенесён без изменений содержимого".to_string()),
+            details: Some("File moved or renamed without content changes".to_string()),
             occurrences: None,
             old_symbol: None,
             new_symbol: None,
+            symbol_kind: None,
             imports_added: None,
             imports_removed: None,
         }
@@ -169,6 +175,7 @@ pub struct DiffFileEntry {
     pub content_hash: String,
     pub mechanical: Option<MechanicalSummary>,
     pub auto_accepted: bool,
+    pub auto_accept_rule_id: Option<String>,
     pub auto_accept_rule_name: Option<String>,
     pub review_status: ReviewStatus,
     pub changed_definitions: Vec<ChangedDefinitionSummary>,
@@ -488,6 +495,23 @@ impl Default for AiCliSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub enum UiLocale {
+    Ru,
+    #[default]
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LanguagePreference {
+    #[default]
+    System,
+    Ru,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub enum ThemeMode {
     #[default]
     System,
@@ -507,12 +531,32 @@ pub const DEFAULT_UI_ZOOM_PERCENT: u16 = 100;
 pub const MIN_UI_ZOOM_PERCENT: u16 = 75;
 pub const MAX_UI_ZOOM_PERCENT: u16 = 200;
 
+pub const DEFAULT_LEFT_PANEL_WIDTH_PX: u16 = 290;
+pub const MIN_LEFT_PANEL_WIDTH_PX: u16 = 200;
+pub const MAX_LEFT_PANEL_WIDTH_PX: u16 = 540;
+
+pub const DEFAULT_RIGHT_PANEL_WIDTH_PX: u16 = 310;
+pub const MIN_RIGHT_PANEL_WIDTH_PX: u16 = 240;
+pub const MAX_RIGHT_PANEL_WIDTH_PX: u16 = 540;
+
 fn default_ui_zoom_percent() -> u16 {
     DEFAULT_UI_ZOOM_PERCENT
 }
 
 pub fn clamp_ui_zoom_percent(value: u16) -> u16 {
     value.clamp(MIN_UI_ZOOM_PERCENT, MAX_UI_ZOOM_PERCENT)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_left_panel_width_px() -> u16 {
+    DEFAULT_LEFT_PANEL_WIDTH_PX
+}
+
+fn default_right_panel_width_px() -> u16 {
+    DEFAULT_RIGHT_PANEL_WIDTH_PX
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -577,6 +621,8 @@ fn default_word_wrap() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub language: LanguagePreference,
     pub theme_mode: ThemeMode,
     pub dark_scheme: String,
     pub light_scheme: String,
@@ -594,6 +640,14 @@ pub struct AppSettings {
     pub collapse_imports: bool,
     #[serde(default = "default_word_wrap")]
     pub word_wrap: bool,
+    #[serde(default = "default_true")]
+    pub left_panel_open: bool,
+    #[serde(default = "default_true")]
+    pub right_panel_open: bool,
+    #[serde(default = "default_left_panel_width_px")]
+    pub left_panel_width_px: u16,
+    #[serde(default = "default_right_panel_width_px")]
+    pub right_panel_width_px: u16,
     #[serde(default)]
     pub preview_by_file_type: BTreeMap<String, bool>,
     pub large_file_line_limit: usize,
@@ -610,9 +664,22 @@ pub struct AppSettings {
     pub recent_repos: Vec<RecentRepo>,
 }
 
+impl AppSettings {
+    pub fn clamp_values(&mut self) {
+        self.ui_zoom_percent = clamp_ui_zoom_percent(self.ui_zoom_percent);
+        self.left_panel_width_px = self
+            .left_panel_width_px
+            .clamp(MIN_LEFT_PANEL_WIDTH_PX, MAX_LEFT_PANEL_WIDTH_PX);
+        self.right_panel_width_px = self
+            .right_panel_width_px
+            .clamp(MIN_RIGHT_PANEL_WIDTH_PX, MAX_RIGHT_PANEL_WIDTH_PX);
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            language: LanguagePreference::System,
             theme_mode: ThemeMode::System,
             dark_scheme: "zed-one-dark".to_string(),
             light_scheme: "zed-one-light".to_string(),
@@ -626,6 +693,10 @@ impl Default for AppSettings {
             ignore_whitespace: false,
             collapse_imports: false,
             word_wrap: true,
+            left_panel_open: true,
+            right_panel_open: true,
+            left_panel_width_px: DEFAULT_LEFT_PANEL_WIDTH_PX,
+            right_panel_width_px: DEFAULT_RIGHT_PANEL_WIDTH_PX,
             preview_by_file_type: BTreeMap::new(),
             large_file_line_limit: 5_000,
             large_file_byte_limit: 1_048_576,
@@ -649,6 +720,6 @@ pub struct LaunchTarget {
 #[serde(rename_all = "camelCase")]
 pub struct CliInstallResult {
     pub installed_path: String,
+    pub bin_dir: String,
     pub in_path: bool,
-    pub message: String,
 }

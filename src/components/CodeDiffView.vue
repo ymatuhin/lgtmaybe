@@ -20,6 +20,7 @@ import {
   resolveLineTokens,
   type RenderedSegment,
 } from "../composables/useSyntaxHighlighter";
+import { useI18n } from "../i18n";
 import type {
   CollapsedGap,
   CommentStatus,
@@ -110,6 +111,7 @@ type DisplayRow =
 const ROW_RENDER_STEP = 600;
 const CONTEXT_STEP = 20;
 
+const { m } = useI18n();
 const containerRef = ref<HTMLElement | null>(null);
 const expandedGaps = shallowRef<Record<string, GapExpansionState>>({});
 const inFlightGapIds = ref(new Set<string>());
@@ -1014,7 +1016,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 <template>
   <div ref="containerRef" class="code-diff-container">
     <div v-if="displayRows.length === 0" class="no-diff-hunks">
-      Нет отображаемых отличий (возможно, скрыты пробелы или файл не изменился).
+      {{ m.codeDiff.noVisibleDiff }}
     </div>
 
     <div v-else class="diff-surface" :class="{ 'is-nowrap': !wordWrap }">
@@ -1027,7 +1029,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
         >
           <!-- Collapsed unchanged context gap -->
           <div v-if="row.kind === 'gap'" class="diff-gap-row">
-            <span>Скрыто {{ row.remaining }} неизменённых строк</span>
+            <span>{{ m.codeDiff.hiddenUnchangedLines(row.remaining) }}</span>
             <button
               v-if="row.remaining <= CONTEXT_STEP"
               type="button"
@@ -1035,7 +1037,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               :disabled="inFlightGapIds.has(row.gap.id)"
               @click="expandGap(row.gap, 'all')"
             >
-              Раскрыть {{ row.remaining }} строк
+              {{ m.codeDiff.expandLines(row.remaining) }}
             </button>
             <template v-else>
               <button
@@ -1045,7 +1047,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'down')"
               >
-                +{{ CONTEXT_STEP }} вниз
+                {{ m.codeDiff.expandDown(CONTEXT_STEP) }}
               </button>
               <button
                 v-if="row.allowUp"
@@ -1054,7 +1056,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'up')"
               >
-                +{{ CONTEXT_STEP }} вверх
+                {{ m.codeDiff.expandUp(CONTEXT_STEP) }}
               </button>
               <button
                 type="button"
@@ -1062,23 +1064,20 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'all')"
               >
-                Раскрыть всё ({{ row.remaining }})
+                {{ m.codeDiff.expandAll(row.remaining) }}
               </button>
             </template>
           </div>
 
           <!-- Collapsed import block (FR-15) -->
-          <div
-            v-else-if="row.kind === 'import-collapsed'"
-            class="import-collapsed-banner"
-          >
-            <span>Блок импортов свёрнут ({{ row.lineCount }} строк)</span>
+          <div v-else-if="row.kind === 'import-collapsed'" class="diff-gap-row">
+            <span>{{ m.codeDiff.importBlockCollapsed(row.lineCount) }}</span>
             <button
               type="button"
-              class="btn-subtle"
+              class="btn-subtle tiny-gap-btn"
               @click="expandImportHunk(row.hunkId)"
             >
-              Раскрыть импорты
+              {{ m.codeDiff.expandImports }}
             </button>
           </div>
 
@@ -1107,8 +1106,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               <button
                 type="button"
                 class="diff-add-comment-btn"
-                title="Добавить комментарий к строке"
-                aria-label="Добавить комментарий"
+                :title="m.codeDiff.addLineCommentTitle"
+                :aria-label="m.codeDiff.addCommentAria"
                 @click="openLineComment(row.line)"
               >
                 +
@@ -1166,8 +1165,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 v-if="row.line.moveArrow"
                 type="button"
                 class="move-arrow-pill"
-                :title="`Перейти к строке ${row.line.moveArrow.targetLine}`"
-                :aria-label="`Перейти к строке ${row.line.moveArrow.targetLine}`"
+                :title="m.codeDiff.jumpToLine(row.line.moveArrow.targetLine)"
+                :aria-label="m.codeDiff.jumpToLine(row.line.moveArrow.targetLine)"
                 @click="
                   jumpToMoveTarget(
                     row.line.moveArrow.targetLine,
@@ -1201,8 +1200,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                   v-if="row.row.left"
                   type="button"
                   class="diff-add-comment-btn"
-                  title="Добавить комментарий"
-                  aria-label="Добавить комментарий"
+                  :title="m.codeDiff.addCommentAria"
+                  :aria-label="m.codeDiff.addCommentAria"
                   @click="openLineComment(row.row.left, 'before')"
                 >
                   +
@@ -1259,8 +1258,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                   v-if="row.row.left.moveArrow"
                   type="button"
                   class="move-arrow-pill"
-                  :title="`Перейти к строке ${row.row.left.moveArrow.targetLine}`"
-                  :aria-label="`Перейти к строке ${row.row.left.moveArrow.targetLine}`"
+                  :title="m.codeDiff.jumpToLine(row.row.left.moveArrow.targetLine)"
+                  :aria-label="m.codeDiff.jumpToLine(row.row.left.moveArrow.targetLine)"
                   @click="jumpToMoveTarget(row.row.left.moveArrow.targetLine, 'to')"
                 >
                   → {{ row.row.left.moveArrow.targetLine }}
@@ -1286,8 +1285,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                   v-if="row.row.right"
                   type="button"
                   class="diff-add-comment-btn"
-                  title="Добавить комментарий"
-                  aria-label="Добавить комментарий"
+                  :title="m.codeDiff.addCommentAria"
+                  :aria-label="m.codeDiff.addCommentAria"
                   @click="openLineComment(row.row.right, 'after')"
                 >
                   +
@@ -1344,8 +1343,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                   v-if="row.row.right.moveArrow"
                   type="button"
                   class="move-arrow-pill"
-                  :title="`Перейти к строке ${row.row.right.moveArrow.targetLine}`"
-                  :aria-label="`Перейти к строке ${row.row.right.moveArrow.targetLine}`"
+                  :title="m.codeDiff.jumpToLine(row.row.right.moveArrow.targetLine)"
+                  :aria-label="m.codeDiff.jumpToLine(row.row.right.moveArrow.targetLine)"
                   @click="
                     jumpToMoveTarget(row.row.right.moveArrow.targetLine, 'from')
                   "
@@ -1364,8 +1363,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
             <span class="selection-label tabular">
               {{
                 row.startLine === row.endLine
-                  ? `Выбрана строка ${row.startLine}`
-                  : `Выбраны строки ${row.startLine}–${row.endLine}`
+                  ? m.codeDiff.selectedLine(row.startLine)
+                  : m.codeDiff.selectedLines(row.startLine, row.endLine)
               }}
             </span>
             <button
@@ -1375,7 +1374,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 openSelectionComment(row.side, row.startLine, row.endLine)
               "
             >
-              + Комментарий
+              {{ m.codeDiff.addCommentBtn }}
             </button>
             <button
               type="button"
@@ -1389,26 +1388,26 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 )
               "
             >
-              Объяснить
+              {{ m.codeDiff.explainBtn }}
             </button>
             <button
               type="button"
               class="btn-subtle selection-comment-btn"
               @click="emit('copyLocation', row.startLine)"
             >
-              Копировать path:line
+              {{ m.codeDiff.copyPathLineBtn }}
             </button>
             <button
               type="button"
               class="btn-subtle selection-comment-btn"
               @click="emit('openInEditor', row.startLine)"
             >
-              В редакторе
+              {{ m.codeDiff.inEditorBtn }}
             </button>
             <button
               type="button"
               class="btn-subtle selection-clear-btn"
-              aria-label="Снять выделение"
+              :aria-label="m.codeDiff.clearSelectionAria"
               @click="clearSelection"
             >
               ✕
@@ -1434,13 +1433,13 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 
         <div v-if="remainingRowCount > 0" class="diff-more-rows-bar">
           <span class="muted">
-            Показано {{ renderedRows.length }} из {{ displayRows.length }} строк
+            {{ m.codeDiff.shownRows(renderedRows.length, displayRows.length) }}
           </span>
           <button type="button" class="btn-subtle" @click="showMoreRows">
-            Показать ещё {{ Math.min(ROW_RENDER_STEP, remainingRowCount) }}
+            {{ m.codeDiff.showMore(Math.min(ROW_RENDER_STEP, remainingRowCount)) }}
           </button>
           <button type="button" class="btn-subtle" @click="showAllRows">
-            Показать все ({{ remainingRowCount }})
+            {{ m.codeDiff.showAll(remainingRowCount) }}
           </button>
         </div>
       </div>

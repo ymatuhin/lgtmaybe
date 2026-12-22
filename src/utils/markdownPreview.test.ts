@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguagePreference } from "../i18n";
 import { safeRenderMarkdown } from "./markdownPreview";
 
 async function withMockSetHTML(
@@ -31,6 +32,8 @@ async function withMockSetHTML(
 }
 
 describe("safeRenderMarkdown", () => {
+  beforeEach(() => setLanguagePreference("ru"));
+  afterEach(() => setLanguagePreference("system"));
   it("uses native setHTML sanitizer config when available and scrubs unsafe links", async () => {
     await withMockSetHTML(async (setHTMLSpy) => {
       const container = document.createElement("div");

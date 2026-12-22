@@ -16,11 +16,14 @@ const apiMocks = vi.hoisted(() => ({
   pruneRecentRepos: vi.fn(),
   saveSettings: vi.fn(),
   openRepo: vi.fn(),
+  loadRepoContext: vi.fn(),
+  switchBranch: vi.fn(),
   loadCommits: vi.fn(),
   loadRefs: vi.fn(),
   loadDiffEntries: vi.fn(),
   loadFileDiff: vi.fn(),
   loadImageDiff: vi.fn(),
+  setFilesReviewed: vi.fn(),
   clearComments: vi.fn(),
   runAiGrouping: vi.fn(),
   listenRepoChanged: vi.fn(),
@@ -36,11 +39,14 @@ vi.mock("../api/tauri", async (importOriginal) => {
     pruneRecentRepos: apiMocks.pruneRecentRepos,
     saveSettings: apiMocks.saveSettings,
     openRepo: apiMocks.openRepo,
+    loadRepoContext: apiMocks.loadRepoContext,
+    switchBranch: apiMocks.switchBranch,
     loadCommits: apiMocks.loadCommits,
     loadRefs: apiMocks.loadRefs,
     loadDiffEntries: apiMocks.loadDiffEntries,
     loadFileDiff: apiMocks.loadFileDiff,
     loadImageDiff: apiMocks.loadImageDiff,
+    setFilesReviewed: apiMocks.setFilesReviewed,
     clearComments: apiMocks.clearComments,
     runAiGrouping: apiMocks.runAiGrouping,
     listenRepoChanged: apiMocks.listenRepoChanged,
@@ -107,7 +113,7 @@ function makeDiffResponse(
 }
 
 function setupWorkspaceTestEnv() {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation(() => ({
@@ -122,7 +128,7 @@ function setupWorkspaceTestEnv() {
   apiMocks.listenRepoChanged.mockResolvedValue(() => {});
   apiMocks.listenDiffSummariesEnriched.mockResolvedValue(() => {});
   apiMocks.getLaunchTarget.mockResolvedValue({ repoPath: null, initialRefArg: null });
-  apiMocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS });
+  apiMocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, language: "en" });
   apiMocks.saveSettings.mockImplementation(async (next: AppSettings) => next);
   apiMocks.loadFileDiff.mockImplementation(async ({ path }: { path: string }) => ({
     path,
@@ -157,6 +163,9 @@ function setupWorkspaceTestEnv() {
     }),
   );
   apiMocks.pruneRecentRepos.mockResolvedValue([]);
+  apiMocks.loadRepoContext.mockImplementation(async (rootPath: string) =>
+    makeRepoContext(rootPath),
+  );
 }
 
 describe("useReviewWorkspace AI grouping", () => {
@@ -288,6 +297,7 @@ describe("useReviewWorkspace AI grouping", () => {
   it("auto-opens panel and runs AI grouping on load when autoRunOnLoad is enabled, respecting includeFullDiff and cached stages", async () => {
     const customSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
+      language: "en",
       aiCli: {
         ...DEFAULT_SETTINGS.aiCli,
         includeFullDiff: true,
@@ -344,7 +354,7 @@ describe("useReviewWorkspace AI grouping", () => {
     await ws.init();
     await ws.openRepo("/repo");
 
-    expect(ws.isRightPanelOpen.value).toBe(true);
+    expect(ws.settings.value.rightPanelOpen).toBe(true);
     expect(ws.rightPanelTab.value).toBe("ai");
     expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(1);
     expect(apiMocks.runAiGrouping).toHaveBeenCalledWith(
@@ -352,18 +362,20 @@ describe("useReviewWorkspace AI grouping", () => {
       { kind: "uncommitted" },
       [expect.objectContaining({ path: "new.ts" })],
       true,
+      "en",
     );
 
     // Switching to a commit that already has valid cached stages opens panel without calling AI again
-    ws.isRightPanelOpen.value = false;
+    ws.toggleRightPanel();
+    expect(ws.settings.value.rightPanelOpen).toBe(false);
     await ws.setCompareSource({ kind: "commit", sha: "cached1" });
-    expect(ws.isRightPanelOpen.value).toBe(true);
+    expect(ws.settings.value.rightPanelOpen).toBe(true);
     expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(1);
     ws.dispose();
   });
 });
 
-describe("useReviewWorkspace recent repos pruning", () => {
+describe("useReviewWorkspace repo context and settings", () => {
   beforeEach(() => {
     setupWorkspaceTestEnv();
     apiMocks.loadDiffEntries.mockResolvedValue(
@@ -371,12 +383,23 @@ describe("useReviewWorkspace recent repos pruning", () => {
     );
   });
 
-  it("prunes deleted recent repos in settings and repoContext on window focus and failed openRepo", async () => {
+  it("refreshes worktrees, branch and recent repos on window focus and prunes on failed openRepo", async () => {
     const initialRecent = [
       { path: "/repos/keep", name: "keep", lastOpenedAt: 3 },
       { path: "/repos/gone-focus", name: "gone-focus", lastOpenedAt: 2 },
       { path: "/repos/gone-open", name: "gone-open", lastOpenedAt: 1 },
     ];
+    const prunedAfterFocus = [
+      { path: "/repos/keep", name: "keep", lastOpenedAt: 3 },
+      { path: "/repos/gone-open", name: "gone-open", lastOpenedAt: 1 },
+    ];
+    const addedWorktree = {
+      path: "/repos/keep-feature",
+      branch: "feat/new",
+      headSha: "head456",
+      isCurrent: false,
+      isBare: false,
+    };
     apiMocks.getSettings.mockResolvedValue({
       ...DEFAULT_SETTINGS,
       recentRepos: initialRecent,
@@ -387,14 +410,24 @@ describe("useReviewWorkspace recent repos pruning", () => {
         null,
       ])
       .mockRejectedValueOnce(new Error("Папка не найдена"));
-    apiMocks.pruneRecentRepos
-      .mockResolvedValueOnce([
-        { path: "/repos/keep", name: "keep", lastOpenedAt: 3 },
-        { path: "/repos/gone-open", name: "gone-open", lastOpenedAt: 1 },
-      ])
-      .mockResolvedValueOnce([
-        { path: "/repos/keep", name: "keep", lastOpenedAt: 3 },
-      ]);
+    apiMocks.loadRepoContext.mockResolvedValueOnce({
+      ...makeRepoContext("/repos/keep"),
+      currentBranch: "stage",
+      worktrees: [
+        {
+          path: "/repos/keep",
+          branch: "stage",
+          headSha: "head123",
+          isCurrent: true,
+          isBare: false,
+        },
+        addedWorktree,
+      ],
+      recentRepos: prunedAfterFocus,
+    });
+    apiMocks.pruneRecentRepos.mockResolvedValueOnce([
+      { path: "/repos/keep", name: "keep", lastOpenedAt: 3 },
+    ]);
 
     const ws = useReviewWorkspace();
     await ws.init();
@@ -408,6 +441,9 @@ describe("useReviewWorkspace recent repos pruning", () => {
     window.dispatchEvent(new Event("focus"));
     await Promise.resolve();
     await Promise.resolve();
+    expect(apiMocks.loadRepoContext).toHaveBeenCalledWith("/repos/keep");
+    expect(ws.repoContext.value?.currentBranch).toBe("stage");
+    expect(ws.repoContext.value?.worktrees).toContainEqual(addedWorktree);
     expect(ws.settings.value.recentRepos.map((r) => r.path)).toEqual([
       "/repos/keep",
       "/repos/gone-open",
@@ -427,13 +463,168 @@ describe("useReviewWorkspace recent repos pruning", () => {
     ]);
 
     ws.dispose();
-    apiMocks.pruneRecentRepos.mockResolvedValueOnce([]);
     window.dispatchEvent(new Event("focus"));
     await Promise.resolve();
-    expect(apiMocks.pruneRecentRepos).toHaveBeenCalledTimes(2);
+    expect(apiMocks.loadRepoContext).toHaveBeenCalledTimes(1);
+    expect(apiMocks.pruneRecentRepos).toHaveBeenCalledTimes(1);
     expect(ws.settings.value.recentRepos.map((r) => r.path)).toEqual([
       "/repos/keep",
     ]);
+  });
+
+  it("prunes recent repos via pruneRecentRepos on window focus when no repo is open", async () => {
+    apiMocks.getSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      recentRepos: [
+        { path: "/repos/keep", name: "keep", lastOpenedAt: 2 },
+        { path: "/repos/gone", name: "gone", lastOpenedAt: 1 },
+      ],
+    });
+    apiMocks.pruneRecentRepos.mockResolvedValueOnce([
+      { path: "/repos/keep", name: "keep", lastOpenedAt: 2 },
+    ]);
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(apiMocks.loadRepoContext).not.toHaveBeenCalled();
+    expect(apiMocks.pruneRecentRepos).toHaveBeenCalledTimes(1);
+    expect(ws.settings.value.recentRepos.map((r) => r.path)).toEqual([
+      "/repos/keep",
+    ]);
+    ws.dispose();
+  });
+
+  it("refreshes worktrees on gitChanged live event and manual refreshRepo, ignoring stale repo responses", async () => {
+    vi.useFakeTimers();
+    try {
+      let repoChangedHandler!: (payload: {
+        repoPath: string;
+        gitChanged: boolean;
+      }) => void;
+      apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
+        repoChangedHandler = handler;
+        return () => {};
+      });
+      apiMocks.openRepo.mockImplementation(async (path: string) => [
+        makeRepoContext(path),
+        null,
+      ]);
+
+      const ws = useReviewWorkspace();
+      await ws.init();
+      await ws.openRepo("/repos/main");
+
+      // Working-tree-only change does not reload repo context
+      repoChangedHandler({ repoPath: "/repos/main", gitChanged: false });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(apiMocks.loadRepoContext).not.toHaveBeenCalled();
+
+      // Git metadata change (e.g., new worktree or branch switch) reloads repo context
+      apiMocks.loadRepoContext.mockResolvedValueOnce({
+        ...makeRepoContext("/repos/main"),
+        currentBranch: "stage",
+        worktrees: [
+          {
+            path: "/repos/main-wt",
+            branch: "fix/a",
+            headSha: "sha1",
+            isCurrent: false,
+            isBare: false,
+          },
+        ],
+      });
+      repoChangedHandler({ repoPath: "/repos/main", gitChanged: true });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(apiMocks.loadRepoContext).toHaveBeenCalledTimes(1);
+      expect(ws.repoContext.value?.worktrees.map((w) => w.path)).toEqual([
+        "/repos/main-wt",
+      ]);
+
+      // Manual refreshRepo reloads repo context, commits, refs and entries
+      apiMocks.loadRepoContext.mockResolvedValueOnce({
+        ...makeRepoContext("/repos/main"),
+        worktrees: [
+          {
+            path: "/repos/main-wt",
+            branch: "fix/a",
+            headSha: "sha1",
+            isCurrent: false,
+            isBare: false,
+          },
+          {
+            path: "/repos/main-wt-2",
+            branch: "fix/b",
+            headSha: "sha2",
+            isCurrent: false,
+            isBare: false,
+          },
+        ],
+      });
+      apiMocks.loadCommits.mockResolvedValueOnce([
+        {
+          sha: "refreshed1",
+          shortSha: "refresh",
+          summary: "after refresh",
+          author: "Dev",
+          relativeDate: "now",
+          timestamp: 2,
+          parents: [],
+        },
+      ]);
+      apiMocks.loadRefs.mockResolvedValueOnce([
+        { name: "main", kind: "branch", sha: "refreshed1" },
+        { name: "fix/b", kind: "branch", sha: "sha2" },
+      ]);
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse("h", "uncommitted", [makeEntry("refreshed.ts")]),
+      );
+      await ws.refreshRepo();
+      expect(ws.repoContext.value?.worktrees.map((w) => w.path)).toEqual([
+        "/repos/main-wt",
+        "/repos/main-wt-2",
+      ]);
+      expect(ws.commits.value.map((c) => c.sha)).toEqual(["refreshed1"]);
+      expect(ws.refs.value.map((r) => r.name)).toEqual(["main", "fix/b"]);
+      expect(ws.entries.value.map((e) => e.path)).toEqual(["refreshed.ts"]);
+
+      // In-flight focus context refresh for repo A does not overwrite repo B
+      let resolveStale!: (ctx: RepoContext) => void;
+      apiMocks.loadRepoContext.mockImplementationOnce(
+        () =>
+          new Promise<RepoContext>((resolve) => {
+            resolveStale = resolve;
+          }),
+      );
+      window.dispatchEvent(new Event("focus"));
+      await ws.openRepo("/repos/other");
+      resolveStale({
+        ...makeRepoContext("/repos/main"),
+        currentBranch: "stale-branch",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ws.repoContext.value?.rootPath).toBe("/repos/other");
+      expect(ws.repoContext.value?.currentBranch).toBe("main");
+
+      // Does not replace rootPath if git resolves to a different parent repo
+      apiMocks.loadRepoContext.mockResolvedValueOnce({
+        ...makeRepoContext("/repos"),
+        currentBranch: "parent-branch",
+      });
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ws.repoContext.value?.rootPath).toBe("/repos/other");
+      expect(ws.repoContext.value?.currentBranch).toBe("main");
+
+      ws.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("syncs --ui-zoom CSS property on init and when ui zoom changes", async () => {
@@ -453,6 +644,185 @@ describe("useReviewWorkspace recent repos pruning", () => {
     expect(document.documentElement.style.getPropertyValue("--ui-zoom")).toBe(
       "0.75",
     );
+
+    ws.dispose();
+  });
+
+  it("switches branches via IPC, reloads metadata/diff, blocks concurrent switches, and keeps state intact on error", async () => {
+    let repoChangedHandler!: (payload: {
+      repoPath: string;
+      gitChanged: boolean;
+    }) => void;
+    apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
+      repoChangedHandler = handler;
+      return () => {};
+    });
+
+    const initialCtx = makeRepoContext("/repos/demo");
+    const switchedCtx: RepoContext = {
+      ...initialCtx,
+      currentBranch: "feat/new",
+      headSha: "sha-new",
+    };
+    const trackedCtx: RepoContext = {
+      ...initialCtx,
+      currentBranch: "remote-only",
+      headSha: "sha-remote",
+    };
+
+    apiMocks.openRepo.mockResolvedValueOnce([initialCtx, null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("h", "uncommitted", [makeEntry("a.ts")]),
+    );
+    apiMocks.loadCommits.mockResolvedValue([
+      {
+        sha: "c111111",
+        shortSha: "c111111",
+        summary: "init",
+        author: "Dev",
+        relativeDate: "1m ago",
+        timestamp: 1,
+        parents: [],
+      },
+    ]);
+    apiMocks.loadRefs.mockResolvedValue([
+      { name: "main", kind: "branch", sha: "head123" },
+      { name: "feat/new", kind: "branch", sha: "sha-new" },
+      { name: "origin/remote-only", kind: "remote", sha: "sha-remote" },
+    ]);
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repos/demo");
+
+    // Selecting current local branch is a no-op
+    await ws.switchBranch("main", false);
+    expect(apiMocks.switchBranch).not.toHaveBeenCalled();
+
+    // Failed switch keeps repoContext and entries intact and notifies user
+    apiMocks.switchBranch.mockRejectedValueOnce(
+      "error: Your local changes to the following files would be overwritten",
+    );
+    await ws.switchBranch("feat/new", false);
+    expect(apiMocks.switchBranch).toHaveBeenCalledWith(
+      "/repos/demo",
+      "feat/new",
+      false,
+    );
+    expect(ws.repoContext.value?.currentBranch).toBe("main");
+    expect(ws.entries.value.map((e) => e.path)).toEqual(["a.ts"]);
+    expect(ws.statusMessage.value).toContain("Failed to switch branch");
+    expect(ws.loadingContextLabel.value).toBeNull();
+    expect(ws.isLoadingEntries.value).toBe(false);
+
+    // Switching from a commit compare source resets to uncommitted, reloads entries/commits/refs,
+    // ignores concurrent switchBranch calls and watcher events, and ignores stale focus refs
+    await ws.setCompareSource({ kind: "commit", sha: "c111111" });
+    let resolveSwitch!: (ctx: RepoContext) => void;
+    apiMocks.switchBranch.mockImplementationOnce(
+      () =>
+        new Promise<RepoContext>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    let resolveStaleFocusRefs!: (
+      refs: { name: string; kind: "branch"; sha: string }[],
+    ) => void;
+    apiMocks.loadRefs
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleFocusRefs = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([
+        { name: "main", kind: "branch", sha: "head123" },
+        { name: "feat/new", kind: "branch", sha: "sha-new" },
+      ]);
+    apiMocks.loadCommits.mockResolvedValueOnce([
+      {
+        sha: "c222222",
+        shortSha: "c222222",
+        summary: "feat commit",
+        author: "Dev",
+        relativeDate: "now",
+        timestamp: 2,
+        parents: ["c111111"],
+      },
+    ]);
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("h", "uncommitted", [makeEntry("feat.ts")]),
+    );
+
+    const pendingSwitch = ws.switchBranch("feat/new", false);
+    // Concurrent switch and watcher event during active switch are ignored
+    await ws.switchBranch("other", false);
+    expect(apiMocks.switchBranch).toHaveBeenCalledTimes(2);
+    repoChangedHandler({ repoPath: "/repos/demo", gitChanged: true });
+    window.dispatchEvent(new Event("focus"));
+
+    resolveSwitch(switchedCtx);
+    await pendingSwitch;
+
+    // Stale focus loadRefs resolving late does not overwrite new refs
+    resolveStaleFocusRefs([{ name: "stale-only", kind: "branch", sha: "old" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(ws.repoContext.value?.currentBranch).toBe("feat/new");
+    expect(ws.compareSource.value).toEqual({ kind: "uncommitted" });
+    expect(ws.entries.value.map((e) => e.path)).toEqual(["feat.ts"]);
+    expect(ws.commits.value.map((c) => c.sha)).toEqual(["c222222"]);
+    expect(ws.refs.value.map((r) => r.name)).toEqual(["main", "feat/new"]);
+
+    // Switching while in range mode preserves range compare source and supports remote branches
+    await ws.setCompareSource({ kind: "range", base: "main", head: "HEAD" });
+    apiMocks.switchBranch.mockResolvedValueOnce(trackedCtx);
+    apiMocks.loadRefs.mockResolvedValueOnce([
+      { name: "main", kind: "branch", sha: "head123" },
+      { name: "remote-only", kind: "branch", sha: "sha-remote" },
+    ]);
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("h", "range:main..HEAD", [makeEntry("remote.ts")]),
+    );
+    await ws.switchBranch("origin/remote-only", true);
+    expect(apiMocks.switchBranch).toHaveBeenLastCalledWith(
+      "/repos/demo",
+      "origin/remote-only",
+      true,
+    );
+    expect(ws.repoContext.value?.currentBranch).toBe("remote-only");
+    expect(ws.compareSource.value).toEqual({
+      kind: "range",
+      base: "main",
+      head: "HEAD",
+    });
+    expect(ws.entries.value.map((e) => e.path)).toEqual(["remote.ts"]);
+    expect(ws.refs.value.map((r) => r.name)).toEqual(["main", "remote-only"]);
+
+    ws.dispose();
+  });
+
+  it("refreshes refs on window focus for the currently open repo", async () => {
+    const repoCtx = makeRepoContext("/repos/demo");
+    apiMocks.openRepo.mockResolvedValueOnce([repoCtx, null]);
+    apiMocks.loadRepoContext.mockResolvedValueOnce(repoCtx);
+    apiMocks.loadRefs
+      .mockResolvedValueOnce([{ name: "main", kind: "branch", sha: "head123" }])
+      .mockResolvedValueOnce([
+        { name: "main", kind: "branch", sha: "head123" },
+        { name: "created-in-cli", kind: "branch", sha: "sha-cli" },
+      ]);
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repos/demo");
+    expect(ws.refs.value.map((r) => r.name)).toEqual(["main"]);
+
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ws.refs.value.map((r) => r.name)).toEqual(["main", "created-in-cli"]);
 
     ws.dispose();
   });
@@ -530,7 +900,7 @@ describe("useReviewWorkspace comments", () => {
     expect(ws.draftComments.value).toEqual([]);
     expect(ws.session.value?.reviewedFiles).toEqual(response.session.reviewedFiles);
     expect(ws.activeAiGrouping.value).toEqual(grouping);
-    expect(ws.statusMessage.value).toBe("Комментарии сброшены");
+    expect(ws.statusMessage.value).toBe("Comments cleared");
 
     // Second call with no comments is a no-op
     await ws.clearComments();
@@ -696,5 +1066,323 @@ describe("useReviewWorkspace preview preference by file type", () => {
     expect(ws2.isFileInPreview("CHANGELOG.md")).toBe(true);
     expect(ws2.isFileInPreview("diagram.svg")).toBe(false);
     ws2.dispose();
+  });
+});
+
+describe("useReviewWorkspace diff engine setting", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("reloads visible file diffs with the updated diffEngine when saved in settings", async () => {
+    const repo = makeRepoContext("/repos/demo");
+    const entry = makeEntry("src/main.ts");
+    apiMocks.openRepo.mockResolvedValue([repo, null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("r1", "uncommitted", [entry]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+    ws.setPathVisible("src/main.ts", true);
+    ws.ensureFileLoaded("src/main.ts", { priority: "high" });
+    await vi.waitFor(() => {
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/main.ts", engine: "structural" }),
+      );
+    });
+
+    apiMocks.loadFileDiff.mockClear();
+    await ws.updateSettings({ ...ws.settings.value, diffEngine: "line" });
+    await vi.waitFor(() => {
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/main.ts", engine: "line" }),
+      );
+    });
+
+    apiMocks.loadFileDiff.mockClear();
+    await ws.updateSettings({ ...ws.settings.value, diffEngine: "structural" });
+    await vi.waitFor(() => {
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/main.ts", engine: "structural" }),
+      );
+    });
+    ws.dispose();
+  });
+});
+
+describe("useReviewWorkspace batch review", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("skips auto-accepted files on batch mark-reviewed and includes them on unreview", async () => {
+    const repo = makeRepoContext("/repos/demo");
+    const appEntry = makeEntry("src/App.vue");
+    const utilEntry = makeEntry("src/util.ts");
+    const autoTest: DiffFileEntry = {
+      ...makeEntry("src/App.spec.ts"),
+      reviewStatus: "reviewed",
+      autoAccepted: true,
+      autoAcceptRuleName: "Тесты",
+    };
+    const response = makeDiffResponse("r1", "uncommitted", [
+      appEntry,
+      utilEntry,
+      autoTest,
+    ]);
+
+    apiMocks.openRepo.mockResolvedValue([repo, null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(response);
+    apiMocks.setFilesReviewed.mockResolvedValueOnce({
+      ...response.session,
+      reviewedFiles: {
+        "src/App.vue": { contentHash: "hash-src/App.vue", reviewedAt: 10, autoAccepted: false },
+        "src/util.ts": { contentHash: "hash-src/util.ts", reviewedAt: 10, autoAccepted: false },
+      },
+    });
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+
+    await ws.setPathsReviewed(
+      ["src/App.vue", "src/util.ts", "src/App.spec.ts"],
+      true,
+    );
+
+    expect(apiMocks.setFilesReviewed).toHaveBeenLastCalledWith(
+      repo.rootPath,
+      { kind: "uncommitted" },
+      ["src/App.vue", "src/util.ts"],
+      true,
+    );
+
+    const updatedApp = ws.entries.value.find((e) => e.path === "src/App.vue");
+    const updatedTest = ws.entries.value.find((e) => e.path === "src/App.spec.ts");
+    expect(updatedApp?.reviewStatus).toBe("reviewed");
+    expect(updatedApp?.autoAccepted).toBe(false);
+    expect(updatedApp?.autoAcceptRuleName).toBeNull();
+    expect(updatedTest?.reviewStatus).toBe("reviewed");
+    expect(updatedTest?.autoAccepted).toBe(true);
+    expect(updatedTest?.autoAcceptRuleName).toBe("Тесты");
+
+    apiMocks.setFilesReviewed.mockResolvedValueOnce({
+      ...response.session,
+      reviewedFiles: {},
+    });
+    await ws.setPathsReviewed(["src/App.vue", "src/App.spec.ts"], false);
+
+    expect(apiMocks.setFilesReviewed).toHaveBeenLastCalledWith(
+      repo.rootPath,
+      { kind: "uncommitted" },
+      ["src/App.vue", "src/App.spec.ts"],
+      false,
+    );
+    const unreviewedTest = ws.entries.value.find((e) => e.path === "src/App.spec.ts");
+    expect(unreviewedTest?.reviewStatus).toBe("unreviewed");
+    expect(unreviewedTest?.autoAccepted).toBe(false);
+    expect(unreviewedTest?.autoAcceptRuleName).toBeNull();
+    ws.dispose();
+  });
+});
+
+describe("useReviewWorkspace sidebar layout persistence", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("persists sidebar widths and visibility across repo switches and restarts", async () => {
+    let lastSaved: AppSettings | null = null;
+    apiMocks.saveSettings.mockImplementation(async (next: AppSettings) => {
+      lastSaved = { ...next };
+      return next;
+    });
+    apiMocks.openRepo.mockImplementation(async (path: string) => [
+      makeRepoContext(path),
+      null,
+    ]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("r1", "uncommitted", [makeEntry("a.ts")]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repos/project-a");
+
+    ws.setPanelWidth("left", 374.6);
+    ws.setPanelWidth("right", 999);
+    ws.toggleLeftPanel();
+    ws.toggleRightPanel();
+
+    const expectedHidden = {
+      leftPanelWidthPx: 375,
+      rightPanelWidthPx: 540,
+      leftPanelOpen: false,
+      rightPanelOpen: false,
+    };
+    expect(ws.settings.value).toMatchObject(expectedHidden);
+    expect(lastSaved).toMatchObject(expectedHidden);
+
+    // Switching to another repository keeps sidebar state intact
+    await ws.openRepo("/repos/project-b");
+    expect(ws.settings.value).toMatchObject(expectedHidden);
+
+    // Opening right panel persists rightPanelOpen: true; switching tabs when already open does not re-save
+    ws.openRightPanel("comments");
+    expect(ws.settings.value.rightPanelOpen).toBe(true);
+    expect(ws.rightPanelTab.value).toBe("comments");
+    expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ rightPanelOpen: true }),
+    );
+    apiMocks.saveSettings.mockClear();
+    ws.openRightPanel("ai");
+    expect(ws.rightPanelTab.value).toBe("ai");
+    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+    // Setting the same width again is a no-op
+    ws.setPanelWidth("left", 375);
+    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+    // Fresh workspace instance (app restart / new window) restores the last saved payload
+    ws.dispose();
+    expect(lastSaved).not.toBeNull();
+    apiMocks.getSettings.mockResolvedValueOnce(lastSaved!);
+
+    const ws2 = useReviewWorkspace();
+    await ws2.init();
+    expect(ws2.settings.value).toMatchObject({
+      leftPanelWidthPx: 375,
+      rightPanelWidthPx: 540,
+      leftPanelOpen: false,
+      rightPanelOpen: true,
+    });
+    ws2.dispose();
+  });
+
+  it("does not revert sidebar toggle when an earlier setUiZoom save resolves afterwards", async () => {
+    let resolveZoom!: (saved: AppSettings) => void;
+    apiMocks.saveSettings.mockImplementationOnce(
+      () =>
+        new Promise<AppSettings>((resolve) => {
+          resolveZoom = resolve;
+        }),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    const zoomPromise = ws.setUiZoom(125);
+    ws.toggleLeftPanel();
+    expect(ws.settings.value.leftPanelOpen).toBe(false);
+
+    resolveZoom({ ...DEFAULT_SETTINGS, uiZoomPercent: 125, leftPanelOpen: true });
+    await zoomPromise;
+
+    expect(ws.settings.value.leftPanelOpen).toBe(false);
+    ws.dispose();
+  });
+});
+
+describe("useReviewWorkspace resetSettings", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("resets all settings to defaults while preserving recentRepos", async () => {
+    const recentRepos = [
+      { path: "/repos/project-a", name: "project-a", lastOpenedAt: 1000 },
+      { path: "/repos/project-b", name: "project-b", lastOpenedAt: 900 },
+    ];
+    const customized: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      themeMode: "light",
+      darkScheme: "nord",
+      lightScheme: "github-light",
+      uiZoomPercent: 150,
+      fontFamily: "Menlo",
+      fontSizePx: 18,
+      lineHeight: 1.9,
+      tabSize: 2,
+      diffEngine: "line",
+      viewMode: "split",
+      ignoreWhitespace: true,
+      collapseImports: true,
+      wordWrap: false,
+      leftPanelOpen: false,
+      rightPanelOpen: false,
+      leftPanelWidthPx: 420,
+      rightPanelWidthPx: 460,
+      previewByFileType: { markdown: true, svg: false },
+      largeFileLineLimit: 12000,
+      largeFileByteLimit: 2000000,
+      autoAcceptRules: [],
+      aiCli: {
+        preset: "antigravity",
+        customCommand: "my-cli",
+        delivery: "arg",
+        model: "gemini-helium",
+        effort: "high",
+        includeFullDiff: true,
+        autoRunOnLoad: true,
+      },
+      editor: {
+        preset: "custom",
+        customCommand: 'zed "{path}:{line}"',
+      },
+      recentRepos,
+    };
+
+    apiMocks.getSettings.mockResolvedValueOnce(customized);
+    apiMocks.openRepo.mockResolvedValueOnce([
+      { ...makeRepoContext("/repos/project-a"), recentRepos },
+      null,
+    ]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("r1", "uncommitted", [makeEntry("README.md")]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repos/project-a");
+    ws.showFileCodeTemporarily("icon.svg");
+    expect(ws.isFileInPreview("icon.svg")).toBe(false);
+    expect(ws.isFileInPreview("README.md")).toBe(true);
+
+    apiMocks.saveSettings.mockClear();
+    apiMocks.loadDiffEntries.mockClear();
+
+    await ws.resetSettings();
+
+    expect(apiMocks.saveSettings).toHaveBeenCalledTimes(1);
+    const savedArg = apiMocks.saveSettings.mock.calls[0][0] as AppSettings;
+    expect(savedArg).toEqual({
+      ...DEFAULT_SETTINGS,
+      recentRepos,
+    });
+    expect(ws.settings.value).toEqual({
+      ...DEFAULT_SETTINGS,
+      recentRepos,
+    });
+    expect(ws.isFileInPreview("icon.svg")).toBe(true);
+    expect(ws.isFileInPreview("README.md")).toBe(false);
+    expect(apiMocks.loadDiffEntries).toHaveBeenCalledTimes(1);
+    expect(ws.statusMessage.value).toBe("Settings reset");
+    ws.dispose();
+  });
+
+  it("keeps current settings and reports error when reset save fails", async () => {
+    const customized: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      language: "en",
+      fontSizePx: 18,
+      leftPanelOpen: false,
+    };
+    apiMocks.getSettings.mockResolvedValueOnce(customized);
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    ws.showFileCodeTemporarily("icon.svg");
+    apiMocks.saveSettings.mockRejectedValueOnce(new Error("disk full"));
+
+    await ws.resetSettings();
+
+    expect(ws.settings.value.fontSizePx).toBe(18);
+    expect(ws.settings.value.leftPanelOpen).toBe(false);
+    expect(ws.isFileInPreview("icon.svg")).toBe(false);
+    expect(ws.statusMessage.value).toBe("Failed to reset settings: disk full");
+    ws.dispose();
   });
 });

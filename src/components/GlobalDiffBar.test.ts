@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from "vue";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguagePreference } from "../i18n";
 import GlobalDiffBar from "./GlobalDiffBar.vue";
 
 function mountBar(options: {
@@ -14,7 +15,6 @@ function mountBar(options: {
   const app = createApp({
     render() {
       return h(GlobalDiffBar, {
-        engineMode: "structural",
         viewMode: "unified",
         ignoreWhitespace: false,
         collapseImports: false,
@@ -38,6 +38,9 @@ function mountBar(options: {
 }
 
 describe("GlobalDiffBar", () => {
+  beforeEach(() => setLanguagePreference("ru"));
+  afterEach(() => setLanguagePreference("system"));
+
   it("renders whitespace and imports filters without the Lock/Gen filter and hides clear comments when absent", () => {
     const view = mountBar({ hasComments: false });
 
@@ -51,6 +54,10 @@ describe("GlobalDiffBar", () => {
         "Перенос строк",
       ]);
       expect(view.container.textContent).not.toContain("Lock/Gen");
+      const groupButtons = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>(".btn-group button"),
+      ).map((el) => el.textContent?.trim());
+      expect(groupButtons).toEqual(["Одна колонка", "Две колонки"]);
 
       const menuItems = Array.from(
         view.container.querySelectorAll(".more-menu button"),

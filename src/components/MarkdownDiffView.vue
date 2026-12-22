@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 
 import { loadFileLines } from "../api/tauri";
+import { useI18n } from "../i18n";
 import type { FileDiffDetail } from "../types/ipc";
 import { safeRenderMarkdown } from "../utils/markdownPreview";
 
@@ -9,6 +10,7 @@ const props = defineProps<{
   detail: FileDiffDetail;
 }>();
 
+const { locale, m } = useI18n();
 const previewMode = ref<"after" | "split">("after");
 const beforeText = ref<string | null>(null);
 const afterText = ref<string | null>(null);
@@ -54,7 +56,7 @@ watch(
 );
 
 watch(
-  [beforeEl, beforeText, previewMode],
+  [beforeEl, beforeText, previewMode, locale],
   async ([el, text, mode], _prev, onCleanup) => {
     let cancelled = false;
     onCleanup(() => {
@@ -67,7 +69,7 @@ watch(
 );
 
 watch(
-  [afterEl, afterText, beforeText, previewMode],
+  [afterEl, afterText, beforeText, previewMode, locale],
   async ([el, after, before, mode], _prev, onCleanup) => {
     let cancelled = false;
     onCleanup(() => {
@@ -85,27 +87,27 @@ watch(
 <template>
   <div class="md-preview">
     <div v-if="hasBothSides" class="md-controls">
-      <div role="group" aria-label="Режим превью Markdown" class="btn-group">
+      <div role="group" :aria-label="m.markdownDiff.modeAria" class="segmented">
         <button
           type="button"
           :aria-pressed="previewMode === 'after'"
           @click="previewMode = 'after'"
         >
-          Стало
+          {{ m.markdownDiff.after }}
         </button>
         <button
           type="button"
           :aria-pressed="previewMode === 'split'"
           @click="previewMode = 'split'"
         >
-          Было / Стало
+          {{ m.markdownDiff.beforeAfter }}
         </button>
       </div>
     </div>
 
     <div v-if="isLoading" class="md-status">
       <span class="spinner spinner-sm" aria-hidden="true" />
-      <span>Подготовка превью…</span>
+      <span>{{ m.markdownDiff.preparingPreview }}</span>
     </div>
 
     <div
@@ -113,11 +115,11 @@ watch(
       class="md-split"
     >
       <article class="md-pane">
-        <header class="md-pane-title">Было</header>
+        <header class="md-pane-title">{{ m.markdownDiff.before }}</header>
         <div ref="beforeEl" class="md-prose" />
       </article>
       <article class="md-pane">
-        <header class="md-pane-title">Стало</header>
+        <header class="md-pane-title">{{ m.markdownDiff.after }}</header>
         <div ref="afterEl" class="md-prose" />
       </article>
     </div>
@@ -128,7 +130,7 @@ watch(
         ref="afterEl"
         class="md-prose"
       />
-      <p v-else class="md-empty">Файл пуст.</p>
+      <p v-else class="md-empty">{{ m.markdownDiff.emptyFile }}</p>
     </article>
   </div>
 </template>
@@ -145,21 +147,6 @@ watch(
   padding: 6px 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-}
-
-.btn-group {
-  display: inline-flex;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 1px;
-  gap: 1px;
-}
-
-.btn-group button {
-  font-size: 11px;
-  min-block-size: 22px;
-  padding: 1px 8px;
 }
 
 .md-status {
@@ -323,7 +310,7 @@ watch(
 .md-single .md-prose :deep(> .md-table-wrapper) {
   inline-size: max-content;
   min-inline-size: min(100%, var(--md-content-width));
-  max-inline-size: 100%;
+  max-inline-size: min(100%, calc(var(--md-content-width) * 1.5));
   margin-inline: auto;
 }
 </style>

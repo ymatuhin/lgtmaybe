@@ -25,14 +25,14 @@ fn run_git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .arg(repo_root)
         .args(args)
         .output()
-        .map_err(|e| format!("Не удалось запустить git: {e}"))?;
+        .map_err(|e| format!("Failed to launch git: {e}"))?;
 
     if output.status.success() {
         Ok(output.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         Err(if stderr.is_empty() {
-            format!("git {:?} завершился с кодом {:?}", args, output.status.code())
+            format!("git {:?} exited with code {:?}", args, output.status.code())
         } else {
             stderr
         })
@@ -53,7 +53,7 @@ pub fn resolve_repo_root(path: &Path) -> Result<PathBuf, String> {
     let out = run_git_text(target, &["rev-parse", "--show-toplevel"])?;
     let trimmed = out.trim();
     if trimmed.is_empty() {
-        return Err("Указанная папка не является Git-репозиторием".to_string());
+        return Err("The selected directory is not a Git repository".to_string());
     }
     Ok(PathBuf::from(trimmed))
 }
@@ -71,10 +71,10 @@ pub fn resolve_git_dir(repo_root: &Path) -> Option<PathBuf> {
 fn validate_git_ref(ref_str: &str) -> Result<(), String> {
     let trimmed = ref_str.trim();
     if trimmed.is_empty() {
-        return Err("Пустая Git-ссылка".to_string());
+        return Err("Empty Git ref".to_string());
     }
     if trimmed.starts_with('-') {
-        return Err(format!("Некорректная Git-ссылка `{trimmed}`"));
+        return Err(format!("Invalid Git ref `{trimmed}`"));
     }
     Ok(())
 }
@@ -119,10 +119,19 @@ pub fn get_repo_context(repo_root: &Path, recent_repos: &[RecentRepo]) -> Result
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let current_branch = run_git_text(&canonical, &["symbolic-ref", "--short", "HEAD"])
-        .or_else(|_| run_git_text(&canonical, &["rev-parse", "--short", "HEAD"]))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "HEAD (пустой)".to_string());
+    let current_branch = run_git_text(&canonical, &["symbolic-ref", "HEAD"])
+        .map(|s| {
+            let trimmed = s.trim();
+            trimmed
+                .strip_prefix("refs/heads/")
+                .unwrap_or(trimmed)
+                .to_string()
+        })
+        .or_else(|_| {
+            run_git_text(&canonical, &["rev-parse", "--short", "HEAD"])
+                .map(|s| s.trim().to_string())
+        })
+        .unwrap_or_else(|_| "HEAD (empty)".to_string());
 
     let worktrees = list_worktrees(&canonical).unwrap_or_default();
 
@@ -204,6 +213,21 @@ pub fn list_worktrees(repo_root: &Path) -> Result<Vec<WorktreeInfo>, String> {
     Ok(result)
 }
 
+pub fn switch_branch(repo_root: &Path, branch: &str, is_remote: bool) -> Result<(), String> {
+    let trimmed = branch.trim();
+    validate_git_ref(trimmed)?;
+    if is_remote {
+        let remote_ref = format!(
+            "refs/remotes/{}",
+            trimmed.strip_prefix("refs/remotes/").unwrap_or(trimmed)
+        );
+        run_git(repo_root, &["switch", "--track", &remote_ref])?;
+    } else {
+        run_git(repo_root, &["switch", "--no-guess", trimmed])?;
+    }
+    Ok(())
+}
+
 pub fn list_commits(repo_root: &Path, limit: usize, offset: usize) -> Result<Vec<CommitEntry>, String> {
     if !has_head_commit(repo_root) {
         return Ok(Vec::new());
@@ -253,7 +277,7 @@ pub fn list_refs(repo_root: &Path) -> Result<Vec<GitRefEntry>, String> {
         &[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(refname:short)\t%(refname)\t%(objectname:short)",
+            "--format=%(refname)\t%(objectname:short)\t%(authordate:short)\t%(authorname)\t%(subject)",
             "refs/heads",
             "refs/tags",
             "refs/remotes",
@@ -262,25 +286,30 @@ pub fn list_refs(repo_root: &Path) -> Result<Vec<GitRefEntry>, String> {
 
     let mut refs = Vec::new();
     for line in raw.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 3 {
+        let parts: Vec<&str> = line.splitn(5, '\t').collect();
+        if parts.len() < 5 {
             continue;
         }
-        let full_name = parts[1];
+        let full_name = parts[0];
         if full_name.ends_with("/HEAD") {
             continue;
         }
-        let kind = if full_name.starts_with("refs/heads/") {
-            GitRefKind::Branch
-        } else if full_name.starts_with("refs/tags/") {
-            GitRefKind::Tag
+        let (name, kind) = if let Some(branch) = full_name.strip_prefix("refs/heads/") {
+            (branch, GitRefKind::Branch)
+        } else if let Some(tag) = full_name.strip_prefix("refs/tags/") {
+            (tag, GitRefKind::Tag)
+        } else if let Some(remote) = full_name.strip_prefix("refs/remotes/") {
+            (remote, GitRefKind::Remote)
         } else {
-            GitRefKind::Remote
+            continue;
         };
         refs.push(GitRefEntry {
-            name: parts[0].to_string(),
+            date: parts[2].to_string(),
+            author: parts[3].to_string(),
+            subject: parts[4].to_string(),
+            name: name.to_string(),
             kind,
-            sha: parts[2].to_string(),
+            sha: parts[1].to_string(),
         });
     }
     Ok(refs)
@@ -952,5 +981,66 @@ mod tests {
             ),
             format!("range:{c1}..{c2}")
         );
+    }
+
+    #[test]
+    fn switches_local_and_remote_branches_and_rejects_conflicts() {
+        let remote_dir = TempDir::new().unwrap();
+        git_cmd(remote_dir.path(), &["init", "--bare", "-b", "main"]);
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_cmd(root, &["init", "-b", "main"]);
+        std::fs::write(root.join("file.txt"), "base\n").unwrap();
+        git_cmd(root, &["add", "."]);
+        git_cmd(root, &["commit", "-m", "initial"]);
+
+        git_cmd(root, &["checkout", "-b", "feature/local"]);
+        std::fs::write(root.join("file.txt"), "feature\n").unwrap();
+        git_cmd(root, &["add", "."]);
+        git_cmd(root, &["commit", "-m", "feature commit"]);
+
+        let remote_url = remote_dir.path().to_string_lossy().to_string();
+        git_cmd(root, &["remote", "add", "origin", &remote_url]);
+        git_cmd(root, &["push", "origin", "main", "feature/local:refs/heads/remote-only"]);
+        git_cmd(root, &["fetch", "origin"]);
+
+        switch_branch(root, "main", false).unwrap();
+        assert_eq!(get_repo_context(root, &[]).unwrap().current_branch, "main");
+
+        // Dirty file conflicting with feature/local should fail cleanly without changing branch
+        std::fs::write(root.join("file.txt"), "dirty local edit\n").unwrap();
+        let err = switch_branch(root, "feature/local", false).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(get_repo_context(root, &[]).unwrap().current_branch, "main");
+        std::fs::write(root.join("file.txt"), "base\n").unwrap();
+
+        // Local switch uses --no-guess and refuses remote-only branches
+        assert!(switch_branch(root, "remote-only", false).is_err());
+
+        // Branch and tag with identical name keep clean branch name in list_refs and can be switched
+        git_cmd(root, &["branch", "release"]);
+        git_cmd(root, &["tag", "release"]);
+        let refs = list_refs(root).unwrap();
+        assert!(refs.iter().any(|r| r.name == "release" && r.kind == GitRefKind::Branch));
+        assert!(refs.iter().any(|r| r.name == "release" && r.kind == GitRefKind::Tag));
+        switch_branch(root, "release", false).unwrap();
+        assert_eq!(get_repo_context(root, &[]).unwrap().current_branch, "release");
+
+        // Remote branch creates local tracking branch (also accepts refs/remotes/ prefix)
+        switch_branch(root, "refs/remotes/origin/remote-only", true).unwrap();
+        assert_eq!(
+            get_repo_context(root, &[]).unwrap().current_branch,
+            "remote-only"
+        );
+        let upstream = run_git_text(
+            root,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        )
+        .unwrap();
+        assert_eq!(upstream.trim(), "origin/remote-only");
+
+        // Rejects option-like branch names
+        assert!(switch_branch(root, "--detach", false).is_err());
     }
 }

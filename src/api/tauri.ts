@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 
+import { getMessages } from "../i18n";
 import type {
   AiExplainResult,
   AiGroupingResult,
@@ -26,6 +27,7 @@ import type {
   RepoContext,
   ReviewComment,
   ReviewSession,
+  UiLocale,
 } from "../types/ipc";
 
 export async function getLaunchTarget(): Promise<LaunchTarget> {
@@ -44,6 +46,10 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
   return invoke<AppSettings>("save_settings", { settings });
 }
 
+export async function syncAppLocale(locale: UiLocale): Promise<void> {
+  return invoke<void>("sync_app_locale", { locale });
+}
+
 export async function openRepo(
   path: string,
   refArg?: string | null,
@@ -54,11 +60,23 @@ export async function openRepo(
   });
 }
 
+export async function loadRepoContext(repoPath: string): Promise<RepoContext> {
+  return invoke<RepoContext>("load_repo_context", { repoPath });
+}
+
+export async function switchBranch(
+  repoPath: string,
+  branch: string,
+  isRemote: boolean,
+): Promise<RepoContext> {
+  return invoke<RepoContext>("switch_branch", { repoPath, branch, isRemote });
+}
+
 export async function pickRepoDirectory(): Promise<string | null> {
   const selected = await openDialog({
     directory: true,
     multiple: false,
-    title: "Выберите Git-репозиторий",
+    title: getMessages().workspace.pickRepoTitle,
   });
   return typeof selected === "string" ? selected : null;
 }
@@ -67,7 +85,11 @@ export async function confirmDestructiveAction(
   message: string,
   okLabel: string,
 ): Promise<boolean> {
-  return ask(message, { kind: "warning", okLabel, cancelLabel: "Отмена" });
+  return ask(message, {
+    kind: "warning",
+    okLabel,
+    cancelLabel: getMessages().common.cancel,
+  });
 }
 
 export async function loadCommits(
@@ -205,12 +227,14 @@ export async function runAiGrouping(
   source: CompareSource,
   entries: DiffFileEntry[],
   includeFullDiff: boolean,
+  locale?: UiLocale,
 ): Promise<AiGroupingResult> {
   return invoke<AiGroupingResult>("run_ai_grouping", {
     repoPath,
     source,
     entries,
     includeFullDiff,
+    locale: locale ?? null,
   });
 }
 
@@ -221,6 +245,7 @@ export async function runAiExplain(params: {
   startLine?: number | null;
   endLine?: number | null;
   snippet?: string | null;
+  locale?: UiLocale;
 }): Promise<AiExplainResult> {
   return invoke<AiExplainResult>("run_ai_explain", {
     repoPath: params.repoPath,
@@ -229,6 +254,7 @@ export async function runAiExplain(params: {
     startLine: params.startLine ?? null,
     endLine: params.endLine ?? null,
     snippet: params.snippet ?? null,
+    locale: params.locale ?? null,
   });
 }
 
@@ -338,5 +364,5 @@ export async function listenOpenSettings(
 export function formatError(err: unknown): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
-  return "Неизвестная ошибка";
+  return getMessages().common.unknownError;
 }

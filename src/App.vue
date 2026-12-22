@@ -29,8 +29,10 @@ import { useKeyboardNavigation } from "./composables/useKeyboardNavigation";
 import { useResizablePane } from "./composables/useResizablePane";
 import {
   getPreviewFileType,
+  PANEL_WIDTH_BOUNDS,
   useReviewWorkspace,
 } from "./composables/useReviewWorkspace";
+import { useI18n } from "./i18n";
 import type {
   ChangedDefinitionSummary,
   DiffFileEntry,
@@ -41,19 +43,22 @@ import { buildCompressedFileTree, flattenTreeEntries } from "./utils/fileTree";
 import { pickDefaultBaseRef } from "./utils/gitRefs";
 
 const workspace = useReviewWorkspace();
+const { m } = useI18n();
 
 const leftPane = useResizablePane({
-  initialWidth: 290,
-  minWidth: 200,
-  maxWidth: 540,
+  getWidth: () => workspace.settings.value.leftPanelWidthPx,
+  minWidth: PANEL_WIDTH_BOUNDS.left.min,
+  maxWidth: PANEL_WIDTH_BOUNDS.left.max,
   edge: "right",
+  onCommit: (width) => workspace.setPanelWidth("left", width),
 });
 
 const rightPane = useResizablePane({
-  initialWidth: 310,
-  minWidth: 240,
-  maxWidth: 540,
+  getWidth: () => workspace.settings.value.rightPanelWidthPx,
+  minWidth: PANEL_WIDTH_BOUNDS.right.min,
+  maxWidth: PANEL_WIDTH_BOUNDS.right.max,
   edge: "left",
+  onCommit: (width) => workspace.setPanelWidth("right", width),
 });
 
 const settingsOpen = ref(false);
@@ -860,7 +865,7 @@ async function handleToggleReviewed(
     void nextTick(() => restoreFeedScrollAnchor());
   }
   if (nextReviewed && options?.advanceOnReviewed) {
-    workspace.notify("Все файлы уже просмотрены");
+    workspace.notify(m.value.app.allFilesReviewed);
   }
 }
 
@@ -932,7 +937,7 @@ function selectNextUnreviewed() {
       return;
     }
   }
-  workspace.notify("Все файлы уже просмотрены");
+  workspace.notify(m.value.app.allFilesReviewed);
 }
 
 function jumpFeedHunk(direction: 1 | -1) {
@@ -975,16 +980,16 @@ function jumpFeedHunk(direction: 1 | -1) {
 
 async function handleClearComments() {
   const confirmed = await confirmDestructiveAction(
-    "Удалить все комментарии для текущего сравнения?",
-    "Удалить",
+    m.value.app.confirmClearComments,
+    m.value.app.confirmClearCommentsOk,
   );
   if (confirmed) void workspace.clearComments();
 }
 
 async function handleResetSession() {
   const confirmed = await confirmDestructiveAction(
-    "Сбросить сессию? Отметки «Просмотрено», комментарии и этапы для текущего сравнения будут удалены.",
-    "Сбросить",
+    m.value.app.confirmResetSession,
+    m.value.app.confirmResetSessionOk,
   );
   if (confirmed) void workspace.resetSession();
 }
@@ -1013,11 +1018,6 @@ function compareWithDefaultBase() {
     base: pickDefaultBaseRef(workspace.refs.value),
     head: "HEAD",
   });
-}
-
-function openShortcutsHelp() {
-  quickDialogMode.value = "shortcuts";
-  quickDialogOpen.value = true;
 }
 
 function openSettingsDialog() {
@@ -1074,7 +1074,10 @@ useKeyboardNavigation({
     }
   },
   openSettings: openSettingsDialog,
-  openShortcutsHelp,
+  openShortcutsHelp: () => {
+    quickDialogMode.value = "shortcuts";
+    quickDialogOpen.value = true;
+  },
   zoomIn: () => {
     void workspace.stepUiZoom(1);
   },
@@ -1161,17 +1164,17 @@ onUnmounted(() => {
       :draft-comment-count="workspace.draftComments.value.length"
       :is-loading="workspace.isLoadingEntries.value"
       :loading-label="workspace.loadingContextLabel.value"
-      :left-panel-open="workspace.isLeftPanelOpen.value"
-      :right-panel-open="workspace.isRightPanelOpen.value"
+      :left-panel-open="workspace.settings.value.leftPanelOpen"
+      :right-panel-open="workspace.settings.value.rightPanelOpen"
       @open-repo="workspace.openRepo($event)"
+      @switch-branch="workspace.switchBranch($event.branch, $event.isRemote)"
       @browse-repo="workspace.browseAndOpenRepo()"
       @change-source="workspace.setCompareSource($event)"
       @open-prompt-export="promptExportOpen = true"
       @toggle-left-panel="workspace.toggleLeftPanel()"
       @toggle-right-panel="workspace.toggleRightPanel()"
-      @refresh="workspace.refreshEntries(true)"
+      @refresh="workspace.refreshRepo()"
       @open-settings="openSettingsDialog()"
-      @open-shortcuts="openShortcutsHelp()"
     />
 
     <!-- Welcome screen when no repository is open -->
@@ -1179,8 +1182,7 @@ onUnmounted(() => {
       <section class="welcome-card">
         <h1>lgtmaybe</h1>
         <p class="welcome-sub">
-          Просмотр изменений после ИИ-агентов: дифф по структуре кода,
-          отметки «Просмотрено» между итерациями и замечания одним промптом.
+          {{ m.app.welcomeSubtitle }}
         </p>
         <button
           type="button"
@@ -1188,7 +1190,7 @@ onUnmounted(() => {
           :disabled="Boolean(workspace.loadingContextLabel.value)"
           @click="workspace.browseAndOpenRepo()"
         >
-          Открыть Git-репозиторий…
+          {{ m.app.openGitRepo }}
         </button>
 
         <div
@@ -1204,7 +1206,7 @@ onUnmounted(() => {
           v-if="workspace.settings.value.recentRepos.length > 0"
           class="recent-block"
         >
-          <h2>Недавние репозитории</h2>
+          <h2>{{ m.app.recentRepos }}</h2>
           <ul class="recent-list">
             <li
               v-for="repo in workspace.settings.value.recentRepos"
@@ -1224,14 +1226,14 @@ onUnmounted(() => {
         </div>
 
         <p class="welcome-hint">
-          Нажмите <kbd class="mono">?</kbd>, чтобы увидеть горячие клавиши
+          {{ m.app.welcomeHintBefore }} <kbd class="mono">?</kbd>{{ m.app.welcomeHintAfter }}
         </p>
       </section>
     </main>
 
     <!-- Main 3-pane review workspace (Left Tree | Center Diff | Right AI Stages) -->
     <div v-else class="workspace">
-      <template v-if="workspace.isLeftPanelOpen.value">
+      <template v-if="workspace.settings.value.leftPanelOpen">
         <FileTreeSidebar
           v-model:search-query="workspace.searchQuery.value"
           v-model:file-filter="workspace.fileFilter.value"
@@ -1259,25 +1261,23 @@ onUnmounted(() => {
           :class="{ 'is-dragging': leftPane.isDragging.value }"
           role="separator"
           aria-orientation="vertical"
-          aria-label="Изменить ширину дерева файлов"
+          :aria-label="m.app.resizeFileTreeAria"
           @pointerdown="leftPane.onPointerDown"
           @pointermove="leftPane.onPointerMove"
           @pointerup="leftPane.onPointerUp"
-          @pointercancel="leftPane.onPointerUp"
+          @pointercancel="leftPane.onPointerCancel"
           @lostpointercapture="leftPane.onLostPointerCapture"
         />
       </template>
 
       <main class="diff-workspace">
         <GlobalDiffBar
-          :engine-mode="workspace.settings.value.diffEngine"
           :view-mode="workspace.settings.value.viewMode"
           :ignore-whitespace="workspace.settings.value.ignoreWhitespace"
           :collapse-imports="workspace.settings.value.collapseImports"
           :word-wrap="workspace.settings.value.wordWrap"
           :all-files-collapsed="allFilesCollapsed"
           :has-comments="(workspace.session.value?.comments.length ?? 0) > 0"
-          @change-engine="workspace.setDiffEngine($event)"
           @change-view-mode="workspace.setViewMode($event)"
           @toggle-ignore-whitespace="workspace.toggleIgnoreWhitespace()"
           @toggle-collapse-imports="workspace.toggleCollapseImports()"
@@ -1363,7 +1363,7 @@ onUnmounted(() => {
                   v-if="entry.changedDefinitions.length > 0"
                   role="group"
                   class="changed-symbols-bar"
-                  aria-label="Изменённые символы"
+                  :aria-label="m.app.changedSymbolsAria"
                 >
                   <button
                     v-for="(def, dIdx) in entry.changedDefinitions"
@@ -1419,7 +1419,7 @@ onUnmounted(() => {
                   class="diff-file-placeholder is-error"
                 >
                   <span>
-                    Ошибка загрузки: {{ workspace.fileErrorsByPath.value[entry.path] }}
+                    {{ m.app.loadError(workspace.fileErrorsByPath.value[entry.path]) }}
                   </span>
                   <button
                     type="button"
@@ -1431,7 +1431,7 @@ onUnmounted(() => {
                       })
                     "
                   >
-                    Повторить
+                    {{ m.common.retry }}
                   </button>
                 </div>
 
@@ -1498,7 +1498,7 @@ onUnmounted(() => {
 
                 <div v-else class="diff-file-placeholder">
                   <span v-if="workspace.loadingPaths.value.has(entry.path)">
-                    Загрузка диффа…
+                    {{ m.app.loadingDiff }}
                   </span>
                   <button
                     v-else
@@ -1508,7 +1508,7 @@ onUnmounted(() => {
                       workspace.ensureFileLoaded(entry.path, { priority: 'high' })
                     "
                   >
-                    Загрузить дифф
+                    {{ m.app.loadDiff }}
                   </button>
                 </div>
               </div>
@@ -1517,9 +1517,9 @@ onUnmounted(() => {
         </div>
 
         <div v-else class="empty-diff-state">
-          <p v-if="workspace.isLoadingEntries.value">Сканирование изменений…</p>
+          <p v-if="workspace.isLoadingEntries.value">{{ m.app.scanningChanges }}</p>
           <template v-else-if="workspace.entries.value.length === 0">
-            <p>Нет изменений: {{ workspace.sourceLabel.value }}.</p>
+            <p>{{ m.app.noChanges(workspace.sourceLabel.value) }}</p>
             <div class="empty-actions">
               <template v-if="workspace.compareSource.value.kind === 'uncommitted'">
                 <button
@@ -1528,7 +1528,7 @@ onUnmounted(() => {
                   class="btn-subtle"
                   @click="showLatestCommit()"
                 >
-                  Открыть последний коммит
+                  {{ m.app.openLatestCommit }}
                 </button>
                 <button
                   v-if="canCompareWithDefaultBase"
@@ -1536,7 +1536,7 @@ onUnmounted(() => {
                   class="btn-subtle"
                   @click="compareWithDefaultBase()"
                 >
-                  Сравнить с {{ pickDefaultBaseRef(workspace.refs.value) }}
+                  {{ m.app.compareWithBase(pickDefaultBaseRef(workspace.refs.value)) }}
                 </button>
               </template>
               <button
@@ -1545,7 +1545,7 @@ onUnmounted(() => {
                 class="btn-subtle"
                 @click="workspace.setCompareSource({ kind: 'uncommitted' })"
               >
-                Показать незакоммиченное
+                {{ m.app.showUncommitted }}
               </button>
             </div>
           </template>
@@ -1553,40 +1553,40 @@ onUnmounted(() => {
             <p>
               {{
                 workspace.selectedStage.value
-                  ? "Все файлы этапа скрыты фильтром."
-                  : "Все файлы скрыты фильтром."
+                  ? m.app.stageFilesHidden
+                  : m.app.filesHidden
               }}
             </p>
             <div class="empty-actions">
               <button type="button" class="btn-subtle" @click="resetFileFilters()">
-                Сбросить фильтр
+                {{ m.app.resetFilter }}
               </button>
             </div>
           </template>
         </div>
       </main>
 
-      <template v-if="workspace.isRightPanelOpen.value">
+      <template v-if="workspace.settings.value.rightPanelOpen">
         <div
           class="resize-sash"
           :class="{ 'is-dragging': rightPane.isDragging.value }"
           role="separator"
           aria-orientation="vertical"
-          aria-label="Изменить ширину правой панели"
+          :aria-label="m.app.resizeRightPanelAria"
           @pointerdown="rightPane.onPointerDown"
           @pointermove="rightPane.onPointerMove"
           @pointerup="rightPane.onPointerUp"
-          @pointercancel="rightPane.onPointerUp"
+          @pointercancel="rightPane.onPointerCancel"
           @lostpointercapture="rightPane.onLostPointerCapture"
         />
 
         <aside
           class="right-sidebar"
           :style="{ width: `${rightPane.width.value}px` }"
-          aria-label="Дополнительная панель ревью"
+          :aria-label="m.app.rightPanelAria"
         >
           <div class="right-sidebar-header">
-            <div role="group" aria-label="Раздел правой панели" class="segmented">
+            <div role="group" :aria-label="m.app.rightPanelSectionAria" class="segmented">
               <button
                 type="button"
                 :aria-pressed="workspace.rightPanelTab.value === 'ai'"
@@ -1597,7 +1597,7 @@ onUnmounted(() => {
                   class="spinner spinner-sm"
                   aria-hidden="true"
                 />
-                <span>Этапы</span>
+                <span>{{ m.app.stagesTab }}</span>
                 <span
                   v-if="(workspace.activeAiGrouping.value?.stages.length ?? 0) > 0"
                   class="segment-chip tabular"
@@ -1610,7 +1610,7 @@ onUnmounted(() => {
                 :aria-pressed="workspace.rightPanelTab.value === 'comments'"
                 @click="workspace.openRightPanel('comments')"
               >
-                <span>Комментарии</span>
+                <span>{{ m.app.commentsTab }}</span>
                 <span
                   v-if="(workspace.session.value?.comments.length ?? 0) > 0"
                   class="segment-chip tabular"
@@ -1625,7 +1625,7 @@ onUnmounted(() => {
             v-show="workspace.rightPanelTab.value === 'ai'"
             role="region"
             class="right-tabpanel"
-            aria-label="Этапы"
+            :aria-label="m.app.stagesTab"
           >
             <AiStagesPanel
               :entries="workspace.entries.value"
@@ -1646,7 +1646,7 @@ onUnmounted(() => {
             v-show="workspace.rightPanelTab.value === 'comments'"
             role="region"
             class="right-tabpanel"
-            aria-label="Комментарии"
+            :aria-label="m.app.commentsTab"
           >
             <CommentsPanel
               :comments="workspace.session.value?.comments ?? []"
@@ -1665,6 +1665,7 @@ onUnmounted(() => {
       :settings="workspace.settings.value"
       @close="settingsOpen = false"
       @save="workspace.updateSettings($event)"
+      @reset="workspace.resetSettings()"
     />
 
     <PromptExportDialog
@@ -1826,24 +1827,12 @@ onUnmounted(() => {
 }
 
 .segmented {
-  display: flex;
   width: 100%;
-  height: 26px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 2px;
-  gap: 2px;
 }
 
 .segmented button {
   flex: 1;
   justify-content: center;
-  gap: 6px;
-  min-block-size: 0;
-  padding: 0 9px;
-  font-size: 12px;
-  border-radius: var(--radius-sm);
 }
 
 .segment-chip {

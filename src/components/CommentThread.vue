@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 
+import { useI18n } from "../i18n";
 import type { CommentStatus, ReviewComment } from "../types/ipc";
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   closeComposer: [];
 }>();
 
+const { m } = useI18n();
 const draftBody = ref("");
 const editingId = ref<string | null>(null);
 const editingBody = ref("");
@@ -74,16 +76,14 @@ function submitEdit(comment: ReviewComment) {
 }
 
 function locationLabel(comment: ReviewComment): string {
-  if (comment.startLine == null) return "Комментарий к файлу";
+  if (comment.startLine == null) return m.value.commentThread.fileComment;
   if (comment.endLine != null && comment.endLine !== comment.startLine) {
-    return `Строки ${comment.startLine}–${comment.endLine}`;
+    return m.value.commentThread.linesLocation(comment.startLine, comment.endLine);
   }
-  return `Строка ${comment.startLine}`;
+  return m.value.commentThread.lineLocation(comment.startLine);
 }
 function statusLabel(status: CommentStatus): string {
-  if (status === "sent") return "Отправлен";
-  if (status === "resolved") return "Решено";
-  return "Черновик";
+  return m.value.commentThread.status[status];
 }
 
 function statusBadgeClass(status: CommentStatus): string {
@@ -116,7 +116,7 @@ function statusBadgeClass(status: CommentStatus): string {
             class="tiny-btn"
             @click="emit('setStatus', [comment.id], 'resolved')"
           >
-            Решено
+            {{ m.commentThread.resolveBtn }}
           </button>
           <button
             type="button"
@@ -130,7 +130,9 @@ function statusBadgeClass(status: CommentStatus): string {
             "
           >
             {{
-              comment.status === "draft" ? "Отметить отправленным" : "Переоткрыть"
+              comment.status === "draft"
+                ? m.commentThread.markSentBtn
+                : m.commentThread.reopenBtn
             }}
           </button>
           <button
@@ -139,14 +141,14 @@ function statusBadgeClass(status: CommentStatus): string {
             class="tiny-btn"
             @click="startEdit(comment)"
           >
-            Изменить
+            {{ m.common.edit }}
           </button>
           <button
             type="button"
             class="tiny-btn btn-danger"
             @click="emit('delete', comment.id)"
           >
-            Удалить
+            {{ m.common.delete }}
           </button>
         </div>
       </header>
@@ -155,10 +157,10 @@ function statusBadgeClass(status: CommentStatus): string {
         <textarea v-model="editingBody" rows="3" autofocus />
         <div class="editor-actions">
           <button type="button" class="btn-subtle" @click="editingId = null">
-            Отмена
+            {{ m.common.cancel }}
           </button>
           <button type="button" class="btn-primary" @click="submitEdit(comment)">
-            Сохранить
+            {{ m.common.save }}
           </button>
         </div>
       </div>
@@ -173,27 +175,29 @@ function statusBadgeClass(status: CommentStatus): string {
     >
       <header class="comment-header">
         <span class="comment-loc">
-          <template v-if="startLine == null">Новый комментарий к файлу</template>
+          <template v-if="startLine == null">{{
+            m.commentThread.newFileComment
+          }}</template>
           <template v-else-if="endLine != null && endLine !== startLine">
-            Комментарий к строкам {{ startLine }}–{{ endLine }}
+            {{ m.commentThread.commentForLines(startLine, endLine) }}
           </template>
-          <template v-else>Комментарий к строке {{ startLine }}</template>
+          <template v-else>{{ m.commentThread.commentForLine(startLine) }}</template>
         </span>
       </header>
       <textarea
         ref="composerTextareaRef"
         v-model="draftBody"
         rows="3"
-        placeholder="Опишите замечание для ИИ-агента…"
+        :placeholder="m.commentThread.composerPlaceholder"
         @keydown.meta.enter="submitNew"
         @keydown.ctrl.enter="submitNew"
       />
       <div class="editor-actions">
         <button type="button" class="btn-subtle" @click="emit('closeComposer')">
-          Отмена
+          {{ m.common.cancel }}
         </button>
         <button type="submit" class="btn-primary" :disabled="!draftBody.trim()">
-          Добавить черновик
+          {{ m.commentThread.addDraftBtn }}
         </button>
       </div>
     </form>

@@ -112,10 +112,10 @@ impl RepoWatcherManager {
                 let git_changed = relevant.iter().any(|p| is_git_meta_path(p));
                 let _ = sender.send(git_changed);
             })
-            .map_err(|e| format!("Не удалось запустить отслеживание файлов: {e}"))?;
+            .map_err(|e| format!("Failed to start file watcher: {e}"))?;
 
             w.watch(watch_path, RecursiveMode::Recursive)
-                .map_err(|e| format!("Не удалось подписаться на изменения {}: {e}", watch_path.display()))?;
+                .map_err(|e| format!("Failed to watch path {}: {e}", watch_path.display()))?;
             Ok(w)
         };
 

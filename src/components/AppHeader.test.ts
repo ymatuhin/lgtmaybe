@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { createApp, h } from "vue";
-import { describe, expect, it, vi } from "vitest";
+import { createApp, h, nextTick } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguagePreference } from "../i18n";
 import AppHeader from "./AppHeader.vue";
-import type { RepoContext } from "../types/ipc";
+import type { GitRefEntry, RepoContext } from "../types/ipc";
 
 const SAMPLE_REPO: RepoContext = {
   rootPath: "/tmp/demo",
@@ -17,10 +18,13 @@ const SAMPLE_REPO: RepoContext = {
 function mountHeader(options: {
   repoContext: RepoContext | null;
   draftCommentCount: number;
+  refs?: GitRefEntry[];
+  loadingLabel?: string | null;
   overlayTitlebar?: boolean;
+  onOpenRepo?: (path: string) => void;
+  onSwitchBranch?: (payload: { branch: string; isRemote: boolean }) => void;
   onOpenPromptExport?: () => void;
   onOpenSettings?: () => void;
-  onOpenShortcuts?: () => void;
   onToggleLeftPanel?: () => void;
   onToggleRightPanel?: () => void;
 }) {
@@ -32,16 +36,17 @@ function mountHeader(options: {
         repoContext: options.repoContext,
         compareSource: { kind: "uncommitted" },
         commits: [],
-        refs: [],
+        refs: options.refs ?? [],
         draftCommentCount: options.draftCommentCount,
         isLoading: false,
-        loadingLabel: null,
+        loadingLabel: options.loadingLabel ?? null,
         leftPanelOpen: true,
         rightPanelOpen: false,
         overlayTitlebar: options.overlayTitlebar,
+        onOpenRepo: options.onOpenRepo,
+        onSwitchBranch: options.onSwitchBranch,
         onOpenPromptExport: options.onOpenPromptExport,
         onOpenSettings: options.onOpenSettings,
-        onOpenShortcuts: options.onOpenShortcuts,
         onToggleLeftPanel: options.onToggleLeftPanel,
         onToggleRightPanel: options.onToggleRightPanel,
       });
@@ -59,6 +64,8 @@ function mountHeader(options: {
 }
 
 describe("AppHeader", () => {
+  beforeEach(() => setLanguagePreference("ru"));
+  afterEach(() => setLanguagePreference("system"));
   it("does not render the right section without a repo", () => {
     const view = mountHeader({ repoContext: null, draftCommentCount: 0 });
     try {
@@ -127,58 +134,111 @@ describe("AppHeader", () => {
     }
   });
 
-  it("emits settings and shortcuts from header buttons", () => {
+  it("emits settings from header button and does not render shortcuts button", () => {
     const onOpenSettings = vi.fn();
-    const onOpenShortcuts = vi.fn();
     const view = mountHeader({
       repoContext: SAMPLE_REPO,
       draftCommentCount: 0,
       onOpenSettings,
-      onOpenShortcuts,
     });
     try {
       view.container
         .querySelector<HTMLButtonElement>('button[aria-label="Настройки"]')!
         .click();
-      view.container
-        .querySelector<HTMLButtonElement>('button[aria-label="Горячие клавиши"]')!
-        .click();
       expect(onOpenSettings).toHaveBeenCalledTimes(1);
-      expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
+      expect(
+        Array.from(view.container.querySelectorAll("button")).some(
+          (b) =>
+            b.textContent?.trim() === "?" ||
+            b.getAttribute("aria-label") === "Горячие клавиши",
+        ),
+      ).toBe(false);
     } finally {
       view.unmount();
     }
   });
 
-  it("shows repo, branch and worktrees in one select, even with a single worktree", () => {
-    const single = mountHeader({ repoContext: SAMPLE_REPO, draftCommentCount: 0 });
-    try {
-      const select = single.container.querySelector<HTMLSelectElement>(".repo-select")!;
-      expect(select.options[0].textContent?.trim()).toBe("demo / main");
-      const group = select.querySelector('optgroup[label="Рабочие деревья"]');
-      expect(group?.textContent).toContain("Других рабочих деревьев нет");
-    } finally {
-      single.unmount();
-    }
-
+  it("searches projects, worktrees and branches independently", async () => {
+    const onOpenRepo = vi.fn();
+    const onSwitchBranch = vi.fn();
     const multi = mountHeader({
       repoContext: {
         ...SAMPLE_REPO,
+        recentRepos: [{ name: "other", path: "/tmp/other", lastOpenedAt: 0 }],
         worktrees: [
           { path: "/tmp/demo", branch: "main", headSha: "a", isCurrent: true, isBare: false },
           { path: "/tmp/demo-feature", branch: "feature", headSha: "b", isCurrent: false, isBare: false },
         ],
       },
+      refs: [
+        { name: "main", kind: "branch", sha: "a" },
+        { name: "feature", kind: "branch", sha: "b" },
+        { name: "fix/local", kind: "branch", sha: "c" },
+        { name: "origin/main", kind: "remote", sha: "a" },
+        { name: "origin/remote-only", kind: "remote", sha: "d" },
+        { name: "v1.0.0", kind: "tag", sha: "e" },
+      ],
+      draftCommentCount: 0,
+      onOpenRepo,
+      onSwitchBranch,
+    });
+    try {
+      const open = async (label: string) => {
+        multi.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
+        await nextTick();
+      };
+      const rows = () => Array.from(multi.container.querySelectorAll<HTMLButtonElement>(".row"));
+      await open("Проект");
+      expect(rows()).toHaveLength(2);
+      rows()[1].click();
+      expect(onOpenRepo).toHaveBeenCalledWith("/tmp/other");
+      await open("Рабочее дерево");
+      expect(rows()[0].textContent).toContain("Основное дерево");
+      rows()[1].click();
+      expect(onOpenRepo).toHaveBeenCalledWith("/tmp/demo-feature");
+      onOpenRepo.mockClear();
+
+      await open("Ветка");
+      expect(rows()).toHaveLength(4);
+      expect(rows()[1].textContent).toContain("feature (дерево: demo-feature)");
+      rows()[0].click();
+      expect(onOpenRepo).not.toHaveBeenCalled();
+      expect(onSwitchBranch).not.toHaveBeenCalled();
+      await open("Ветка");
+      rows()[1].click();
+      expect(onOpenRepo).toHaveBeenCalledWith("/tmp/demo-feature");
+      expect(onSwitchBranch).not.toHaveBeenCalled();
+
+      await open("Ветка");
+      rows()[2].click();
+      expect(onSwitchBranch).toHaveBeenCalledWith({ branch: "fix/local", isRemote: false });
+      await open("Ветка");
+      const input = multi.container.querySelector("input")!;
+      input.value = "REMOTE";
+      input.dispatchEvent(new Event("input"));
+      await nextTick();
+      expect(rows()).toHaveLength(1);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      expect(onSwitchBranch).toHaveBeenCalledWith({ branch: "origin/remote-only", isRemote: true });
+    } finally {
+      multi.unmount();
+    }
+  });
+
+  it("shows detached HEAD and disables all pickers during loading", () => {
+    const detached = mountHeader({
+      repoContext: { ...SAMPLE_REPO, currentBranch: "abcdef1" },
+      refs: [{ name: "main", kind: "branch", sha: "a" }],
+      loadingLabel: "Переключение на main…",
       draftCommentCount: 0,
     });
     try {
-      const group = multi.container.querySelector('optgroup[label="Рабочие деревья"]');
-      const labels = Array.from(group?.querySelectorAll("option") ?? []).map((o) =>
-        o.textContent?.trim(),
-      );
-      expect(labels).toEqual(["demo-feature / feature"]);
+      const buttons = detached.container.querySelectorAll<HTMLButtonElement>(".trigger");
+      expect(buttons).toHaveLength(3);
+      expect(buttons[2].textContent).toContain("abcdef1");
+      expect(Array.from(buttons).every(button => button.disabled)).toBe(true);
     } finally {
-      multi.unmount();
+      detached.unmount();
     }
   });
 

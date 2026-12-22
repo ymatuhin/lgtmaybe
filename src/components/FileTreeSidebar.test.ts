@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, ref } from "vue";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguagePreference } from "../i18n";
 import FileTreeSidebar from "./FileTreeSidebar.vue";
 import type { AiStage, DiffFileEntry } from "../types/ipc";
 
@@ -32,6 +33,8 @@ function makeEntry(
 }
 
 describe("FileTreeSidebar", () => {
+  beforeEach(() => setLanguagePreference("ru"));
+  afterEach(() => setLanguagePreference("system"));
   it("hides the filter when no segment would narrow the list", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -62,9 +65,41 @@ describe("FileTreeSidebar", () => {
     }
   });
 
-  it("renders only narrowing filter segments, keeps the active one and emits updates", async () => {
+  it("hides the filter when entries are empty even if unreviewed is active", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(FileTreeSidebar, {
+          entries: [],
+          treeData: { mainTree: [], visibleMainCount: 0 },
+          selectedFilePath: null,
+          totalAdditions: 0,
+          totalDeletions: 0,
+          searchQuery: "",
+          fileFilter: "unreviewed",
+          commentedPaths: new Set<string>(),
+          isSwitching: false,
+          iconThemeMode: "dark",
+          width: 290,
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      expect(container.querySelector(".filter-segments")).toBeNull();
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
+
+  it("renders only narrowing filter segments with unreviewed first, keeps the active one and emits updates", async () => {
     const onUpdateFileFilter = vi.fn();
-    const fileFilter = ref<"all" | "unreviewed" | "updated" | "commented">("all");
+    const fileFilter = ref<"all" | "unreviewed" | "updated" | "commented">(
+      "unreviewed",
+    );
     const entries = [
       makeEntry({
         path: "src/auto.ts",
@@ -105,8 +140,8 @@ describe("FileTreeSidebar", () => {
 
     try {
       expect(segmentTexts()).toEqual([
-        "Все 3",
         "Непросмотренные 2",
+        "Все 3",
         "Обновлённые 1",
       ]);
 
@@ -115,7 +150,7 @@ describe("FileTreeSidebar", () => {
       );
       expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
       buttons[1].click();
-      expect(onUpdateFileFilter).toHaveBeenCalledWith("unreviewed");
+      expect(onUpdateFileFilter).toHaveBeenCalledWith("all");
 
       fileFilter.value = "commented";
       await nextTick();

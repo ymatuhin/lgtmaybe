@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 
 import { copyTextToClipboard, formatError } from "../api/tauri";
 import { useModalDialog } from "../composables/useModalDialog";
+import { useI18n } from "../i18n";
 import type { ReviewComment } from "../types/ipc";
 import { formatDraftCommentsAsMarkdown } from "../utils/promptExport";
 
@@ -19,6 +20,7 @@ const emit = defineEmits<{
   notify: [message: string];
 }>();
 
+const { locale, m } = useI18n();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const copied = ref(false);
 const generalNote = ref("");
@@ -29,6 +31,7 @@ const exportData = computed(() =>
     props.repoName,
     props.sourceLabel,
     generalNote.value,
+    locale.value,
   ),
 );
 
@@ -44,9 +47,9 @@ async function copyPrompt() {
   try {
     await copyTextToClipboard(exportData.value.markdown);
     copied.value = true;
-    emit("notify", "Промпт скопирован в буфер обмена");
+    emit("notify", m.value.promptExport.copiedToast);
   } catch (err) {
-    emit("notify", `Не удалось скопировать: ${formatError(err)}`);
+    emit("notify", m.value.promptExport.copyError(formatError(err)));
   }
 }
 
@@ -55,10 +58,10 @@ async function copyAndMarkSent() {
     await copyTextToClipboard(exportData.value.markdown);
     emit("markAsSent", exportData.value.draftIds);
     generalNote.value = "";
-    emit("notify", "Промпт скопирован, замечания отмечены отправленными");
+    emit("notify", m.value.promptExport.copiedAndMarkedToast);
     emit("close");
   } catch (err) {
-    emit("notify", `Не удалось скопировать: ${formatError(err)}`);
+    emit("notify", m.value.promptExport.copyError(formatError(err)));
   }
 }
 
@@ -79,32 +82,31 @@ function confirmMarkSent() {
   >
     <header class="dialog-header">
       <h1 id="prompt-export-title">
-        Промпт из черновиков ({{ exportData.draftIds.length }})
+        {{ m.promptExport.title(exportData.draftIds.length) }}
       </h1>
-      <button type="button" aria-label="Закрыть" @click="emit('close')">✕</button>
+      <button type="button" :aria-label="m.common.close" @click="emit('close')">✕</button>
     </header>
 
     <div class="dialog-body">
       <p v-if="exportData.draftIds.length === 0" class="muted">
-        Нет комментариев со статусом «Черновик».
+        {{ m.promptExport.noDrafts }}
       </p>
       <template v-else>
         <label class="note-field">
-          <span>Общее замечание к промпту (необязательно)</span>
+          <span>{{ m.promptExport.generalNoteLabel }}</span>
           <textarea
             v-model="generalNote"
             rows="2"
-            placeholder="Например: проверь тесты после правок и не меняй публичный API"
+            :placeholder="m.promptExport.generalNotePlaceholder"
           />
         </label>
         <pre class="prompt-preview mono">{{ exportData.markdown }}</pre>
         <div v-if="copied" class="copied-banner">
           <span>
-            Скопировано в буфер обмена. Отметить {{ exportData.draftIds.length }}
-            комментариев как «Отправлен»?
+            {{ m.promptExport.copiedBanner(exportData.draftIds.length) }}
           </span>
           <button type="button" class="btn-primary" @click="confirmMarkSent">
-            Отметить как «Отправлен»
+            {{ m.promptExport.markAsSentBtn }}
           </button>
         </div>
       </template>
@@ -112,7 +114,7 @@ function confirmMarkSent() {
 
     <footer class="dialog-footer">
       <button type="button" class="btn-subtle" @click="emit('close')">
-        Закрыть
+        {{ m.common.close }}
       </button>
       <button
         v-if="exportData.draftIds.length > 0"
@@ -120,7 +122,7 @@ function confirmMarkSent() {
         class="btn-subtle"
         @click="copyPrompt"
       >
-        {{ copied ? "Скопировать ещё раз" : "Скопировать" }}
+        {{ copied ? m.promptExport.copyAgainBtn : m.promptExport.copyBtn }}
       </button>
       <button
         v-if="exportData.draftIds.length > 0"
@@ -128,7 +130,7 @@ function confirmMarkSent() {
         class="btn-primary"
         @click="copyAndMarkSent"
       >
-        Скопировать и отметить отправленными
+        {{ m.promptExport.copyAndMarkSentBtn }}
       </button>
     </footer>
   </dialog>

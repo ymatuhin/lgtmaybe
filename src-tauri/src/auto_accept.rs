@@ -3,6 +3,7 @@ use globset::{Glob, GlobMatcher};
 use crate::models::{AutoAcceptRule, MechanicalCategory, ReviewStatus, ReviewedFileRecord};
 
 pub struct CompiledAutoAcceptRule {
+    pub id: String,
     pub name: String,
     pub glob_matcher: Option<GlobMatcher>,
     pub mechanical_categories: Vec<MechanicalCategory>,
@@ -13,7 +14,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
     vec![
         AutoAcceptRule {
             id: "default-lock-files".into(),
-            name: "Lock-файлы".into(),
+            name: "Lock files".into(),
             enabled: true,
             glob_pattern: Some(
                 "{*.lock,package-lock.json,pnpm-lock.yaml,bun.lockb,go.sum,Package.resolved}".into(),
@@ -23,7 +24,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-generated-files".into(),
-            name: "Сгенерированные файлы".into(),
+            name: "Generated files".into(),
             enabled: true,
             glob_pattern: Some(
                 "{*.generated.*,*.gen.*,*.pb.go,*_pb2.py,*.min.js,*.min.css,**/dist/**}".into(),
@@ -33,7 +34,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-snapshots".into(),
-            name: "Снапшоты".into(),
+            name: "Snapshots".into(),
             enabled: true,
             glob_pattern: Some("{*.snap,**/__snapshots__/**}".into()),
             mechanical_categories: vec![],
@@ -41,7 +42,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-tests".into(),
-            name: "Тесты".into(),
+            name: "Tests".into(),
             enabled: true,
             glob_pattern: Some("{*.test.*,*.spec.*,*_test.*,test_*.*,**/__tests__/**}".into()),
             mechanical_categories: vec![],
@@ -49,7 +50,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-stories".into(),
-            name: "Стори".into(),
+            name: "Stories".into(),
             enabled: true,
             glob_pattern: Some("{*.stories.*,*.story.*}".into()),
             mechanical_categories: vec![],
@@ -57,7 +58,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-mocks".into(),
-            name: "Моки".into(),
+            name: "Mocks".into(),
             enabled: true,
             glob_pattern: Some(
                 "{*.mock.*,*.mocks.*,*_mock.*,mock_*.*,mock.*,mocks.*,**/__mocks__/**,**/mocks/**,**/mock/**}".into(),
@@ -67,7 +68,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-pure-rename".into(),
-            name: "Чистый перенос файла".into(),
+            name: "Pure file rename".into(),
             enabled: true,
             glob_pattern: None,
             mechanical_categories: vec![MechanicalCategory::PureFileRename],
@@ -75,7 +76,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-formatting-only".into(),
-            name: "Только форматирование".into(),
+            name: "Formatting only".into(),
             enabled: true,
             glob_pattern: None,
             mechanical_categories: vec![MechanicalCategory::FormattingOnly],
@@ -83,7 +84,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-imports-only".into(),
-            name: "Только импорты".into(),
+            name: "Imports only".into(),
             enabled: true,
             glob_pattern: None,
             mechanical_categories: vec![MechanicalCategory::ImportsOnly],
@@ -91,7 +92,7 @@ pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
         },
         AutoAcceptRule {
             id: "default-comments-only".into(),
-            name: "Только комментарии".into(),
+            name: "Comments only".into(),
             enabled: true,
             glob_pattern: None,
             mechanical_categories: vec![MechanicalCategory::CommentsOnly],
@@ -135,6 +136,7 @@ pub fn compile_auto_accept_rules(rules: &[AutoAcceptRule]) -> Vec<CompiledAutoAc
             None => None,
         };
         compiled.push(CompiledAutoAcceptRule {
+            id: rule.id.clone(),
             name: rule.name.clone(),
             glob_matcher,
             mechanical_categories: rule.mechanical_categories.clone(),
@@ -144,12 +146,12 @@ pub fn compile_auto_accept_rules(rules: &[AutoAcceptRule]) -> Vec<CompiledAutoAc
     compiled
 }
 
-pub fn match_compiled_auto_accept_rule(
-    rules: &[CompiledAutoAcceptRule],
+pub fn match_compiled_auto_accept_rule<'rules>(
+    rules: &'rules [CompiledAutoAcceptRule],
     path: &str,
     mechanical_category: Option<MechanicalCategory>,
     changed_lines: usize,
-) -> Option<String> {
+) -> Option<&'rules CompiledAutoAcceptRule> {
     let file_name = std::path::Path::new(path)
         .file_name()
         .map(|s| s.to_string_lossy())
@@ -176,7 +178,7 @@ pub fn match_compiled_auto_accept_rule(
             continue;
         }
 
-        return Some(rule.name.clone());
+        return Some(rule);
     }
     None
 }
@@ -185,8 +187,6 @@ pub fn match_compiled_auto_accept_rule(
 pub struct ResolvedFileReviewState {
     pub review_status: ReviewStatus,
     pub auto_accepted: bool,
-    pub should_save_auto: bool,
-    pub should_revoke_auto: bool,
 }
 
 pub fn resolve_file_review_state(
@@ -195,49 +195,34 @@ pub fn resolve_file_review_state(
     has_matched_rule: bool,
     manually_unreviewed: bool,
 ) -> ResolvedFileReviewState {
-    if let Some(rec) = existing_record {
-        if rec.content_hash == after_hash {
-            if rec.auto_accepted && !has_matched_rule {
-                ResolvedFileReviewState {
-                    review_status: ReviewStatus::Unreviewed,
-                    auto_accepted: false,
-                    should_save_auto: false,
-                    should_revoke_auto: true,
-                }
+    if let Some(rec) = existing_record
+        && !rec.auto_accepted
+    {
+        return ResolvedFileReviewState {
+            review_status: if rec.content_hash == after_hash {
+                ReviewStatus::Reviewed
             } else {
-                ResolvedFileReviewState {
-                    review_status: ReviewStatus::Reviewed,
-                    auto_accepted: rec.auto_accepted,
-                    should_save_auto: false,
-                    should_revoke_auto: false,
-                }
-            }
-        } else {
-            ResolvedFileReviewState {
-                review_status: ReviewStatus::Updated,
-                auto_accepted: false,
-                should_save_auto: false,
-                should_revoke_auto: false,
-            }
-        }
-    } else if has_matched_rule && !manually_unreviewed {
+                ReviewStatus::Updated
+            },
+            auto_accepted: false,
+        };
+    }
+
+    if has_matched_rule && !manually_unreviewed {
         ResolvedFileReviewState {
             review_status: ReviewStatus::Reviewed,
             auto_accepted: true,
-            should_save_auto: true,
-            should_revoke_auto: false,
         }
     } else {
         ResolvedFileReviewState {
             review_status: ReviewStatus::Unreviewed,
             auto_accepted: false,
-            should_save_auto: false,
-            should_revoke_auto: false,
         }
     }
 }
 
-pub fn match_auto_accept_rule(
+#[cfg(test)]
+fn match_auto_accept_rule(
     rules: &[AutoAcceptRule],
     path: &str,
     mechanical_category: Option<MechanicalCategory>,
@@ -245,6 +230,7 @@ pub fn match_auto_accept_rule(
 ) -> Option<String> {
     let compiled = compile_auto_accept_rules(rules);
     match_compiled_auto_accept_rule(&compiled, path, mechanical_category, changed_lines)
+        .map(|rule| rule.name.clone())
 }
 
 #[cfg(test)]
@@ -299,20 +285,16 @@ mod tests {
     }
 
     #[test]
-    fn resolves_review_state_and_revokes_stale_auto_accept() {
-        // 1. New auto-accept when matched and not manually unreviewed
+    fn resolves_review_state_for_auto_accept_and_manual_reviews() {
+        // 1. Auto-accept when matched and not manually unreviewed
         let newly_auto = resolve_file_review_state(None, "h1", true, false);
         assert_eq!(newly_auto.review_status, ReviewStatus::Reviewed);
         assert!(newly_auto.auto_accepted);
-        assert!(newly_auto.should_save_auto);
-        assert!(!newly_auto.should_revoke_auto);
 
-        // 2. Manual unreview blocks re-auto-accept for same hash
+        // 2. Manual unreview blocks auto-accept for same hash
         let blocked = resolve_file_review_state(None, "h1", true, true);
         assert_eq!(blocked.review_status, ReviewStatus::Unreviewed);
         assert!(!blocked.auto_accepted);
-        assert!(!blocked.should_save_auto);
-        assert!(!blocked.should_revoke_auto);
 
         // 3. Manual review stays Reviewed even when no rule matches
         let manual_rec = ReviewedFileRecord {
@@ -323,26 +305,37 @@ mod tests {
         let manual_kept = resolve_file_review_state(Some(&manual_rec), "h1", false, false);
         assert_eq!(manual_kept.review_status, ReviewStatus::Reviewed);
         assert!(!manual_kept.auto_accepted);
-        assert!(!manual_kept.should_revoke_auto);
 
-        // 4. Stale auto-accept is revoked when rule is disabled/deleted/narrowed
-        let auto_rec = ReviewedFileRecord {
+        // 4. Legacy persisted auto_accepted record is ignored when rule no longer matches
+        let legacy_auto_rec = ReviewedFileRecord {
             content_hash: "h1".into(),
             reviewed_at: 10,
             auto_accepted: true,
         };
-        let revoked = resolve_file_review_state(Some(&auto_rec), "h1", false, false);
-        assert_eq!(revoked.review_status, ReviewStatus::Unreviewed);
-        assert!(!revoked.auto_accepted);
-        assert!(!revoked.should_save_auto);
-        assert!(revoked.should_revoke_auto);
+        let no_rule = resolve_file_review_state(Some(&legacy_auto_rec), "h1", false, false);
+        assert_eq!(no_rule.review_status, ReviewStatus::Unreviewed);
+        assert!(!no_rule.auto_accepted);
 
-        // 5. Changed content marks previously reviewed file as Updated
-        let updated = resolve_file_review_state(Some(&auto_rec), "h2", true, false);
-        assert_eq!(updated.review_status, ReviewStatus::Updated);
-        assert!(!updated.auto_accepted);
-        assert!(!updated.should_save_auto);
-        assert!(!updated.should_revoke_auto);
+        // 5. Legacy persisted auto_accepted record re-auto-accepts on changed hash if rule matches
+        let reaccepted = resolve_file_review_state(Some(&legacy_auto_rec), "h2", true, false);
+        assert_eq!(reaccepted.review_status, ReviewStatus::Reviewed);
+        assert!(reaccepted.auto_accepted);
+
+        // 6. Legacy persisted auto_accepted record becomes Unreviewed on changed hash if rule stops matching
+        let changed_no_rule = resolve_file_review_state(Some(&legacy_auto_rec), "h2", false, false);
+        assert_eq!(changed_no_rule.review_status, ReviewStatus::Unreviewed);
+        assert!(!changed_no_rule.auto_accepted);
+
+        // 7. Manual unreview of new hash blocks re-auto-accept even with legacy record
+        let manually_unreviewed =
+            resolve_file_review_state(Some(&legacy_auto_rec), "h2", true, true);
+        assert_eq!(manually_unreviewed.review_status, ReviewStatus::Unreviewed);
+        assert!(!manually_unreviewed.auto_accepted);
+
+        // 8. Changed manually reviewed file becomes Updated even if new version matches a rule
+        let manual_updated = resolve_file_review_state(Some(&manual_rec), "h2", true, false);
+        assert_eq!(manual_updated.review_status, ReviewStatus::Updated);
+        assert!(!manual_updated.auto_accepted);
     }
 
     #[test]
@@ -352,139 +345,139 @@ mod tests {
 
         assert_eq!(
             match_auto_accept_rule(&rules, "Cargo.lock", None, 200),
-            Some("Lock-файлы".to_string())
+            Some("Lock files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "packages/web/pnpm-lock.yaml", None, 400),
-            Some("Lock-файлы".to_string())
+            Some("Lock files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "package-lock.json", None, 300),
-            Some("Lock-файлы".to_string())
+            Some("Lock files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "go.sum", None, 50),
-            Some("Lock-файлы".to_string())
+            Some("Lock files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "Package.resolved", None, 50),
-            Some("Lock-файлы".to_string())
+            Some("Lock files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api.generated.ts", None, 100),
-            Some("Сгенерированные файлы".to_string())
+            Some("Generated files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "proto/svc.pb.go", None, 100),
-            Some("Сгенерированные файлы".to_string())
+            Some("Generated files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "dist/app.min.js", None, 10),
-            Some("Сгенерированные файлы".to_string())
+            Some("Generated files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "dist/bundle.js", None, 10),
-            Some("Сгенерированные файлы".to_string())
+            Some("Generated files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "packages/web/dist/app.js", None, 10),
-            Some("Сгенерированные файлы".to_string())
+            Some("Generated files".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "Button.test.ts.snap", None, 20),
-            Some("Снапшоты".to_string())
+            Some("Snapshots".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "__snapshots__/card.txt", None, 20),
-            Some("Снапшоты".to_string())
+            Some("Snapshots".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/ui/__snapshots__/card.txt", None, 20),
-            Some("Снапшоты".to_string())
+            Some("Snapshots".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/SettingsDialog.test.ts", None, 40),
-            Some("Тесты".to_string())
+            Some("Tests".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/client.spec.ts", None, 25),
-            Some("Тесты".to_string())
+            Some("Tests".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/auth/service_test.go", None, 30),
-            Some("Тесты".to_string())
+            Some("Tests".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "tests/test_parser.py", None, 15),
-            Some("Тесты".to_string())
+            Some("Tests".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/__tests__/fixtures.ts", None, 15),
-            Some("Тесты".to_string())
+            Some("Tests".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/Button.stories.tsx", None, 50),
-            Some("Стори".to_string())
+            Some("Stories".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/Card.stories.mdx", None, 20),
-            Some("Стори".to_string())
+            Some("Stories".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/Badge.story.vue", None, 20),
-            Some("Стори".to_string())
+            Some("Stories".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/client.mock.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/client.mocks.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/auth/service_mock.go", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/auth/mock_service.go", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/mock.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/Button/mocks.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "__mocks__/axios.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/__mocks__/client.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "mocks/user.json", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/mocks/handlers.ts", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "mock/server.go", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/mock/store.go", None, 20),
-            Some("Моки".to_string())
+            Some("Mocks".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/moved.ts", Some(MechanicalCategory::PureFileRename), 0),
-            Some("Чистый перенос файла".to_string())
+            Some("Pure file rename".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(
@@ -493,7 +486,7 @@ mod tests {
                 Some(MechanicalCategory::FormattingOnly),
                 42
             ),
-            Some("Только форматирование".to_string())
+            Some("Formatting only".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(
@@ -502,7 +495,7 @@ mod tests {
                 Some(MechanicalCategory::ImportsOnly),
                 8
             ),
-            Some("Только импорты".to_string())
+            Some("Imports only".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(
@@ -511,7 +504,7 @@ mod tests {
                 Some(MechanicalCategory::CommentsOnly),
                 2
             ),
-            Some("Только комментарии".to_string())
+            Some("Comments only".to_string())
         );
         assert_eq!(match_auto_accept_rule(&rules, "src/app.ts", None, 10), None);
         assert_eq!(match_auto_accept_rule(&rules, "src/contest.ts", None, 10), None);

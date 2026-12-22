@@ -33,15 +33,16 @@ use crate::diff_engine::{
 use crate::git::{
     RawChangedFile, get_repo_context, list_changed_files, list_commits, list_refs, parse_cli_ref,
     read_file_after, read_file_after_batch, read_file_sides, read_file_sides_batch,
-    resolve_ai_scope_key, resolve_git_dir, resolve_repo_root,
+    resolve_ai_scope_key, resolve_git_dir, resolve_repo_root, switch_branch as git_switch_branch,
 };
 use crate::images::build_image_diff;
 use crate::models::{
     AiExplainResult, AiGroupingResult, AppSettings, CliInstallResult, CommentStatus, CommitEntry,
     CompareSource, ContextExpansion, DiffEngineMode, DiffEntriesResponse, DiffFileEntry,
     DiffSearchResponse, DiffSummariesEnrichedPayload, EditorPreset, EditorSettings,
-    EntryAstSummaryUpdate, FileDiffDetail, GitRefEntry, ImageDiffDetail, LaunchTarget, RecentRepo,
-    RepoContext, ReviewComment, ReviewSession, ReviewedFileRecord, clamp_ui_zoom_percent,
+    EntryAstSummaryUpdate, FileDiffDetail, GitRefEntry, ImageDiffDetail, LanguagePreference,
+    LaunchTarget, RecentRepo, RepoContext, ReviewComment, ReviewSession, ReviewedFileRecord,
+    UiLocale, clamp_ui_zoom_percent,
 };
 use crate::storage::{Storage, now_unix_secs, repo_exists, sha256_hex};
 use crate::watcher::RepoWatcherManager;
@@ -52,8 +53,6 @@ const MAX_PENDING_AST_BYTES: usize = 64 * 1024 * 1024;
 
 struct AnalyzedFileEntry {
     entry: DiffFileEntry,
-    snapshot_to_save: Option<Vec<u8>>,
-    should_revoke_auto: bool,
     pending_ast: Option<(RawChangedFile, Vec<u8>, Vec<u8>)>,
 }
 
@@ -114,7 +113,7 @@ fn resolve_single_changed_file(
     diff_cache.store_changed_files(repo_path, &target_key, &all);
     all.into_iter()
         .find(|f| f.path == path)
-        .ok_or_else(|| format!("Файл `{path}` не найден в текущем диффе"))
+        .ok_or_else(|| format!("File `{path}` was not found in the current diff"))
 }
 
 fn read_single_diff_file(
@@ -137,16 +136,14 @@ fn resolve_before_for_review(
     after: &[u8],
     since_last_review: bool,
 ) -> (Vec<u8>, bool, bool) {
+    let after_hash = sha256_hex(after);
     let reviewed_snapshot = session
         .reviewed_files
         .get(path)
+        .filter(|rec| !rec.auto_accepted && rec.content_hash != after_hash)
         .and_then(|rec| storage.load_snapshot(&rec.content_hash));
 
-    let can_show_since_last_review = reviewed_snapshot.is_some()
-        && session
-            .reviewed_files
-            .get(path)
-            .is_some_and(|rec| rec.content_hash != sha256_hex(after));
+    let can_show_since_last_review = reviewed_snapshot.is_some();
 
     let use_snapshot = since_last_review && can_show_since_last_review;
     let effective_before = if use_snapshot {
@@ -226,6 +223,97 @@ fn apply_zoom_to_all_windows(app: &AppHandle, zoom_percent: u16) {
     }
 }
 
+fn detect_env_locale() -> UiLocale {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let Ok(raw) = std::env::var(key) else {
+            continue;
+        };
+        let tag = raw.split('.').next().unwrap_or("").trim();
+        if tag.is_empty() || tag.eq_ignore_ascii_case("c") || tag.eq_ignore_ascii_case("posix") {
+            continue;
+        }
+        let normalized = tag.replace('_', "-").to_ascii_lowercase();
+        let parts: Vec<&str> = normalized.split('-').filter(|s| !s.is_empty()).collect();
+        let Some(&primary) = parts.first() else {
+            continue;
+        };
+        let has_cyrl = parts.iter().skip(1).any(|&p| p == "cyrl");
+        let is_ro_md = primary == "ro" && parts.iter().skip(1).any(|&p| p == "md");
+        let is_russian_like = matches!(
+            primary,
+            "ru" | "be"
+                | "uk"
+                | "kk"
+                | "ky"
+                | "bg"
+                | "sr"
+                | "mk"
+                | "mn"
+                | "tg"
+                | "tt"
+                | "ba"
+                | "cv"
+                | "ce"
+                | "os"
+                | "sah"
+                | "kv"
+                | "udm"
+                | "mhr"
+                | "myv"
+                | "ab"
+                | "uz"
+                | "az"
+                | "hy"
+                | "ka"
+                | "tk"
+                | "mo"
+        );
+        return if has_cyrl || is_russian_like || is_ro_md {
+            UiLocale::Ru
+        } else {
+            UiLocale::En
+        };
+    }
+    UiLocale::En
+}
+
+fn resolve_backend_locale(pref: LanguagePreference) -> UiLocale {
+    match pref {
+        LanguagePreference::Ru => UiLocale::Ru,
+        LanguagePreference::En => UiLocale::En,
+        LanguagePreference::System => detect_env_locale(),
+    }
+}
+
+fn settings_menu_label(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ru => "Настройки…",
+        UiLocale::En => "Settings…",
+    }
+}
+
+fn update_settings_menu_label(app: &AppHandle, locale: UiLocale) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for kind in items {
+        if let MenuItemKind::Submenu(submenu) = kind
+            && let Some(MenuItemKind::MenuItem(item)) = submenu.get(MENU_OPEN_SETTINGS_ID)
+        {
+            let _ = item.set_text(settings_menu_label(locale));
+            break;
+        }
+    }
+}
+
+#[tauri::command]
+fn sync_app_locale(app: AppHandle, locale: UiLocale) {
+    update_settings_menu_label(&app, locale);
+}
+
 #[tauri::command]
 fn get_launch_target(state: State<'_, AppState>) -> LaunchTarget {
     state.launch_target.clone()
@@ -234,7 +322,7 @@ fn get_launch_target(state: State<'_, AppState>) -> LaunchTarget {
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>, window: WebviewWindow) -> AppSettings {
     let mut settings = state.storage.prune_missing_recent_repos();
-    settings.ui_zoom_percent = clamp_ui_zoom_percent(settings.ui_zoom_percent);
+    settings.clamp_values();
     let _ = window.set_zoom(f64::from(settings.ui_zoom_percent) / 100.0);
     settings
 }
@@ -250,11 +338,14 @@ fn save_settings(
     app: AppHandle,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    settings.ui_zoom_percent = clamp_ui_zoom_percent(settings.ui_zoom_percent);
+    settings.clamp_values();
     settings.auto_accept_rules_initialized = true;
     settings.recent_repos.retain(|r| repo_exists(&r.path));
     state.storage.save_settings(&settings)?;
     apply_zoom_to_all_windows(&app, settings.ui_zoom_percent);
+    if settings.language != LanguagePreference::System {
+        update_settings_menu_label(&app, resolve_backend_locale(settings.language));
+    }
     Ok(settings)
 }
 
@@ -285,13 +376,45 @@ async fn open_repo(
         Ok::<_, String>((root, ctx, parsed_source, git_dir))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))??;
+    .map_err(|e| format!("Background task failed: {e}"))??;
 
     let _ = state
         .watcher
         .watch_repo(app, window.label().to_string(), root, git_dir);
 
     Ok((ctx, parsed_source))
+}
+
+#[tauri::command]
+async fn load_repo_context(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> Result<RepoContext, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = storage.prune_missing_recent_repos();
+        get_repo_context(Path::new(&repo_path), &settings.recent_repos)
+    })
+    .await
+    .map_err(|e| format!("Background task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn switch_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    branch: String,
+    is_remote: bool,
+) -> Result<RepoContext, String> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = Path::new(&repo_path);
+        git_switch_branch(root, &branch, is_remote)?;
+        let settings = storage.prune_missing_recent_repos();
+        get_repo_context(root, &settings.recent_repos)
+    })
+    .await
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -305,7 +428,7 @@ async fn load_commits(
     let off = offset.unwrap_or(0);
     tokio::task::spawn_blocking(move || list_commits(&root, lim, off))
         .await
-        .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+        .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -313,7 +436,7 @@ async fn load_refs(repo_path: String) -> Result<Vec<GitRefEntry>, String> {
     let root = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || list_refs(&root))
         .await
-        .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+        .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -394,10 +517,10 @@ async fn load_diff_entries(
                     matched_rule.is_some(),
                     manually_unreviewed,
                 );
-                let snapshot_to_save = resolved.should_save_auto.then(|| after.clone());
                 let needs_bg_ast = !should_compute_ast_inline && !summary.is_ast_settled;
                 let before_len = before.len();
                 let after_len = after.len();
+                let accepted_rule = matched_rule.filter(|_| resolved.auto_accepted);
 
                 let entry = DiffFileEntry {
                     path: raw.path.clone(),
@@ -416,25 +539,18 @@ async fn load_diff_entries(
                     content_hash: after_hash,
                     mechanical: summary.mechanical.clone(),
                     auto_accepted: resolved.auto_accepted,
-                    auto_accept_rule_name: if resolved.auto_accepted {
-                        matched_rule
-                    } else {
-                        None
-                    },
+                    auto_accept_rule_id: accepted_rule.map(|rule| rule.id.clone()),
+                    auto_accept_rule_name: accepted_rule.map(|rule| rule.name.clone()),
                     review_status: resolved.review_status,
                     changed_definitions: summary.changed_definitions.clone(),
                 };
                 AnalyzedFileEntry {
                     entry,
-                    snapshot_to_save,
-                    should_revoke_auto: resolved.should_revoke_auto,
                     pending_ast: needs_bg_ast.then_some((raw, before, after)),
                 }
             })
             .collect();
 
-        let mut auto_records = Vec::new();
-        let mut revoked_auto_paths = Vec::new();
         let mut entries = Vec::with_capacity(analyzed.len());
         let mut pending_ast: Vec<PendingAstFile> = Vec::new();
         let mut retained_bytes = 0usize;
@@ -444,12 +560,6 @@ async fn load_diff_entries(
         for item in analyzed {
             total_additions += item.entry.additions;
             total_deletions += item.entry.deletions;
-            if let Some(bytes) = item.snapshot_to_save {
-                let _ = storage.save_snapshot(&item.entry.content_hash, &bytes);
-                auto_records.push((item.entry.path.clone(), item.entry.content_hash.clone()));
-            } else if item.should_revoke_auto {
-                revoked_auto_paths.push(item.entry.path.clone());
-            }
             if let Some((raw, before, after)) = item.pending_ast {
                 let pair_bytes = before.len() + after.len();
                 if retained_bytes + pair_bytes <= MAX_PENDING_AST_BYTES {
@@ -465,36 +575,7 @@ async fn load_diff_entries(
             entries.push(item.entry);
         }
 
-        let mut updated_session = if auto_records.is_empty() && revoked_auto_paths.is_empty() {
-            session
-        } else {
-            storage.update_session(&repo_path, &target_key, |s| {
-                let mut changed = false;
-                let now = now_unix_secs();
-                for path in revoked_auto_paths {
-                    if s.reviewed_files
-                        .get(&path)
-                        .is_some_and(|rec| rec.auto_accepted)
-                    {
-                        s.reviewed_files.remove(&path);
-                        changed = true;
-                    }
-                }
-                for (p, h) in auto_records {
-                    if let std::collections::hash_map::Entry::Vacant(slot) =
-                        s.reviewed_files.entry(p)
-                    {
-                        slot.insert(ReviewedFileRecord {
-                            content_hash: h,
-                            reviewed_at: now,
-                            auto_accepted: true,
-                        });
-                        changed = true;
-                    }
-                }
-                changed
-            })?
-        };
+        let mut updated_session = session;
 
         if let Some(ref grouping) = updated_session.ai_grouping {
             let expected_scope = resolve_ai_scope_key(&root, &source);
@@ -531,7 +612,7 @@ async fn load_diff_entries(
         ))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))??;
+    .map_err(|e| format!("Background task failed: {e}"))??;
 
     if !pending_ast.is_empty() {
         let diff_cache_bg = state.diff_cache.clone();
@@ -677,7 +758,7 @@ async fn load_file_diff(
         ))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -725,7 +806,7 @@ async fn load_image_diff(
         ))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -770,7 +851,7 @@ async fn set_file_reviewed(
         })
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -849,7 +930,7 @@ async fn set_files_reviewed(
         })
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -939,6 +1020,7 @@ async fn run_ai_grouping(
     source: CompareSource,
     mut entries: Vec<DiffFileEntry>,
     include_full_diff: bool,
+    locale: Option<UiLocale>,
 ) -> Result<AiGroupingResult, String> {
     let target_key = source.target_key();
     let reset_epoch = state
@@ -950,6 +1032,7 @@ async fn run_ai_grouping(
         .unwrap_or(0);
     let entry_paths: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
     let settings = state.storage.load_settings();
+    let effective_locale = locale.unwrap_or_else(|| resolve_backend_locale(settings.language));
     let diff_cache = state.diff_cache.clone();
     let root = PathBuf::from(&repo_path);
     let source_clone = source.clone();
@@ -1014,16 +1097,17 @@ async fn run_ai_grouping(
             &source_clone,
             &raw_files,
             include_full_diff,
+            effective_locale,
         );
         Ok::<_, String>((prompt, scope_key))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))??;
+    .map_err(|e| format!("Background task failed: {e}"))??;
 
     let mut result = run_ai_cli_grouping(&settings.ai_cli, &prompt, &root).await?;
     if !sanitize_ai_grouping_for_entries(&mut result, &entry_paths) {
         return Err(
-            "Модель не вернула ни одного файла из текущего диффа. Попробуйте повторить запрос."
+            "Model did not return any files from the current diff. Please try again."
                 .to_string(),
         );
     }
@@ -1056,8 +1140,10 @@ async fn run_ai_explain(
     start_line: Option<usize>,
     end_line: Option<usize>,
     snippet: Option<String>,
+    locale: Option<UiLocale>,
 ) -> Result<AiExplainResult, String> {
     let settings = state.storage.load_settings();
+    let effective_locale = locale.unwrap_or_else(|| resolve_backend_locale(settings.language));
     let diff_cache = state.diff_cache.clone();
     let root = PathBuf::from(&repo_path);
     let root_for_read = root.clone();
@@ -1072,13 +1158,22 @@ async fn run_ai_explain(
             .header(raw.old_path.as_deref().unwrap_or(&raw.path), &raw.path)
             .to_string();
         let excerpt = match snippet.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(sel) => format!("Выделенный фрагмент:\n{sel}\n\nКонтекст диффа файла:\n{unified}"),
+            Some(sel) => match effective_locale {
+                UiLocale::Ru => format!("Выделенный фрагмент:\n{sel}\n\nКонтекст диффа файла:\n{unified}"),
+                UiLocale::En => format!("Selected excerpt:\n{sel}\n\nFile diff context:\n{unified}"),
+            },
             None => unified,
         };
-        Ok::<_, String>(build_explain_prompt(&path, &excerpt, start_line, end_line))
+        Ok::<_, String>(build_explain_prompt(
+            &path,
+            &excerpt,
+            start_line,
+            end_line,
+            effective_locale,
+        ))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))??;
+    .map_err(|e| format!("Background task failed: {e}"))??;
 
     run_ai_cli_explain(&settings.ai_cli, &prompt, &root).await
 }
@@ -1118,7 +1213,7 @@ async fn search_diff_text(
         ))
     })
     .await
-    .map_err(|e| format!("Ошибка фоновой задачи: {e}"))?
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 fn resolve_editor_invocation(
@@ -1158,7 +1253,7 @@ fn resolve_editor_invocation(
         EditorPreset::Custom => {
             let mut parts = split_command_line(&editor.custom_command);
             if parts.is_empty() {
-                return Err("Команда редактора не задана в настройках".to_string());
+                return Err("Editor command is not configured in Settings".to_string());
             }
             let program = parts.remove(0);
             let line_str = line.unwrap_or(1).to_string();
@@ -1183,11 +1278,11 @@ fn resolve_editor_invocation(
 fn resolve_repo_file_path(repo_path: &str, file_path: &str) -> Result<PathBuf, String> {
     let repo_trimmed = repo_path.trim();
     if repo_trimmed.is_empty() {
-        return Err("Путь к репозиторию не указан".to_string());
+        return Err("Repository path is empty".to_string());
     }
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
-        return Err("Путь к файлу не указан".to_string());
+        return Err("File path is empty".to_string());
     }
     let rel = Path::new(trimmed);
     if rel.is_absolute()
@@ -1200,7 +1295,7 @@ fn resolve_repo_file_path(repo_path: &str, file_path: &str) -> Result<PathBuf, S
             )
         })
     {
-        return Err("Некорректный относительный путь к файлу".to_string());
+        return Err("Invalid relative file path".to_string());
     }
     Ok(PathBuf::from(repo_trimmed).join(rel))
 }
@@ -1223,7 +1318,7 @@ fn open_in_editor(
         .spawn()
         .map_err(|e| {
             format!(
-                "Не удалось запустить `{program}`: {e}. Убедитесь, что CLI редактора в PATH, или выберите другой редактор в Настройках."
+                "Failed to launch `{program}`: {e}. Check that the editor CLI is in PATH or choose another editor in Settings."
             )
         })?;
     Ok(())
@@ -1232,12 +1327,12 @@ fn open_in_editor(
 #[tauri::command]
 fn install_cli_command() -> Result<CliInstallResult, String> {
     let current_exe = std::env::current_exe()
-        .map_err(|e| format!("Не удалось определить путь к бинарнику: {e}"))?;
+        .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
     let home = std::env::var("HOME")
-        .map_err(|_| "Переменная окружения HOME не задана".to_string())?;
+        .map_err(|_| "HOME environment variable is not set".to_string())?;
     let bin_dir = PathBuf::from(&home).join(".local").join("bin");
     std::fs::create_dir_all(&bin_dir)
-        .map_err(|e| format!("Не удалось создать {}: {e}", bin_dir.display()))?;
+        .map_err(|e| format!("Failed to create {}: {e}", bin_dir.display()))?;
 
     let script_path = bin_dir.join("lgtmaybe");
     let exe_str = current_exe.to_string_lossy();
@@ -1245,30 +1340,22 @@ fn install_cli_command() -> Result<CliInstallResult, String> {
         "#!/usr/bin/env bash\nset -euo pipefail\nTARGET_PATH=\"${{1:-$(pwd)}}\"\nTARGET_REF=\"${{2:-}}\"\nif [ -d \"$TARGET_PATH\" ]; then\n  TARGET_PATH=\"$(cd \"$TARGET_PATH\" && pwd)\"\nfi\nif [ -n \"$TARGET_REF\" ]; then\n  exec \"{exe_str}\" \"$TARGET_PATH\" \"$TARGET_REF\"\nelse\n  exec \"{exe_str}\" \"$TARGET_PATH\"\nfi\n"
     );
     std::fs::write(&script_path, script)
-        .map_err(|e| format!("Не удалось записать {}: {e}", script_path.display()))?;
+        .map_err(|e| format!("Failed to write {}: {e}", script_path.display()))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Не удалось выставить права запуска: {e}"))?;
+            .map_err(|e| format!("Failed to set executable permissions: {e}"))?;
     }
 
     let path_env = std::env::var("PATH").unwrap_or_default();
-    let bin_dir_str = bin_dir.to_string_lossy().to_string();
-    let in_path = path_env.split(':').any(|p| p == bin_dir_str);
-
-    let installed_path = script_path.to_string_lossy().to_string();
-    let message = if in_path {
-        format!("Команда `lgtmaybe` установлена в {installed_path}")
-    } else {
-        format!("Команда установлена в {installed_path}. Добавьте {bin_dir_str} в PATH.")
-    };
+    let in_path = std::env::split_paths(&path_env).any(|path| path == bin_dir);
 
     Ok(CliInstallResult {
-        installed_path,
+        installed_path: script_path.to_string_lossy().into_owned(),
+        bin_dir: bin_dir.to_string_lossy().into_owned(),
         in_path,
-        message,
     })
 }
 
@@ -1279,7 +1366,7 @@ fn build_app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
     let settings_item = MenuItem::with_id(
         app,
         MENU_OPEN_SETTINGS_ID,
-        "Настройки…",
+        settings_menu_label(detect_env_locale()),
         true,
         Some("CmdOrCtrl+,"),
     )?;
@@ -1373,8 +1460,12 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("lgtmaybe"));
             let storage = Arc::new(Storage::new(data_dir).map_err(std::io::Error::other)?);
-            let initial_zoom = storage.load_settings().ui_zoom_percent;
-            apply_zoom_to_all_windows(app.handle(), initial_zoom);
+            let initial_settings = storage.load_settings();
+            apply_zoom_to_all_windows(app.handle(), initial_settings.ui_zoom_percent);
+            update_settings_menu_label(
+                app.handle(),
+                resolve_backend_locale(initial_settings.language),
+            );
             app.manage(AppState {
                 storage,
                 diff_cache: Arc::new(DiffCache::default()),
@@ -1403,7 +1494,10 @@ pub fn run() {
             get_settings,
             prune_recent_repos,
             save_settings,
+            sync_app_locale,
             open_repo,
+            load_repo_context,
+            switch_branch,
             load_commits,
             load_refs,
             load_diff_entries,
@@ -1452,6 +1546,7 @@ mod tests {
             mechanical: None,
             auto_accepted: false,
             auto_accept_rule_name: None,
+            auto_accept_rule_id: None,
             review_status: ReviewStatus::Unreviewed,
             changed_definitions: Vec::new(),
         }
@@ -1544,5 +1639,56 @@ mod tests {
         let (prog, args) = resolve_editor_invocation(&custom, "/repo/a.ts", Some(5)).unwrap();
         assert_eq!(prog, "subl");
         assert_eq!(args, vec!["/repo/a.ts:5"]);
+    }
+
+    #[test]
+    fn resolve_before_for_review_ignores_auto_accepted_records() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
+        let prev_bytes = b"old content\n";
+        let prev_hash = sha256_hex(prev_bytes);
+        storage.save_snapshot(&prev_hash, prev_bytes).unwrap();
+
+        let mut session = ReviewSession::default();
+        session.reviewed_files.insert(
+            "a.spec.ts".into(),
+            ReviewedFileRecord {
+                content_hash: prev_hash.clone(),
+                reviewed_at: 10,
+                auto_accepted: true,
+            },
+        );
+        session.reviewed_files.insert(
+            "manual.ts".into(),
+            ReviewedFileRecord {
+                content_hash: prev_hash,
+                reviewed_at: 10,
+                auto_accepted: false,
+            },
+        );
+
+        let (auto_before, auto_can_show, auto_used) = resolve_before_for_review(
+            &storage,
+            &session,
+            "a.spec.ts",
+            b"git base\n".to_vec(),
+            b"new content\n",
+            true,
+        );
+        assert_eq!(auto_before, b"git base\n");
+        assert!(!auto_can_show);
+        assert!(!auto_used);
+
+        let (manual_before, manual_can_show, manual_used) = resolve_before_for_review(
+            &storage,
+            &session,
+            "manual.ts",
+            b"git base\n".to_vec(),
+            b"new content\n",
+            true,
+        );
+        assert_eq!(manual_before, prev_bytes);
+        assert!(manual_can_show);
+        assert!(manual_used);
     }
 }

@@ -1483,7 +1483,7 @@ pub fn load_context_lines(
 ) -> Result<ContextExpansion, String> {
     let lines_arc = cache
         .get_text_lines(after_hash)
-        .ok_or_else(|| "Контекст файла больше не в кэше — обновите файл".to_string())?;
+        .ok_or_else(|| "File context is no longer cached — refresh the file".to_string())?;
 
     let start_idx = new_start.saturating_sub(1).min(lines_arc.len());
     let end_idx = new_end.min(lines_arc.len());

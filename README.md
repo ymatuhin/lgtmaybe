@@ -37,6 +37,17 @@
   - Открытие файла на нужной строке во внешнем редакторе (Cursor, VS Code, Zed, WebStorm или своя команда).
   - Встроенные светлые и тёмные темы (с поддержкой системной), настройка шрифта кода и масштаба интерфейса (`75%–200%`).
 
+## Установка (macOS)
+
+Готовые сборки (универсальный `.dmg` для Apple Silicon и Intel) публикуются в [GitHub Releases](https://github.com/ymatuhin/lgtmaybe/releases/latest).
+
+1. Скачайте `.dmg` из последнего релиза, откройте его и перетащите `lgtmaybe.app` в папку **Applications**.
+2. Сборки пока не подписаны сертификатом Apple Developer, поэтому при первом запуске macOS может заблокировать приложение (Gatekeeper). Снимите карантин командой в терминале:
+   ```bash
+   xattr -cr /Applications/lgtmaybe.app
+   ```
+3. Откройте `lgtmaybe` как обычно.
+
 ## Запуск из терминала (CLI)
 
 ```bash
@@ -95,6 +106,11 @@ pnpm typecheck
 pnpm test
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+### Выпуск релиза
+
+1. Обновите версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml` (и обновите `src-tauri/Cargo.lock` через `cargo check --manifest-path src-tauri/Cargo.toml`).
+2. Закоммитьте изменения, создайте тег `vX.Y.Z` и запушьте его в репозиторий — workflow [.github/workflows/release.yml](.github/workflows/release.yml) соберёт универсальный `.dmg` для macOS и опубликует релиз на GitHub.
 
 ## Документация и лицензия
 

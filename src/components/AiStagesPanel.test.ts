@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, ref } from "vue";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguagePreference } from "../i18n";
 import AiStagesPanel from "./AiStagesPanel.vue";
 import type { AiGroupingResult, DiffFileEntry } from "../types/ipc";
 
@@ -59,6 +60,8 @@ function makeGrouping(): AiGroupingResult {
 }
 
 describe("AiStagesPanel", () => {
+  beforeEach(() => setLanguagePreference("ru"));
+  afterEach(() => setLanguagePreference("system"));
   it("renders +/- stats, collapses stages, toggles stage selection and acceptance without full-diff checkbox", async () => {
     const entries = ref<DiffFileEntry[]>([
       makeEntry({ path: "package.json", additions: 15, deletions: 3, reviewStatus: "reviewed" }),

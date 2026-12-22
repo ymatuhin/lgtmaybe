@@ -37,6 +37,9 @@ export interface CommitEntry {
 }
 
 export interface GitRefEntry {
+  author?: string;
+  date?: string;
+  subject?: string;
   name: string;
   kind: "branch" | "tag" | "remote";
   sha: string;
@@ -66,6 +69,7 @@ export interface MechanicalSummary {
   occurrences: number | null;
   oldSymbol: string | null;
   newSymbol: string | null;
+  symbolKind?: string | null;
   importsAdded: number | null;
   importsRemoved: number | null;
 }
@@ -100,6 +104,7 @@ export interface DiffFileEntry {
   mechanical: MechanicalSummary | null;
   autoAccepted: boolean;
   autoAcceptRuleName: string | null;
+  autoAcceptRuleId?: string | null;
   reviewStatus: ReviewStatus;
   changedDefinitions: ChangedDefinitionSummary[];
 }
@@ -332,10 +337,13 @@ export interface EditorSettings {
   customCommand: string;
 }
 
+export type UiLocale = "ru" | "en";
+export type LanguagePreference = "system" | UiLocale;
 export type ThemeMode = "system" | "light" | "dark";
 export type ViewMode = "unified" | "split";
 
 export interface AppSettings {
+  language: LanguagePreference;
   themeMode: ThemeMode;
   darkScheme: string;
   lightScheme: string;
@@ -349,6 +357,10 @@ export interface AppSettings {
   ignoreWhitespace: boolean;
   collapseImports: boolean;
   wordWrap: boolean;
+  leftPanelOpen: boolean;
+  rightPanelOpen: boolean;
+  leftPanelWidthPx: number;
+  rightPanelWidthPx: number;
   previewByFileType: Record<string, boolean>;
   largeFileLineLimit: number;
   largeFileByteLimit: number;
@@ -365,6 +377,6 @@ export interface LaunchTarget {
 
 export interface CliInstallResult {
   installedPath: string;
+  binDir: string;
   inPath: boolean;
-  message: string;
 }

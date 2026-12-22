@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from "vue";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createDefaultAutoAcceptRules,
   DEFAULT_SETTINGS,
 } from "../composables/useReviewWorkspace";
+import { setLanguagePreference } from "../i18n";
 import type { AppSettings } from "../types/ipc";
 import SettingsDialog from "./SettingsDialog.vue";
+
+beforeEach(() => setLanguagePreference("ru"));
+afterEach(() => setLanguagePreference("system"));
 
 function cloneSettings(value: AppSettings): AppSettings {
   return JSON.parse(JSON.stringify(value)) as AppSettings;
@@ -16,6 +20,7 @@ function cloneSettings(value: AppSettings): AppSettings {
 async function mountSettingsDialog(options?: {
   settings?: AppSettings;
   onSave?: (settings: AppSettings) => void;
+  onReset?: () => void;
   onClose?: () => void;
 }) {
   const container = document.createElement("div");
@@ -28,6 +33,7 @@ async function mountSettingsDialog(options?: {
         open: true,
         settings: initialSettings,
         onSave: options?.onSave,
+        onReset: options?.onReset,
         onClose: options?.onClose,
       });
     },
@@ -35,20 +41,30 @@ async function mountSettingsDialog(options?: {
   app.mount(container);
   await nextTick();
 
-  const tabs = Array.from(
-    container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-  );
-  const autoAcceptTab = tabs.find((t) => t.textContent?.includes("Автоприёмка"));
-  autoAcceptTab?.click();
-  await nextTick();
-
   return {
     container,
+    async openTab(labelSubstring: string) {
+      const tabs = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      );
+      tabs.find((t) => t.textContent?.includes(labelSubstring))?.click();
+      await nextTick();
+    },
     unmount() {
       app.unmount();
       container.remove();
     },
   };
+}
+
+async function mountAutoAcceptSettingsDialog(options?: {
+  settings?: AppSettings;
+  onSave?: (settings: AppSettings) => void;
+  onClose?: () => void;
+}) {
+  const view = await mountSettingsDialog(options);
+  await view.openTab("Автоприёмка");
+  return view;
 }
 
 function getRuleDetails(container: HTMLElement): HTMLDetailsElement[] {
@@ -59,7 +75,7 @@ function getRuleDetails(container: HTMLElement): HTMLDetailsElement[] {
 
 describe("SettingsDialog auto-accept rules", () => {
   it("renders default rules collapsed initially and syncs individual toggle events", async () => {
-    const view = await mountSettingsDialog();
+    const view = await mountAutoAcceptSettingsDialog();
     try {
       const details = getRuleDetails(view.container);
       const toggleAll = view.container.querySelector<HTMLButtonElement>(
@@ -88,7 +104,7 @@ describe("SettingsDialog auto-accept rules", () => {
   });
 
   it("opens newly added rules expanded immediately", async () => {
-    const view = await mountSettingsDialog();
+    const view = await mountAutoAcceptSettingsDialog();
     try {
       const initialCount = getRuleDetails(view.container).length;
       const addButton = Array.from(
@@ -109,7 +125,7 @@ describe("SettingsDialog auto-accept rules", () => {
   });
 
   it("expands and collapses all rules via the toggle-all button", async () => {
-    const view = await mountSettingsDialog();
+    const view = await mountAutoAcceptSettingsDialog();
     try {
       const toggleAll = view.container.querySelector<HTMLButtonElement>(
         ".rules-toggle-all",
@@ -138,7 +154,7 @@ describe("SettingsDialog auto-accept rules", () => {
 
   it("toggles rule enabled checkbox without expanding collapsed details", async () => {
     const onSave = vi.fn();
-    const view = await mountSettingsDialog({ onSave });
+    const view = await mountAutoAcceptSettingsDialog({ onSave });
     try {
       const firstCard = view.container.querySelector(".rule-card");
       const checkbox = firstCard?.querySelector<HTMLInputElement>(
@@ -176,7 +192,7 @@ describe("SettingsDialog auto-accept rules", () => {
     const emptySettings = cloneSettings(DEFAULT_SETTINGS);
     emptySettings.autoAcceptRules = [];
 
-    const view = await mountSettingsDialog({
+    const view = await mountAutoAcceptSettingsDialog({
       settings: emptySettings,
       onSave,
     });
@@ -213,7 +229,7 @@ describe("SettingsDialog auto-accept rules", () => {
 
   it("allows toggling the commentsOnly AST category on a rule and saves it", async () => {
     const onSave = vi.fn();
-    const view = await mountSettingsDialog({ onSave });
+    const view = await mountAutoAcceptSettingsDialog({ onSave });
     try {
       const addButton = Array.from(
         view.container.querySelectorAll<HTMLButtonElement>("button"),
@@ -261,7 +277,7 @@ describe("SettingsDialog auto-accept rules", () => {
   });
 
   it("shows mechanical category hints under checkboxes inside rules without top help disclosure", async () => {
-    const view = await mountSettingsDialog();
+    const view = await mountAutoAcceptSettingsDialog();
     try {
       expect(view.container.querySelector(".rules-help")).toBeNull();
       expect(view.container.textContent).not.toContain(
@@ -312,6 +328,167 @@ describe("SettingsDialog auto-accept rules", () => {
           hint: "В файле обновлены только обращения к переименованному идентификатору без его определения",
         },
       ]);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+describe("SettingsDialog diff engine setting", () => {
+  it.each([
+    {
+      initialEngine: "structural" as const,
+      initialChecked: false,
+      expectedEngine: "line" as const,
+    },
+    {
+      initialEngine: "line" as const,
+      initialChecked: true,
+      expectedEngine: "structural" as const,
+    },
+  ])(
+    "toggles diffEngine from $initialEngine to $expectedEngine and saves",
+    async ({ initialEngine, initialChecked, expectedEngine }) => {
+      const onSave = vi.fn();
+      const settings = cloneSettings(DEFAULT_SETTINGS);
+      settings.diffEngine = initialEngine;
+
+      const view = await mountSettingsDialog({ settings, onSave });
+      try {
+        const label = Array.from(
+          view.container.querySelectorAll<HTMLLabelElement>(
+            "label.checkbox-field",
+          ),
+        ).find(
+          (el) =>
+            el.querySelector(".checkbox-field-title")?.textContent?.trim() ===
+            "Использовать построчный режим",
+        );
+        expect(label).toBeDefined();
+        expect(label?.querySelector(".field-hint")?.textContent).toContain(
+          "OmniDiff",
+        );
+
+        const checkbox = label?.querySelector<HTMLInputElement>(
+          'input[type="checkbox"]',
+        );
+        expect(checkbox?.checked).toBe(initialChecked);
+
+        checkbox?.click();
+        await nextTick();
+        expect(checkbox?.checked).toBe(!initialChecked);
+
+        view.container
+          .querySelector<HTMLButtonElement>(".dialog-footer .btn-primary")
+          ?.click();
+        await nextTick();
+
+        expect(onSave).toHaveBeenCalledTimes(1);
+        const saved = onSave.mock.calls[0][0] as AppSettings;
+        expect(saved.diffEngine).toBe(expectedEngine);
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+});
+
+describe("SettingsDialog reset all settings", () => {
+  it("requires two clicks to emit reset and close", async () => {
+    const onReset = vi.fn();
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    const view = await mountSettingsDialog({ onReset, onSave, onClose });
+    try {
+      const resetButton = view.container.querySelector<HTMLButtonElement>(
+        ".dialog-footer .reset-settings-btn",
+      );
+      expect(resetButton).not.toBeNull();
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+
+      // First click arms confirmation without resetting or closing
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+      expect(onReset).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onSave).not.toHaveBeenCalled();
+
+      // Second click confirms reset and closes dialog
+      resetButton?.click();
+      await nextTick();
+      expect(onReset).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSave).not.toHaveBeenCalled();
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("cancels pending reset confirmation on tab switch, outside click, focus shift, blur, or dialog close", async () => {
+    const onReset = vi.fn();
+    const onClose = vi.fn();
+    const view = await mountSettingsDialog({ onReset, onClose });
+    try {
+      const resetButton = view.container.querySelector<HTMLButtonElement>(
+        ".dialog-footer .reset-settings-btn",
+      );
+      expect(resetButton).not.toBeNull();
+
+      // Clicking another tab cancels confirmation
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+
+      await view.openTab("Этапы");
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+
+      // Clicking inside dialog body cancels confirmation (covers macOS WebKit where click doesn't focus buttons)
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+
+      view.container.querySelector<HTMLElement>(".dialog-body")?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+
+      // Moving keyboard focus to another control inside dialog cancels confirmation even without button focus
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+
+      const saveButton = view.container.querySelector<HTMLButtonElement>(
+        ".dialog-footer .btn-primary",
+      );
+      saveButton?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+
+      // Blurring the button cancels confirmation
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+
+      resetButton?.dispatchEvent(new FocusEvent("blur"));
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+
+      // Native dialog close resets confirmation state
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+
+      view.container.querySelector("dialog")?.dispatchEvent(new Event("close"));
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // Next single click arms again instead of immediately resetting
+      resetButton?.click();
+      await nextTick();
+      expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
+      expect(onReset).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }
