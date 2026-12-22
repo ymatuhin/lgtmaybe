@@ -33,6 +33,8 @@ const emit = defineEmits<{
   select: [];
 }>();
 
+const isReviewed = computed(() => props.entry.reviewStatus === "reviewed");
+
 const pathParts = computed(() => {
   const idx = props.entry.path.lastIndexOf("/");
   if (idx < 0) {
@@ -65,7 +67,7 @@ function categoryLabel(cat: MechanicalCategory): string {
 
 function onHeaderClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
-  if (target?.closest("button, label, input, a")) return;
+  if (target?.closest("button, a")) return;
   if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
   emit("select");
   emit("toggleCollapse");
@@ -73,12 +75,13 @@ function onHeaderClick(event: MouseEvent) {
 </script>
 
 <template>
-  <div
-    class="file-header-bar"
-    :class="{ 'is-active': active, 'is-collapsed': collapsed }"
-    aria-label="Заголовок файла"
-    @click="onHeaderClick"
-  >
+  <div class="file-header-sticky">
+    <div
+      class="file-header-bar"
+      :class="{ 'is-active': active, 'is-collapsed': collapsed }"
+      aria-label="Заголовок файла"
+      @click="onHeaderClick"
+    >
     <div class="file-header-left">
       <button
         type="button"
@@ -106,24 +109,6 @@ function onHeaderClick(event: MouseEvent) {
           />
         </svg>
       </button>
-
-      <label
-        class="reviewed-check"
-        :class="{ 'is-reviewed': entry.reviewStatus === 'reviewed' }"
-        title="Отметить файл просмотренным (v)"
-        @click.stop
-      >
-        <input
-          type="checkbox"
-          :class="{
-            'review-check-auto':
-              entry.autoAccepted && entry.reviewStatus === 'reviewed',
-          }"
-          :checked="entry.reviewStatus === 'reviewed'"
-          @change="emit('toggleReviewed')"
-        />
-        <span>Просмотрено</span>
-      </label>
 
       <span class="file-path mono" :title="entry.path">
         <img
@@ -157,9 +142,9 @@ function onHeaderClick(event: MouseEvent) {
       <span
         v-if="entry.autoAccepted && entry.reviewStatus === 'reviewed'"
         class="badge badge-reviewed"
-        :title="entry.autoAcceptRuleName ?? 'Автопринято по правилу'"
+        :title="entry.autoAcceptRuleName ?? 'Принято автоматически по правилу'"
       >
-        Автопринято
+        Принято автоматически
       </span>
 
       <button
@@ -167,9 +152,10 @@ function onHeaderClick(event: MouseEvent) {
         type="button"
         class="btn-subtle since-btn"
         :aria-pressed="isShowingSinceLastReview"
+        title="Показать только изменения после последней отметки «Просмотрено»"
         @click.stop="emit('toggleSinceLastReview')"
       >
-        Изменения с последнего просмотра
+        Только новое
       </button>
     </div>
 
@@ -220,44 +206,49 @@ function onHeaderClick(event: MouseEvent) {
         </button>
       </div>
 
-      <button
-        v-if="!entry.isBinary"
-        type="button"
-        class="btn-subtle header-action-btn"
-        :aria-pressed="Boolean(hasExplanation)"
-        :disabled="Boolean(isExplaining)"
-        title="Объяснить изменения через ИИ-CLI"
-        @click.stop="emit('explainFile')"
+      <span
+        class="hover-actions"
+        :class="{ 'is-pinned': isExplaining || hasExplanation }"
       >
-        <span v-if="isExplaining" class="spinner spinner-sm" aria-hidden="true" />
-        <span>Объяснить</span>
-      </button>
+        <button
+          v-if="!entry.isBinary"
+          type="button"
+          class="btn-subtle header-action-btn"
+          :aria-pressed="Boolean(hasExplanation)"
+          :disabled="Boolean(isExplaining)"
+          title="Объяснить изменения через ИИ-CLI"
+          @click.stop="emit('explainFile')"
+        >
+          <span v-if="isExplaining" class="spinner spinner-sm" aria-hidden="true" />
+          <span>Объяснить</span>
+        </button>
 
-      <button
-        type="button"
-        class="btn-subtle header-icon-btn"
-        aria-label="Копировать путь к файлу"
-        title="Копировать путь к файлу"
-        @click.stop="emit('copyPath')"
-      >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.35" />
-          <path d="M3 10.5H2.5C1.95 10.5 1.5 10.05 1.5 9.5V2.5C1.5 1.95 1.95 1.5 2.5 1.5H9.5C10.05 1.5 10.5 1.95 10.5 2.5V3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-        </svg>
-      </button>
+        <button
+          type="button"
+          class="btn-subtle header-icon-btn"
+          aria-label="Копировать путь к файлу"
+          title="Копировать путь к файлу"
+          @click.stop="emit('copyPath')"
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.35" />
+            <path d="M3 10.5H2.5C1.95 10.5 1.5 10.05 1.5 9.5V2.5C1.5 1.95 1.95 1.5 2.5 1.5H9.5C10.05 1.5 10.5 1.95 10.5 2.5V3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+          </svg>
+        </button>
 
-      <button
-        type="button"
-        class="btn-subtle header-icon-btn"
-        aria-label="Открыть файл в редакторе"
-        title="Открыть файл в редакторе"
-        @click.stop="emit('openInEditor')"
-      >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M6.5 3.5H3.5C2.95 3.5 2.5 3.95 2.5 4.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H11.5C12.05 13.5 12.5 13.05 12.5 12.5V9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-          <path d="M9.5 2.5H13.5V6.5M13.5 2.5L7.5 8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
+        <button
+          type="button"
+          class="btn-subtle header-icon-btn"
+          aria-label="Открыть файл в редакторе"
+          title="Открыть файл в редакторе"
+          @click.stop="emit('openInEditor')"
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6.5 3.5H3.5C2.95 3.5 2.5 3.95 2.5 4.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H11.5C12.05 13.5 12.5 13.05 12.5 12.5V9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            <path d="M9.5 2.5H13.5V6.5M13.5 2.5L7.5 8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </span>
 
       <span v-if="!entry.isBinary" class="file-line-stats mono">
         <span class="stat-add">+{{ entry.additions }}</span>
@@ -294,49 +285,73 @@ function onHeaderClick(event: MouseEvent) {
           commentCount
         }}</span>
       </button>
+
+      <button
+        type="button"
+        class="reviewed-toggle"
+        :aria-pressed="isReviewed"
+        :title="
+          isReviewed && entry.autoAccepted
+            ? `Принято автоматически${entry.autoAcceptRuleName ? `: ${entry.autoAcceptRuleName}` : ''} · клавиша v`
+            : 'Клавиша v'
+        "
+        @click.stop="emit('toggleReviewed')"
+      >
+        <span class="reviewed-box" aria-hidden="true">{{ isReviewed ? "✓" : "" }}</span>
+        <span>Просмотрено</span>
+      </button>
+    </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.file-header-bar {
+.file-header-sticky {
   position: sticky;
   top: 0;
   z-index: 4;
+  padding: 6px 8px 0;
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+
+.file-header-bar {
+  position: relative;
   min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 4px 12px;
+  padding: 5px 10px;
   background-color: var(--bg-surface);
-  background-image: var(--file-header-pattern, none);
-  background-size: var(--file-pattern-size, auto);
-  background-position: var(--file-pattern-position, center);
-  border-top: 1px solid var(--border-strong);
-  border-bottom: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
-  flex-shrink: 0;
   cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
 .file-header-bar.is-collapsed:hover {
   background-color: var(--bg-hover);
 }
 
+.file-header-bar.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+}
+
 .file-header-bar.is-active::before {
   content: "";
   position: absolute;
-  inset-block: 0;
+  inset-block: 5px;
   left: 0;
   width: 3px;
+  border-radius: 0 2px 2px 0;
   background: var(--accent);
   pointer-events: none;
 }
 
 .file-header-bar.is-collapsed {
-  border-bottom-color: transparent;
   box-shadow: none;
 }
 
@@ -372,33 +387,45 @@ function onHeaderClick(event: MouseEvent) {
   flex-wrap: wrap;
 }
 
-.reviewed-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
+.reviewed-toggle {
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-color: var(--border-subtle);
   background: var(--bg-elevated);
   font-size: 12px;
   color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
 }
 
-.reviewed-check.is-reviewed {
+.reviewed-toggle[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--diff-add-text) 45%, transparent);
   background: var(--diff-add-bg);
   color: var(--diff-add-text);
 }
 
-.reviewed-check input[type="checkbox"] {
-  margin: 0;
-  cursor: pointer;
+.reviewed-box {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1;
 }
 
-.reviewed-check input[type="checkbox"].review-check-auto {
-  accent-color: var(--diff-add-text);
+/* Secondary file actions appear on hover, keyboard focus or for the active file */
+.hover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  visibility: hidden;
+}
+
+.file-header-bar:hover .hover-actions,
+.file-header-bar:focus-within .hover-actions,
+.file-header-bar.is-active .hover-actions,
+.hover-actions.is-pinned {
+  visibility: visible;
 }
 
 .file-path {
@@ -406,7 +433,7 @@ function onHeaderClick(event: MouseEvent) {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   word-break: break-all;
   cursor: text;
 }
@@ -437,7 +464,7 @@ function onHeaderClick(event: MouseEvent) {
 }
 
 .since-btn {
-  font-size: 11.5px;
+  font-size: 11px;
   min-block-size: 22px;
   padding: 1px 8px;
 }
@@ -468,7 +495,7 @@ function onHeaderClick(event: MouseEvent) {
 }
 
 .comment-count {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -490,7 +517,7 @@ function onHeaderClick(event: MouseEvent) {
 .header-action-btn {
   min-block-size: 24px;
   padding: 1px 7px;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 

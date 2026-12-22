@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -594,6 +594,8 @@ pub struct AppSettings {
     pub collapse_imports: bool,
     #[serde(default = "default_word_wrap")]
     pub word_wrap: bool,
+    #[serde(default)]
+    pub preview_by_file_type: BTreeMap<String, bool>,
     pub large_file_line_limit: usize,
     pub large_file_byte_limit: usize,
     #[serde(default = "crate::auto_accept::default_auto_accept_rules")]
@@ -624,6 +626,7 @@ impl Default for AppSettings {
             ignore_whitespace: false,
             collapse_imports: false,
             word_wrap: true,
+            preview_by_file_type: BTreeMap::new(),
             large_file_line_limit: 5_000,
             large_file_byte_limit: 1_048_576,
             auto_accept_rules: crate::auto_accept::default_auto_accept_rules(),

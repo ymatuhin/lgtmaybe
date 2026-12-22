@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import {
+  confirmDestructiveAction,
   isMacOsTauri,
   listenOpenSettings,
   watchWindowFullscreen,
@@ -26,7 +27,10 @@ import QuickSearchDialog from "./components/QuickSearchDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import { useKeyboardNavigation } from "./composables/useKeyboardNavigation";
 import { useResizablePane } from "./composables/useResizablePane";
-import { useReviewWorkspace } from "./composables/useReviewWorkspace";
+import {
+  getPreviewFileType,
+  useReviewWorkspace,
+} from "./composables/useReviewWorkspace";
 import type {
   ChangedDefinitionSummary,
   DiffFileEntry,
@@ -34,6 +38,7 @@ import type {
   ReviewComment,
 } from "./types/ipc";
 import { buildCompressedFileTree, flattenTreeEntries } from "./utils/fileTree";
+import { pickDefaultBaseRef } from "./utils/gitRefs";
 
 const workspace = useReviewWorkspace();
 
@@ -57,8 +62,6 @@ const quickDialogOpen = ref(false);
 const quickDialogMode = ref<"search" | "shortcuts">("search");
 const diffSearchOpen = ref(false);
 const diffSearchBarRef = ref<InstanceType<typeof DiffSearchBar> | null>(null);
-const rightTabAiRef = ref<HTMLButtonElement | null>(null);
-const rightTabCommentsRef = ref<HTMLButtonElement | null>(null);
 const pendingLineJump = ref<{
   path: string;
   line: number;
@@ -73,7 +76,6 @@ const openFileComposers = ref(new Set<string>());
 const pinnedFeedPaths = ref(new Set<string>());
 
 const EMPTY_COMMENTS: ReviewComment[] = [];
-const FILE_HEADER_PATTERN_COUNT = 7;
 const sectionElements = new Map<string, HTMLElement>();
 const codeDiffRefs = new Map<string, InstanceType<typeof CodeDiffView>>();
 let pinnedScrollTarget: { path: string } | null = null;
@@ -113,10 +115,7 @@ const commentedPaths = computed(() => {
 const treeData = computed(() =>
   buildCompressedFileTree(workspace.scopedEntries.value, {
     query: workspace.searchQuery.value,
-    hideReviewed: workspace.hideReviewed.value,
-    hideAutoAccepted: workspace.hideAutoAccepted.value,
-    onlyUpdated: workspace.onlyUpdated.value,
-    onlyWithComments: workspace.onlyWithComments.value,
+    filter: workspace.fileFilter.value,
     commentedPaths: commentedPaths.value,
   }),
 );
@@ -182,12 +181,11 @@ function isShowingSinceLastReviewFor(path: string): boolean {
 }
 
 function isSvgPath(path: string): boolean {
-  return path.toLowerCase().endsWith(".svg");
+  return getPreviewFileType(path) === "svg";
 }
 
 function isMarkdownPath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return lower.endsWith(".md") || lower.endsWith(".markdown");
+  return getPreviewFileType(path) === "markdown";
 }
 
 function definitionChangePrefix(changeKind: string): string {
@@ -292,11 +290,11 @@ function jumpToFileLine(
     workspace.selectStage(null);
     pinnedFeedPaths.value = new Set();
   }
-  if (workspace.markdownPreviewPaths.value.has(path)) {
-    workspace.toggleMarkdownPreview(path);
-  }
-  if (isSvgPath(path) && !workspace.svgCodeViewPaths.value.has(path) && line != null) {
-    workspace.toggleSvgCodeView(path);
+  if (
+    workspace.isFileInPreview(path) &&
+    (isMarkdownPath(path) || (isSvgPath(path) && line != null))
+  ) {
+    workspace.showFileCodeTemporarily(path);
   }
   if (line != null) {
     workspace.revealMechanicalDiff(path);
@@ -347,28 +345,6 @@ function handleJumpToSearchMatch(match: DiffSearchMatch) {
 function handleExplainFile(path: string) {
   expandFile(path, "high");
   void workspace.explainFileChange(path);
-}
-
-function onRightTabKeyDown(event: KeyboardEvent) {
-  const order: Array<"ai" | "comments"> = ["ai", "comments"];
-  const currentIdx = order.indexOf(workspace.rightPanelTab.value);
-  let nextIdx = -1;
-  if (event.key === "ArrowRight") {
-    nextIdx = (currentIdx + 1) % order.length;
-  } else if (event.key === "ArrowLeft") {
-    nextIdx = (currentIdx - 1 + order.length) % order.length;
-  } else if (event.key === "Home") {
-    nextIdx = 0;
-  } else if (event.key === "End") {
-    nextIdx = order.length - 1;
-  }
-  if (nextIdx < 0) return;
-  event.preventDefault();
-  const nextTab = order[nextIdx];
-  workspace.openRightPanel(nextTab);
-  void nextTick(() => {
-    (nextTab === "ai" ? rightTabAiRef.value : rightTabCommentsRef.value)?.focus();
-  });
 }
 
 function clearPinnedScrollTarget() {
@@ -970,31 +946,78 @@ function jumpFeedHunk(direction: 1 | -1) {
 
   if (direction === 1) {
     const nextHunk = hunks.find(
-      (el) => el.getBoundingClientRect().top - containerTop > 44,
+      (el) => el.getBoundingClientRect().top - containerTop > 48,
     );
     if (nextHunk) {
       const targetTop =
         container.scrollTop +
         (nextHunk.getBoundingClientRect().top - containerTop) -
-        40;
+        44;
       container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
       return;
     }
   } else {
     const prevHunk = [...hunks]
       .reverse()
-      .find((el) => el.getBoundingClientRect().top - containerTop < 32);
+      .find((el) => el.getBoundingClientRect().top - containerTop < 36);
     if (prevHunk) {
       const targetTop =
         container.scrollTop +
         (prevHunk.getBoundingClientRect().top - containerTop) -
-        40;
+        44;
       container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
       return;
     }
   }
 
   selectRelativeFile(direction);
+}
+
+async function handleClearComments() {
+  const confirmed = await confirmDestructiveAction(
+    "Удалить все комментарии для текущего сравнения?",
+    "Удалить",
+  );
+  if (confirmed) void workspace.clearComments();
+}
+
+async function handleResetSession() {
+  const confirmed = await confirmDestructiveAction(
+    "Сбросить сессию? Отметки «Просмотрено», комментарии и этапы для текущего сравнения будут удалены.",
+    "Сбросить",
+  );
+  if (confirmed) void workspace.resetSession();
+}
+
+function resetFileFilters() {
+  workspace.fileFilter.value = "all";
+  workspace.searchQuery.value = "";
+}
+
+function showLatestCommit() {
+  const latest = workspace.commits.value[0];
+  if (latest) void workspace.setCompareSource({ kind: "commit", sha: latest.sha });
+}
+
+// Hidden while refs load and when the current branch is itself the default base
+const canCompareWithDefaultBase = computed(
+  () =>
+    workspace.refs.value.length > 0 &&
+    pickDefaultBaseRef(workspace.refs.value) !==
+      workspace.repoContext.value?.currentBranch,
+);
+
+function compareWithDefaultBase() {
+  void workspace.setCompareSource({
+    kind: "range",
+    base: pickDefaultBaseRef(workspace.refs.value),
+    head: "HEAD",
+  });
+}
+
+function openShortcutsHelp() {
+  quickDialogMode.value = "shortcuts";
+  quickDialogOpen.value = true;
 }
 
 function openSettingsDialog() {
@@ -1051,10 +1074,7 @@ useKeyboardNavigation({
     }
   },
   openSettings: openSettingsDialog,
-  openShortcutsHelp: () => {
-    quickDialogMode.value = "shortcuts";
-    quickDialogOpen.value = true;
-  },
+  openShortcutsHelp,
   zoomIn: () => {
     void workspace.stepUiZoom(1);
   },
@@ -1138,31 +1158,29 @@ onUnmounted(() => {
       :compare-source="workspace.compareSource.value"
       :commits="workspace.commits.value"
       :refs="workspace.refs.value"
-      :reviewed-count="workspace.reviewedCount.value"
-      :total-file-count="workspace.entries.value.length"
       :draft-comment-count="workspace.draftComments.value.length"
-      :total-comment-count="workspace.session.value?.comments.length ?? 0"
       :is-loading="workspace.isLoadingEntries.value"
       :loading-label="workspace.loadingContextLabel.value"
-      :is-running-ai="workspace.isRunningAi.value"
+      :left-panel-open="workspace.isLeftPanelOpen.value"
       :right-panel-open="workspace.isRightPanelOpen.value"
-      :right-panel-tab="workspace.rightPanelTab.value"
-      :ai-stage-count="workspace.activeAiGrouping.value?.stages.length ?? 0"
       @open-repo="workspace.openRepo($event)"
       @browse-repo="workspace.browseAndOpenRepo()"
       @change-source="workspace.setCompareSource($event)"
       @open-prompt-export="promptExportOpen = true"
-      @toggle-right-panel="workspace.toggleRightPanel($event)"
+      @toggle-left-panel="workspace.toggleLeftPanel()"
+      @toggle-right-panel="workspace.toggleRightPanel()"
       @refresh="workspace.refreshEntries(true)"
+      @open-settings="openSettingsDialog()"
+      @open-shortcuts="openShortcutsHelp()"
     />
 
     <!-- Welcome screen when no repository is open -->
     <main v-if="!workspace.repoContext.value" class="welcome-screen">
       <section class="welcome-card">
-        <h1>diffreview</h1>
+        <h1>lgtmaybe</h1>
         <p class="welcome-sub">
-          Локальный просмотр изменений после ИИ-агентов с AST-диффом OmniDiff,
-          сохранением прогресса и экспортом замечаний в промпт.
+          Просмотр изменений после ИИ-агентов: дифф по структуре кода,
+          отметки «Просмотрено» между итерациями и замечания одним промптом.
         </p>
         <button
           type="button"
@@ -1204,48 +1222,51 @@ onUnmounted(() => {
             </li>
           </ul>
         </div>
+
+        <p class="welcome-hint">
+          Нажмите <kbd class="mono">?</kbd>, чтобы увидеть горячие клавиши
+        </p>
       </section>
     </main>
 
     <!-- Main 3-pane review workspace (Left Tree | Center Diff | Right AI Stages) -->
     <div v-else class="workspace">
-      <FileTreeSidebar
-        v-model:search-query="workspace.searchQuery.value"
-        v-model:hide-reviewed="workspace.hideReviewed.value"
-        v-model:hide-auto-accepted="workspace.hideAutoAccepted.value"
-        v-model:only-updated="workspace.onlyUpdated.value"
-        v-model:only-with-comments="workspace.onlyWithComments.value"
-        :commented-paths="commentedPaths"
-        :entries="workspace.scopedEntries.value"
-        :tree-data="treeData"
-        :selected-file-path="workspace.selectedFilePath.value"
-        :selected-stage="workspace.selectedStage.value"
-        :selected-stage-number="workspace.selectedStageNumber.value"
-        :next-stage="workspace.nextStage.value"
-        :total-additions="workspace.scopedAdditions.value"
-        :total-deletions="workspace.scopedDeletions.value"
-        :is-switching="Boolean(workspace.loadingContextLabel.value)"
-        :icon-theme-mode="workspace.activeScheme.value.mode"
-        :width="leftPane.width.value"
-        @select-file="scrollToFile($event, { expand: true })"
-        @toggle-reviewed="handleToggleReviewed($event)"
-        @toggle-paths-reviewed="handleSetPathsReviewed"
-        @clear-stage-selection="handleClearStageSelection()"
-        @select-next-stage="handleSelectNextStage()"
-      />
+      <template v-if="workspace.isLeftPanelOpen.value">
+        <FileTreeSidebar
+          v-model:search-query="workspace.searchQuery.value"
+          v-model:file-filter="workspace.fileFilter.value"
+          :commented-paths="commentedPaths"
+          :entries="workspace.scopedEntries.value"
+          :tree-data="treeData"
+          :selected-file-path="workspace.selectedFilePath.value"
+          :selected-stage="workspace.selectedStage.value"
+          :selected-stage-number="workspace.selectedStageNumber.value"
+          :next-stage="workspace.nextStage.value"
+          :total-additions="workspace.scopedAdditions.value"
+          :total-deletions="workspace.scopedDeletions.value"
+          :is-switching="Boolean(workspace.loadingContextLabel.value)"
+          :icon-theme-mode="workspace.activeScheme.value.mode"
+          :width="leftPane.width.value"
+          @select-file="scrollToFile($event, { expand: true })"
+          @toggle-reviewed="handleToggleReviewed($event)"
+          @toggle-paths-reviewed="handleSetPathsReviewed"
+          @clear-stage-selection="handleClearStageSelection()"
+          @select-next-stage="handleSelectNextStage()"
+        />
 
-      <div
-        class="resize-sash"
-        :class="{ 'is-dragging': leftPane.isDragging.value }"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Изменить ширину дерева файлов"
-        @pointerdown="leftPane.onPointerDown"
-        @pointermove="leftPane.onPointerMove"
-        @pointerup="leftPane.onPointerUp"
-        @pointercancel="leftPane.onPointerUp"
-        @lostpointercapture="leftPane.onLostPointerCapture"
-      />
+        <div
+          class="resize-sash"
+          :class="{ 'is-dragging': leftPane.isDragging.value }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину дерева файлов"
+          @pointerdown="leftPane.onPointerDown"
+          @pointermove="leftPane.onPointerMove"
+          @pointerup="leftPane.onPointerUp"
+          @pointercancel="leftPane.onPointerUp"
+          @lostpointercapture="leftPane.onLostPointerCapture"
+        />
+      </template>
 
       <main class="diff-workspace">
         <GlobalDiffBar
@@ -1263,8 +1284,8 @@ onUnmounted(() => {
           @toggle-word-wrap="workspace.toggleWordWrap()"
           @toggle-collapse-all="toggleCollapseAll()"
           @open-diff-search="diffSearchOpen = true"
-          @clear-comments="workspace.clearComments()"
-          @reset-session="workspace.resetSession()"
+          @clear-comments="handleClearComments()"
+          @reset-session="handleResetSession()"
         />
 
         <DiffSearchBar
@@ -1298,18 +1319,15 @@ onUnmounted(() => {
         >
           <div ref="feedListRef" class="diff-feed-list">
             <section
-              v-for="(entry, fileIdx) in feedEntries"
+              v-for="entry in feedEntries"
               :key="entry.path"
               :ref="(el) => setSectionRef(entry.path, el)"
               :data-file-path="entry.path"
               class="diff-file-section"
-              :class="[
-                `file-pattern-${fileIdx % FILE_HEADER_PATTERN_COUNT}`,
-                {
-                  'is-active-file': entry.path === workspace.selectedFilePath.value,
-                  'is-collapsed-file': collapsedFilePaths.has(entry.path),
-                },
-              ]"
+              :class="{
+                'is-active-file': entry.path === workspace.selectedFilePath.value,
+                'is-collapsed-file': collapsedFilePaths.has(entry.path),
+              }"
             >
               <FileHeaderBar
                 :entry="entry"
@@ -1320,9 +1338,9 @@ onUnmounted(() => {
                 :active="entry.path === workspace.selectedFilePath.value"
                 :icon-theme-mode="workspace.activeScheme.value.mode"
                 :is-svg="isSvgPath(entry.path)"
-                :is-svg-code-view="workspace.svgCodeViewPaths.value.has(entry.path)"
+                :is-svg-code-view="isSvgPath(entry.path) && !workspace.isFileInPreview(entry.path)"
                 :is-markdown="isMarkdownPath(entry.path)"
-                :is-markdown-preview="workspace.markdownPreviewPaths.value.has(entry.path)"
+                :is-markdown-preview="isMarkdownPath(entry.path) && workspace.isFileInPreview(entry.path)"
                 :is-explaining="Boolean(workspace.explanationsByFile.value[entry.path]?.loading)"
                 :has-explanation="Boolean(workspace.explanationsByFile.value[entry.path])"
                 @select="workspace.selectedFilePath.value = entry.path"
@@ -1330,8 +1348,8 @@ onUnmounted(() => {
                 @toggle-reviewed="handleToggleReviewed(entry.path)"
                 @toggle-file-comments="toggleFileComposer(entry.path)"
                 @toggle-since-last-review="workspace.toggleSinceLastReview(entry.path)"
-                @toggle-svg-code-view="workspace.toggleSvgCodeView(entry.path)"
-                @toggle-markdown-preview="workspace.toggleMarkdownPreview(entry.path)"
+                @toggle-svg-code-view="workspace.toggleFilePreview(entry.path)"
+                @toggle-markdown-preview="workspace.toggleFilePreview(entry.path)"
                 @explain-file="handleExplainFile(entry.path)"
                 @copy-path="workspace.copyFileLocation(entry.path)"
                 @open-in-editor="workspace.openFileInEditor(entry.path)"
@@ -1420,7 +1438,7 @@ onUnmounted(() => {
                 <ImageDiffView
                   v-else-if="
                     workspace.imageDiffsByPath.value[entry.path] &&
-                    !workspace.svgCodeViewPaths.value.has(entry.path)
+                    (!isSvgPath(entry.path) || workspace.isFileInPreview(entry.path))
                   "
                   :image-diff="workspace.imageDiffsByPath.value[entry.path]"
                 />
@@ -1429,7 +1447,7 @@ onUnmounted(() => {
                   v-else-if="
                     workspace.fileDiffsByPath.value[entry.path] &&
                     isMarkdownPath(entry.path) &&
-                    workspace.markdownPreviewPaths.value.has(entry.path)
+                    workspace.isFileInPreview(entry.path)
                   "
                   :detail="workspace.fileDiffsByPath.value[entry.path]"
                 />
@@ -1500,15 +1518,51 @@ onUnmounted(() => {
 
         <div v-else class="empty-diff-state">
           <p v-if="workspace.isLoadingEntries.value">Сканирование изменений…</p>
-          <p v-else-if="workspace.entries.value.length === 0">
-            Нет изменений для выбранного источника ({{
-              workspace.sourceLabel.value
-            }}).
-          </p>
-          <p v-else-if="workspace.selectedStage.value">
-            Все файлы этапа скрыты текущими фильтрами.
-          </p>
-          <p v-else>Все файлы скрыты текущими фильтрами.</p>
+          <template v-else-if="workspace.entries.value.length === 0">
+            <p>Нет изменений: {{ workspace.sourceLabel.value }}.</p>
+            <div class="empty-actions">
+              <template v-if="workspace.compareSource.value.kind === 'uncommitted'">
+                <button
+                  v-if="workspace.commits.value.length > 0"
+                  type="button"
+                  class="btn-subtle"
+                  @click="showLatestCommit()"
+                >
+                  Открыть последний коммит
+                </button>
+                <button
+                  v-if="canCompareWithDefaultBase"
+                  type="button"
+                  class="btn-subtle"
+                  @click="compareWithDefaultBase()"
+                >
+                  Сравнить с {{ pickDefaultBaseRef(workspace.refs.value) }}
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="btn-subtle"
+                @click="workspace.setCompareSource({ kind: 'uncommitted' })"
+              >
+                Показать незакоммиченное
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <p>
+              {{
+                workspace.selectedStage.value
+                  ? "Все файлы этапа скрыты фильтром."
+                  : "Все файлы скрыты фильтром."
+              }}
+            </p>
+            <div class="empty-actions">
+              <button type="button" class="btn-subtle" @click="resetFileFilters()">
+                Сбросить фильтр
+              </button>
+            </div>
+          </template>
         </div>
       </main>
 
@@ -1531,65 +1585,47 @@ onUnmounted(() => {
           :style="{ width: `${rightPane.width.value}px` }"
           aria-label="Дополнительная панель ревью"
         >
-          <header class="right-sidebar-header">
-            <div
-              role="tablist"
-              aria-label="Вкладки правой панели"
-              class="right-tabs"
-              @keydown="onRightTabKeyDown"
-            >
+          <div class="right-sidebar-header">
+            <div role="group" aria-label="Раздел правой панели" class="segmented">
               <button
-                id="right-tab-ai"
-                ref="rightTabAiRef"
                 type="button"
-                role="tab"
-                class="right-tab"
-                :aria-selected="workspace.rightPanelTab.value === 'ai'"
-                :tabindex="workspace.rightPanelTab.value === 'ai' ? 0 : -1"
+                :aria-pressed="workspace.rightPanelTab.value === 'ai'"
                 @click="workspace.openRightPanel('ai')"
               >
+                <span
+                  v-if="workspace.isRunningAi.value"
+                  class="spinner spinner-sm"
+                  aria-hidden="true"
+                />
                 <span>Этапы</span>
                 <span
-                  v-if="workspace.activeAiGrouping.value"
-                  class="stage-count tabular"
+                  v-if="(workspace.activeAiGrouping.value?.stages.length ?? 0) > 0"
+                  class="segment-chip tabular"
                 >
-                  {{ workspace.activeAiGrouping.value.stages.length }}
+                  {{ workspace.activeAiGrouping.value?.stages.length }}
                 </span>
               </button>
               <button
-                id="right-tab-comments"
-                ref="rightTabCommentsRef"
                 type="button"
-                role="tab"
-                class="right-tab"
-                :aria-selected="workspace.rightPanelTab.value === 'comments'"
-                :tabindex="workspace.rightPanelTab.value === 'comments' ? 0 : -1"
+                :aria-pressed="workspace.rightPanelTab.value === 'comments'"
                 @click="workspace.openRightPanel('comments')"
               >
                 <span>Комментарии</span>
                 <span
                   v-if="(workspace.session.value?.comments.length ?? 0) > 0"
-                  class="stage-count tabular"
+                  class="segment-chip tabular"
                 >
                   {{ workspace.session.value?.comments.length }}
                 </span>
               </button>
             </div>
-            <button
-              type="button"
-              class="close-panel-btn"
-              aria-label="Скрыть правую панель"
-              @click="workspace.isRightPanelOpen.value = false"
-            >
-              ✕
-            </button>
-          </header>
+          </div>
 
           <div
             v-show="workspace.rightPanelTab.value === 'ai'"
-            role="tabpanel"
-            aria-labelledby="right-tab-ai"
+            role="region"
             class="right-tabpanel"
+            aria-label="Этапы"
           >
             <AiStagesPanel
               :entries="workspace.entries.value"
@@ -1608,9 +1644,9 @@ onUnmounted(() => {
 
           <div
             v-show="workspace.rightPanelTab.value === 'comments'"
-            role="tabpanel"
-            aria-labelledby="right-tab-comments"
+            role="region"
             class="right-tabpanel"
+            aria-label="Комментарии"
           >
             <CommentsPanel
               :comments="workspace.session.value?.comments ?? []"
@@ -1726,116 +1762,32 @@ onUnmounted(() => {
   position: relative;
   overflow-x: clip;
   background-color: var(--bg-canvas);
-  border-bottom: 1px solid var(--border-subtle);
-  margin-bottom: 28px;
-}
-
-.diff-file-section.file-pattern-0 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 14%, transparent);
-  --file-header-pattern: radial-gradient(
-    circle,
-    var(--file-pattern-ink) 1px,
-    transparent 1.35px
-  );
-  --file-pattern-size: 12px 12px;
-}
-
-.diff-file-section.file-pattern-1 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8.5%, transparent);
-  --file-header-pattern: linear-gradient(
-    45deg,
-    var(--file-pattern-ink) 0 0.5px,
-    transparent 0.5px calc(50% - 0.5px),
-    var(--file-pattern-ink) calc(50% - 0.5px) calc(50% + 0.5px),
-    transparent calc(50% + 0.5px) calc(100% - 0.5px),
-    var(--file-pattern-ink) calc(100% - 0.5px)
-  );
-  --file-pattern-size: 14px 14px;
-}
-
-.diff-file-section.file-pattern-2 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  --file-header-pattern:
-    linear-gradient(
-      to right,
-      transparent 0 8px,
-      var(--file-pattern-ink) 8px 9px,
-      transparent 9px
-    ),
-    linear-gradient(
-      to bottom,
-      transparent 0 8px,
-      var(--file-pattern-ink) 8px 9px,
-      transparent 9px
-    );
-  --file-pattern-size: 17px 17px;
-  --file-pattern-position: calc(50% + 8.5px) calc(50% + 8.5px);
-}
-
-.diff-file-section.file-pattern-3 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
-  --file-header-pattern:
-    linear-gradient(
-      45deg,
-      var(--file-pattern-ink) 0 0.5px,
-      transparent 0.5px calc(50% - 0.5px),
-      var(--file-pattern-ink) calc(50% - 0.5px) calc(50% + 0.5px),
-      transparent calc(50% + 0.5px) calc(100% - 0.5px),
-      var(--file-pattern-ink) calc(100% - 0.5px)
-    ),
-    linear-gradient(
-      -45deg,
-      var(--file-pattern-ink) 0 0.5px,
-      transparent 0.5px calc(50% - 0.5px),
-      var(--file-pattern-ink) calc(50% - 0.5px) calc(50% + 0.5px),
-      transparent calc(50% + 0.5px) calc(100% - 0.5px),
-      var(--file-pattern-ink) calc(100% - 0.5px)
-    );
-  --file-pattern-size: 20px 20px;
-}
-
-.diff-file-section.file-pattern-4 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8.5%, transparent);
-  --file-header-pattern: linear-gradient(
-    to right,
-    transparent 0 5px,
-    var(--file-pattern-ink) 5px 6px,
-    transparent 6px
-  );
-  --file-pattern-size: 11px 100%;
-}
-
-.diff-file-section.file-pattern-5 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 10%, transparent);
-  --file-header-pattern: radial-gradient(
-    circle,
-    transparent 2.4px,
-    var(--file-pattern-ink) 2.7px 3.5px,
-    transparent 3.8px
-  );
-  --file-pattern-size: 16px 16px;
-  --file-pattern-position: calc(50% + 8px) calc(50% + 8px);
-}
-
-.diff-file-section.file-pattern-6 {
-  --file-pattern-ink: color-mix(in srgb, var(--text-primary) 8.5%, transparent);
-  --file-header-pattern: linear-gradient(
-    to bottom,
-    transparent 0 5px,
-    var(--file-pattern-ink) 5px 6px,
-    transparent 6px
-  );
-  --file-pattern-size: 100% 11px;
+  margin-bottom: 32px;
 }
 
 .diff-file-section.is-collapsed-file {
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 
 .diff-file-body {
+  margin-left: 30px;
+  margin-right: 16px;
+  border-left: 2px solid color-mix(in srgb, var(--text-muted) 40%, var(--border-strong));
+  border-right: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-bottom-left-radius: var(--radius-md);
+  border-bottom-right-radius: var(--radius-md);
+  overflow: clip;
   background: transparent;
   content-visibility: auto;
   contain-intrinsic-size: auto 76px;
+  transition: border-color 0.12s ease;
+}
+
+.diff-file-section.is-active-file .diff-file-body {
+  border-left-color: color-mix(in srgb, var(--accent) 70%, var(--border-strong));
+  border-right-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong));
+  border-bottom-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong));
 }
 
 .diff-file-placeholder {
@@ -1847,7 +1799,7 @@ onUnmounted(() => {
   padding: 14px 16px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .diff-file-placeholder.is-error {
@@ -1866,42 +1818,45 @@ onUnmounted(() => {
   height: 36px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 6px 0 4px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   user-select: none;
   flex-shrink: 0;
 }
 
-.right-tabs {
+.segmented {
   display: flex;
-  align-items: stretch;
-  height: 100%;
-  min-width: 0;
-  overflow-x: auto;
+  width: 100%;
+  height: 26px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 2px;
+  gap: 2px;
 }
 
-.right-tab {
-  position: relative;
-  border-radius: 0;
-  padding: 0 10px;
-  min-block-size: 36px;
+.segmented button {
+  flex: 1;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 0;
+  padding: 0 9px;
   font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  flex: none;
+  border-radius: var(--radius-sm);
 }
 
-.right-tab[aria-selected="true"] {
-  color: var(--text-primary);
-}
-
-.right-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  border-block-end: 2px solid var(--accent);
+.segment-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
 }
 
 .right-tabpanel {
@@ -1925,7 +1880,7 @@ onUnmounted(() => {
 .symbol-pill {
   min-block-size: 20px;
   padding: 1px 7px;
-  font-size: 11.5px;
+  font-size: 11px;
   gap: 4px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
@@ -1959,19 +1914,7 @@ onUnmounted(() => {
   color: var(--diff-upd-text);
 }
 
-.stage-count {
-  font-size: 11px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  color: var(--text-muted);
-}
 
-.close-panel-btn {
-  min-block-size: 22px;
-  padding: 2px 6px;
-  color: var(--text-muted);
-}
 
 .welcome-screen {
   flex: 1;
@@ -2009,8 +1952,21 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-secondary);
+}
+
+.welcome-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.welcome-hint kbd {
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
 }
 
 .recent-block {
@@ -2048,7 +2004,7 @@ onUnmounted(() => {
 
 .recent-path {
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2057,14 +2013,22 @@ onUnmounted(() => {
 .empty-diff-state {
   flex: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   font-size: 13px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
-.empty-diff-state {
-  color: var(--text-muted);
+.empty-diff-state p {
+  margin: 0;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 </style>

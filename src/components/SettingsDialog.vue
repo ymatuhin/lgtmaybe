@@ -356,7 +356,7 @@ async function handleInstallCli() {
         :class="{ active: activeTab === 'ai' }"
         @click="activeTab = 'ai'"
       >
-        НейроГруппировка
+        Этапы (ИИ)
       </button>
       <button
         type="button"
@@ -707,7 +707,7 @@ async function handleInstallCli() {
             <input v-model="draft.aiCli.autoRunOnLoad" type="checkbox" />
             <span class="checkbox-field-body">
               <span class="checkbox-field-title">
-                Автоматически запускать НейроГруппировку и открывать панель
+                Автоматически разбивать на этапы и открывать панель
               </span>
               <small class="field-hint">
                 Сразу после загрузки проекта или коммита откроет правую панель и
@@ -718,7 +718,7 @@ async function handleInstallCli() {
         </div>
 
         <p v-if="!draft.aiCli.autoRunOnLoad" class="muted">
-          Внешний ИИ вызывается только вручную по кнопке «Запустить НейроГруппировку».
+          Внешний ИИ вызывается только вручную по кнопке «Разбить на этапы (ИИ)».
         </p>
 
         <p class="muted">
@@ -779,9 +779,9 @@ async function handleInstallCli() {
         </div>
 
         <div class="cli-box">
-          <h3>Запуск из терминала (<code>diffreview [path] [ref]</code>)</h3>
+          <h3>Запуск из терминала (<code>lgtmaybe [path] [ref]</code>)</h3>
           <p class="muted">
-            Устанавливает исполняемую обёртку в <code>~/.local/bin/diffreview</code>.
+            Устанавливает исполняемую обёртку в <code>~/.local/bin/lgtmaybe</code>.
           </p>
           <button
             type="button"
@@ -789,7 +789,7 @@ async function handleInstallCli() {
             :disabled="isInstallingCli"
             @click="handleInstallCli"
           >
-            {{ isInstallingCli ? "Установка…" : "Установить команду diffreview" }}
+            {{ isInstallingCli ? "Установка…" : "Установить команду lgtmaybe" }}
           </button>
           <p v-if="cliStatus" class="cli-status">{{ cliStatus }}</p>
         </div>
@@ -838,7 +838,7 @@ async function handleInstallCli() {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 12px;
   flex: 1;
 }
 
@@ -884,7 +884,7 @@ async function handleInstallCli() {
 }
 
 .checkbox-field-title {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-primary);
 }
 
@@ -1010,7 +1010,7 @@ async function handleInstallCli() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 
@@ -1056,7 +1056,7 @@ async function handleInstallCli() {
   margin: 2px 0 0;
   padding-top: 6px;
   border-top: 1px dashed var(--border-subtle);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 

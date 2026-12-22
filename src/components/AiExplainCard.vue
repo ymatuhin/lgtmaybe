@@ -145,12 +145,12 @@ watch(
 .tiny-btn {
   min-block-size: 22px;
   padding: 1px 6px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .explain-body {
   padding: 10px 14px;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -186,7 +186,7 @@ watch(
 
 .markdown-prose :deep(code) {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 11px;
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--bg-canvas);

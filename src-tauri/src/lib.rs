@@ -1239,7 +1239,7 @@ fn install_cli_command() -> Result<CliInstallResult, String> {
     std::fs::create_dir_all(&bin_dir)
         .map_err(|e| format!("Не удалось создать {}: {e}", bin_dir.display()))?;
 
-    let script_path = bin_dir.join("diffreview");
+    let script_path = bin_dir.join("lgtmaybe");
     let exe_str = current_exe.to_string_lossy();
     let script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nTARGET_PATH=\"${{1:-$(pwd)}}\"\nTARGET_REF=\"${{2:-}}\"\nif [ -d \"$TARGET_PATH\" ]; then\n  TARGET_PATH=\"$(cd \"$TARGET_PATH\" && pwd)\"\nfi\nif [ -n \"$TARGET_REF\" ]; then\n  exec \"{exe_str}\" \"$TARGET_PATH\" \"$TARGET_REF\"\nelse\n  exec \"{exe_str}\" \"$TARGET_PATH\"\nfi\n"
@@ -1260,7 +1260,7 @@ fn install_cli_command() -> Result<CliInstallResult, String> {
 
     let installed_path = script_path.to_string_lossy().to_string();
     let message = if in_path {
-        format!("Команда `diffreview` установлена в {installed_path}")
+        format!("Команда `lgtmaybe` установлена в {installed_path}")
     } else {
         format!("Команда установлена в {installed_path}. Добавьте {bin_dir_str} в PATH.")
     };
@@ -1352,7 +1352,7 @@ pub fn run() {
             };
 
             let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url_path.into()))
-                .title("diffreview")
+                .title("lgtmaybe")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(960.0, 600.0);
             #[cfg(target_os = "macos")]
@@ -1371,7 +1371,7 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("diffreview"));
+                .unwrap_or_else(|_| std::env::temp_dir().join("lgtmaybe"));
             let storage = Arc::new(Storage::new(data_dir).map_err(std::io::Error::other)?);
             let initial_zoom = storage.load_settings().ui_zoom_percent;
             apply_zoom_to_all_windows(app.handle(), initial_zoom);
@@ -1425,7 +1425,7 @@ pub fn run() {
             install_cli_command,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running diffreview");
+        .expect("error while running lgtmaybe");
 }
 
 #[cfg(test)]

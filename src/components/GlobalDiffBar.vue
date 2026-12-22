@@ -43,6 +43,7 @@ const helpIds: Record<FilterHelpKey, { popover: string; title: string }> = {
   },
 };
 const openHelpKey = ref<FilterHelpKey | null>(null);
+const moreMenuId = `diff-more-menu-${baseId}`;
 
 function onHelpToggle(key: FilterHelpKey, event: Event) {
   const toggleEvent = event as ToggleEvent;
@@ -65,15 +66,14 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         <button
           type="button"
           :aria-pressed="engineMode === 'structural'"
-          title="Структурный дифф (OmniDiff)"
+          title="Сравнение по синтаксическому дереву (OmniDiff)"
           @click="emit('changeEngine', 'structural')"
         >
-          OmniDiff
+          Структурный
         </button>
         <button
           type="button"
           :aria-pressed="engineMode === 'line'"
-          title="Построчный дифф"
           @click="emit('changeEngine', 'line')"
         >
           Построчный
@@ -84,18 +84,18 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         <button
           type="button"
           :aria-pressed="viewMode === 'unified'"
-          title="Одна колонка (s)"
+          title="Клавиша s"
           @click="emit('changeViewMode', 'unified')"
         >
-          Unified
+          Одна колонка
         </button>
         <button
           type="button"
           :aria-pressed="viewMode === 'split'"
-          title="Две колонки (s)"
+          title="Клавиша s"
           @click="emit('changeViewMode', 'split')"
         >
-          Split
+          Две колонки
         </button>
       </div>
 
@@ -103,10 +103,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
 
       <div role="group" class="filter-checks" aria-label="Фильтры антишума">
         <div class="filter-item">
-          <label
-            class="check-toggle"
-            title="Скрыть правки пробелов, отступов и переносов (в OmniDiff — только форматирование, в Построчном — пробелы внутри строк)"
-          >
+          <label class="check-toggle">
             <input
               type="checkbox"
               :checked="ignoreWhitespace"
@@ -121,7 +118,6 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
             :aria-expanded="openHelpKey === 'whitespace'"
             :aria-controls="helpIds.whitespace.popover"
             aria-label="Пояснение к фильтру «Без пробелов»"
-            title="Что делает фильтр «Без пробелов»"
           >
             ?
           </button>
@@ -147,7 +143,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
               </button>
             </div>
             <p class="filter-help-body">
-              В режиме <strong>OmniDiff</strong> скрывает правки без изменения
+              В <strong>Структурном</strong> режиме скрывает правки без изменения
               структуры кода (пробелы, отступы, переносы строк). В
               <strong>Построчном</strong> режиме игнорирует отступы и лишние
               пробелы внутри строк. Статус просмотра файлов не меняется.
@@ -156,10 +152,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         </div>
 
         <div class="filter-item">
-          <label
-            class="check-toggle"
-            title="Свернуть внутри диффа блоки, где изменились только импорты/экспорты (можно раскрыть по клику)"
-          >
+          <label class="check-toggle">
             <input
               type="checkbox"
               :checked="collapseImports"
@@ -174,7 +167,6 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
             :aria-expanded="openHelpKey === 'imports'"
             :aria-controls="helpIds.imports.popover"
             aria-label="Пояснение к фильтру «Свернуть импорты»"
-            title="Что делает фильтр «Свернуть импорты»"
           >
             ?
           </button>
@@ -209,10 +201,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         </div>
 
         <div class="filter-item">
-          <label
-            class="check-toggle"
-            title="Переносить длинные строки кода вместо горизонтальной прокрутки"
-          >
+          <label class="check-toggle">
             <input
               type="checkbox"
               :checked="wordWrap"
@@ -227,7 +216,6 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
             :aria-expanded="openHelpKey === 'wordWrap'"
             :aria-controls="helpIds.wordWrap.popover"
             aria-label="Пояснение к фильтру «Перенос строк»"
-            title="Что делает переключатель «Перенос строк»"
           >
             ?
           </button>
@@ -283,22 +271,35 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         {{ allFilesCollapsed ? "Развернуть все" : "Свернуть все" }}
       </button>
       <button
-        v-if="hasComments"
         type="button"
-        class="btn-subtle btn-reset"
-        title="Сбросить все комментарии для текущей цели"
-        @click="emit('clearComments')"
+        class="btn-subtle more-btn"
+        :popovertarget="moreMenuId"
+        aria-label="Другие действия"
+        title="Другие действия"
       >
-        Сбросить комментарии
+        ⋯
       </button>
-      <button
-        type="button"
-        class="btn-subtle btn-reset"
-        title="Сбросить статусы просмотра, комментарии и НейроГруппировку для текущей цели"
-        @click="emit('resetSession')"
-      >
-        Сбросить сессию
-      </button>
+      <div :id="moreMenuId" popover="auto" class="more-menu">
+        <button
+          v-if="hasComments"
+          type="button"
+          class="more-menu-item"
+          :popovertarget="moreMenuId"
+          popovertargetaction="hide"
+          @click="emit('clearComments')"
+        >
+          Сбросить комментарии…
+        </button>
+        <button
+          type="button"
+          class="more-menu-item"
+          :popovertarget="moreMenuId"
+          popovertargetaction="hide"
+          @click="emit('resetSession')"
+        >
+          Сбросить сессию…
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -336,7 +337,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
 }
 
 .btn-group button {
-  font-size: 11.5px;
+  font-size: 11px;
   min-block-size: 22px;
   padding: 1px 8px;
 }
@@ -439,7 +440,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
 }
 
 .filter-help-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -471,8 +472,52 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
   color: var(--text-primary);
 }
 
+.more-btn {
+  min-inline-size: 26px;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-secondary);
+}
+
+.more-menu {
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+}
+
+@supports (position-area: block-end) {
+  .more-menu {
+    inset: auto;
+    margin-block: 4px;
+    margin-inline: 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block;
+  }
+}
+
+.more-menu-item {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--diff-del-text);
+}
+
+.more-menu-item:hover,
+.more-menu-item:focus-visible {
+  background: var(--bg-hover);
+}
+
 .btn-reset {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 </style>

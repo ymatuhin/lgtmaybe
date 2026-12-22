@@ -431,7 +431,7 @@ describe("App keyboard shortcut v", () => {
     }
   });
 
-  it("advances to the following file when hideReviewed removes the marked middle file", async () => {
+  it("advances to the following file when the unreviewed filter removes the marked middle file", async () => {
     const { container, unmount } = await mountAppWithFiles([
       makeEntry("a.ts", "reviewed"),
       makeEntry("b.ts"),
@@ -439,16 +439,11 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      const hideReviewedLabel = Array.from(
-        container.querySelectorAll("label"),
-      ).find((el) => el.textContent?.includes("Скрыть просмотренные"));
-      const hideReviewedCheckbox =
-        hideReviewedLabel?.querySelector<HTMLInputElement>(
-          'input[type="checkbox"]',
-        );
-      expect(hideReviewedCheckbox).not.toBeNull();
-      hideReviewedCheckbox!.checked = true;
-      hideReviewedCheckbox!.dispatchEvent(new Event("change"));
+      const unreviewedSegment = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".filter-segments button"),
+      ).find((el) => el.textContent?.includes("Непросмотренные"));
+      expect(unreviewedSegment).toBeDefined();
+      unreviewedSegment!.click();
       await nextTick();
 
       expect(activeFilePath(container)).toBe("b.ts");
@@ -463,7 +458,7 @@ describe("App keyboard shortcut v", () => {
     }
   });
 
-  it("does not advance selection when toggling reviewed via the file header checkbox", async () => {
+  it("does not advance selection when toggling reviewed via the file header button", async () => {
     const { container, unmount } = await mountAppWithFiles([
       makeEntry("a.ts"),
       makeEntry("b.ts"),
@@ -471,12 +466,11 @@ describe("App keyboard shortcut v", () => {
 
     try {
       expect(activeFilePath(container)).toBe("a.ts");
-      const checkbox = sectionFor(container, "a.ts")?.querySelector<HTMLInputElement>(
-        '.reviewed-check input[type="checkbox"]',
+      const toggle = sectionFor(container, "a.ts")?.querySelector<HTMLButtonElement>(
+        ".reviewed-toggle",
       );
-      expect(checkbox).not.toBeNull();
-      checkbox!.checked = true;
-      checkbox!.dispatchEvent(new Event("change"));
+      expect(toggle).not.toBeNull();
+      toggle!.click();
 
       await vi.waitFor(() => {
         expect(apiMocks.setFileReviewed).toHaveBeenCalledWith(

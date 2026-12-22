@@ -29,6 +29,7 @@ import {
   upsertComment,
 } from "../api/tauri";
 import { resolveScheme } from "../themes/schemes";
+import type { FileFilter } from "../utils/fileTree";
 import type {
   AiExplainResult,
   AiGroupingResult,
@@ -52,6 +53,18 @@ import type {
 } from "../types/ipc";
 
 export type RightPanelTab = "ai" | "comments";
+export type PreviewFileType = "markdown" | "svg";
+
+export function getPreviewFileType(path: string): PreviewFileType | null {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".svg")) return "svg";
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
+  return null;
+}
+
+function defaultPreviewForFileType(fileType: PreviewFileType): boolean {
+  return fileType === "svg";
+}
 
 export interface FileExplanationState {
   key: string;
@@ -173,6 +186,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ignoreWhitespace: false,
   collapseImports: false,
   wordWrap: true,
+  previewByFileType: {},
   largeFileLineLimit: 5000,
   largeFileByteLimit: 1048576,
   autoAcceptRules: createDefaultAutoAcceptRules(),
@@ -211,6 +225,7 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     ...DEFAULT_SETTINGS,
     ...raw,
     wordWrap: raw.wordWrap ?? DEFAULT_SETTINGS.wordWrap,
+    previewByFileType: { ...(raw.previewByFileType ?? {}) },
     aiCli: {
       ...DEFAULT_SETTINGS.aiCli,
       ...(raw.aiCli ?? {}),
@@ -256,17 +271,14 @@ export function useReviewWorkspace() {
   const expandedMechanicalPaths = ref(new Set<string>());
   const forcedFullViewPaths = ref(new Set<string>());
   const sinceLastReviewPaths = ref(new Set<string>());
-  const svgCodeViewPaths = ref(new Set<string>());
-  const markdownPreviewPaths = ref(new Set<string>());
+  const temporaryCodeViewPaths = ref(new Set<string>());
   const explanationsByFile = shallowRef<Record<string, FileExplanationState>>({});
 
   // Sidebar filter toggles & right panel UI state
-  const hideReviewed = ref(false);
-  const hideAutoAccepted = ref(false);
-  const onlyUpdated = ref(false);
-  const onlyWithComments = ref(false);
+  const fileFilter = ref<FileFilter>("all");
   const searchQuery = ref("");
-  const isRightPanelOpen = ref(false);
+  const isLeftPanelOpen = ref(true);
+  const isRightPanelOpen = ref(true);
   const rightPanelTab = ref<RightPanelTab>("ai");
   const selectedStageId = ref<string | null>(null);
 
@@ -397,13 +409,12 @@ export function useReviewWorkspace() {
     isRightPanelOpen.value = true;
   }
 
-  function toggleRightPanel(tab: RightPanelTab) {
-    if (isRightPanelOpen.value && rightPanelTab.value === tab) {
-      isRightPanelOpen.value = false;
-    } else {
-      rightPanelTab.value = tab;
-      isRightPanelOpen.value = true;
-    }
+  function toggleRightPanel() {
+    isRightPanelOpen.value = !isRightPanelOpen.value;
+  }
+
+  function toggleLeftPanel() {
+    isLeftPanelOpen.value = !isLeftPanelOpen.value;
   }
 
   function selectStage(stageId: string | null) {
@@ -433,8 +444,8 @@ export function useReviewWorkspace() {
 
   const sourceLabel = computed(() => {
     const src = compareSource.value;
-    if (src.kind === "uncommitted") return "Uncommitted";
-    if (src.kind === "commit") return `Commit ${src.sha.slice(0, 7)}`;
+    if (src.kind === "uncommitted") return "Незакоммиченное";
+    if (src.kind === "commit") return `Коммит ${src.sha.slice(0, 7)}`;
     return `${src.base}..${src.head}`;
   });
 
@@ -636,7 +647,7 @@ export function useReviewWorkspace() {
     for (const path of targets) {
       const entry = entriesByPath.value.get(path);
       if (!entry) continue;
-      if (onlyCode && entry.isImage) continue;
+      if (onlyCode && shouldLoadAsImage(entry)) continue;
       ensureFileLoaded(path, { forceReload: true, priority: "normal" });
     }
   }
@@ -664,8 +675,7 @@ export function useReviewWorkspace() {
       refs.value = [];
       selectedFilePath.value = null;
       selectedStageId.value = null;
-      svgCodeViewPaths.value = new Set();
-      markdownPreviewPaths.value = new Set();
+      temporaryCodeViewPaths.value = new Set();
       explanationsByFile.value = {};
       clearLoadedDiffs();
       loadingContextLabel.value = `Сканирование изменений (${ctx.displayName})…`;
@@ -717,7 +727,7 @@ export function useReviewWorkspace() {
     const loadToken = ++contextLoadingSeq;
     const label =
       source.kind === "uncommitted"
-        ? "Загрузка Uncommitted…"
+        ? "Загрузка незакоммиченных изменений…"
         : source.kind === "commit"
           ? `Загрузка коммита ${source.sha.slice(0, 7)}…`
           : `Сравнение ${source.base}..${source.head}…`;
@@ -729,8 +739,7 @@ export function useReviewWorkspace() {
     totalDeletions.value = 0;
     selectedFilePath.value = null;
     selectedStageId.value = null;
-    svgCodeViewPaths.value = new Set();
-    markdownPreviewPaths.value = new Set();
+    temporaryCodeViewPaths.value = new Set();
     explanationsByFile.value = {};
     clearLoadedDiffs();
     loadingContextLabel.value = label;
@@ -800,21 +809,36 @@ export function useReviewWorkspace() {
         pathsToCheck.add(selectedFilePath.value);
       }
 
+      let fileDiffsPruned = false;
+      let imageDiffsPruned = false;
       for (const path of pathsToCheck) {
         const nextEntry = entriesByPath.value.get(path);
         if (!nextEntry) continue;
         const prevEntry = prevEntriesByPath.get(path);
-        const alreadyLoaded =
-          path in prunedFileDiffs || path in prunedImageDiffs;
+        const loadAsImage = shouldLoadAsImage(nextEntry);
+        const alreadyLoaded = loadAsImage
+          ? path in prunedImageDiffs
+          : path in prunedFileDiffs;
         const changed =
           !prevEntry ||
           prevEntry.contentHash !== nextEntry.contentHash ||
           prevEntry.reviewStatus !== nextEntry.reviewStatus ||
           prevEntry.isLarge !== nextEntry.isLarge;
+        if (changed) {
+          if (loadAsImage && path in prunedFileDiffs) {
+            delete prunedFileDiffs[path];
+            fileDiffsPruned = true;
+          } else if (!loadAsImage && path in prunedImageDiffs) {
+            delete prunedImageDiffs[path];
+            imageDiffsPruned = true;
+          }
+        }
         if (!alreadyLoaded || changed) {
           ensureFileLoaded(path, { forceReload: true });
         }
       }
+      if (fileDiffsPruned) fileDiffsByPath.value = { ...prunedFileDiffs };
+      if (imageDiffsPruned) imageDiffsByPath.value = { ...prunedImageDiffs };
     } catch (err) {
       if (reqId === entriesRequestSeq) {
         notify(`Ошибка загрузки диффа: ${formatError(err)}`);
@@ -847,9 +871,7 @@ export function useReviewWorkspace() {
     }
 
     try {
-      const shouldLoadAsImage =
-        entry.isImage && !svgCodeViewPaths.value.has(entry.path);
-      if (shouldLoadAsImage) {
+      if (shouldLoadAsImage(entry)) {
         const img = await loadImageDiff(
           repoContext.value.rootPath,
           compareSource.value,
@@ -950,9 +972,7 @@ export function useReviewWorkspace() {
     const forceReload = Boolean(options?.forceReload);
     const priority: LoadPriority = options?.priority ?? "normal";
 
-    const shouldLoadAsImage =
-      entry.isImage && !svgCodeViewPaths.value.has(path);
-    const alreadyLoaded = shouldLoadAsImage
+    const alreadyLoaded = shouldLoadAsImage(entry)
       ? path in imageDiffsByPath.value
       : path in fileDiffsByPath.value;
     if (!forceReload && (alreadyLoaded || inFlightPaths.has(path))) {
@@ -1098,7 +1118,7 @@ export function useReviewWorkspace() {
       ).length;
       notify(
         autoCount > 0
-          ? `Настройки сохранены · автопринято: ${autoCount}`
+          ? `Настройки сохранены · принято автоматически: ${autoCount}`
           : "Настройки сохранены",
       );
     } catch (err) {
@@ -1166,26 +1186,78 @@ export function useReviewWorkspace() {
     patchSettings({ wordWrap: !settings.value.wordWrap });
   }
 
-  function toggleSvgCodeView(path: string) {
-    const next = new Set(svgCodeViewPaths.value);
-    if (next.has(path)) {
-      next.delete(path);
-    } else {
-      next.add(path);
-    }
-    svgCodeViewPaths.value = next;
-    ensureFileLoaded(path, { forceReload: true, priority: "high" });
+  function isFileInPreview(path: string): boolean {
+    const fileType = getPreviewFileType(path);
+    if (!fileType || temporaryCodeViewPaths.value.has(path)) return false;
+    return (
+      settings.value.previewByFileType[fileType] ??
+      defaultPreviewForFileType(fileType)
+    );
   }
 
-  function toggleMarkdownPreview(path: string) {
-    const next = new Set(markdownPreviewPaths.value);
-    if (next.has(path)) {
-      next.delete(path);
-    } else {
-      next.add(path);
+  function shouldLoadAsImage(entry: DiffFileEntry): boolean {
+    if (!entry.isImage) return false;
+    return getPreviewFileType(entry.path) !== "svg" || isFileInPreview(entry.path);
+  }
+
+  function toggleFilePreview(path: string) {
+    const fileType = getPreviewFileType(path);
+    if (!fileType) return;
+    const nextEnabled = !isFileInPreview(path);
+
+    if (temporaryCodeViewPaths.value.size > 0) {
+      const nextTemp = new Set(temporaryCodeViewPaths.value);
+      let changed = false;
+      for (const tempPath of nextTemp) {
+        if (getPreviewFileType(tempPath) === fileType) {
+          nextTemp.delete(tempPath);
+          changed = true;
+        }
+      }
+      if (changed) {
+        temporaryCodeViewPaths.value = nextTemp;
+      }
+    }
+
+    if (settings.value.previewByFileType[fileType] !== nextEnabled) {
+      patchSettings({
+        previewByFileType: {
+          ...settings.value.previewByFileType,
+          [fileType]: nextEnabled,
+        },
+      });
+    }
+
+    if (fileType === "svg") {
+      ensureFileLoaded(path, { forceReload: true, priority: "high" });
+      const otherSvgPaths = new Set<string>([
+        ...visiblePaths,
+        ...Object.keys(nextEnabled ? fileDiffsByPath.value : imageDiffsByPath.value),
+      ]);
+      if (selectedFilePath.value) {
+        otherSvgPaths.add(selectedFilePath.value);
+      }
+      otherSvgPaths.delete(path);
+      for (const svgPath of otherSvgPaths) {
+        if (getPreviewFileType(svgPath) === "svg") {
+          ensureFileLoaded(svgPath, { forceReload: true, priority: "normal" });
+        }
+      }
+    } else if (nextEnabled) {
       ensureFileLoaded(path, { priority: "high" });
     }
-    markdownPreviewPaths.value = next;
+  }
+
+  function showFileCodeTemporarily(path: string) {
+    const fileType = getPreviewFileType(path);
+    if (!fileType || !isFileInPreview(path)) return;
+    const next = new Set(temporaryCodeViewPaths.value);
+    next.add(path);
+    temporaryCodeViewPaths.value = next;
+    ensureFileLoaded(path, {
+      forceReload: fileType === "svg",
+      priority: "high",
+    });
   }
 
   async function explainFileChange(
@@ -1340,6 +1412,18 @@ export function useReviewWorkspace() {
     } else {
       sinceLastReviewPaths.value.add(path);
     }
+    const entry = entriesByPath.value.get(path);
+    if (entry) {
+      if (shouldLoadAsImage(entry) && path in fileDiffsByPath.value) {
+        const copy = { ...fileDiffsByPath.value };
+        delete copy[path];
+        fileDiffsByPath.value = copy;
+      } else if (!shouldLoadAsImage(entry) && path in imageDiffsByPath.value) {
+        const copy = { ...imageDiffsByPath.value };
+        delete copy[path];
+        imageDiffsByPath.value = copy;
+      }
+    }
     await ensureFileLoaded(path, { forceReload: true, priority: "high" });
   }
 
@@ -1428,8 +1512,7 @@ export function useReviewWorkspace() {
       selectedStageId.value = null;
       sinceLastReviewPaths.value = new Set();
       expandedMechanicalPaths.value = new Set();
-      svgCodeViewPaths.value = new Set();
-      markdownPreviewPaths.value = new Set();
+      temporaryCodeViewPaths.value = new Set();
       explanationsByFile.value = {};
       clearLoadedDiffs();
       feedResetVersion.value += 1;
@@ -1494,7 +1577,7 @@ export function useReviewWorkspace() {
         }
         const stageCount =
           activeAiGrouping.value?.stages.length ?? result.stages.length;
-        notify(`НейроГруппировка готова (этапов: ${stageCount})`);
+        notify(`Изменения разбиты на этапы: ${stageCount}`);
       }
       return result;
     } catch (err) {
@@ -1531,6 +1614,7 @@ export function useReviewWorkspace() {
     scopedDeletions,
     session,
     activeAiGrouping,
+    isLeftPanelOpen,
     isRightPanelOpen,
     rightPanelTab,
     selectedStageId,
@@ -1546,13 +1630,8 @@ export function useReviewWorkspace() {
     reviewedCount,
     draftComments,
     expandedMechanicalPaths,
-    svgCodeViewPaths,
-    markdownPreviewPaths,
     explanationsByFile,
-    hideReviewed,
-    hideAutoAccepted,
-    onlyUpdated,
-    onlyWithComments,
+    fileFilter,
     searchQuery,
     isLoadingEntries,
     loadingContextLabel,
@@ -1578,8 +1657,9 @@ export function useReviewWorkspace() {
     toggleIgnoreWhitespace,
     toggleCollapseImports,
     toggleWordWrap,
-    toggleSvgCodeView,
-    toggleMarkdownPreview,
+    isFileInPreview,
+    toggleFilePreview,
+    showFileCodeTemporarily,
     explainFileChange,
     toggleExplanationCollapsed,
     closeExplanation,
@@ -1595,6 +1675,7 @@ export function useReviewWorkspace() {
     resetSession,
     openRightPanel,
     toggleRightPanel,
+    toggleLeftPanel,
     selectStage,
     toggleStageSelection,
     triggerAiGrouping,

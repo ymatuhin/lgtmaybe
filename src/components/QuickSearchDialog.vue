@@ -143,7 +143,7 @@ const SHORTCUTS = [
   { keys: "n", desc: "Следующий непросмотренный файл" },
   { keys: "v", desc: "Переключить «Просмотрено» и перейти к следующему" },
   { keys: "c", desc: "Комментарий к выделенной строке или файлу" },
-  { keys: "s", desc: "Переключить Unified / Split" },
+  { keys: "s", desc: "Переключить «Одна колонка» / «Две колонки»" },
   { keys: "/ или ⌘P", desc: "Быстрый поиск файла или символа" },
   { keys: "⌘F", desc: "Поиск по тексту диффа" },
   { keys: "⌘,", desc: "Открыть настройки" },
@@ -256,7 +256,7 @@ const SHORTCUTS = [
   width: 100%;
   justify-content: space-between;
   padding: 6px 8px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .quick-item.active {
@@ -266,7 +266,7 @@ const SHORTCUTS = [
 .quick-stats {
   display: inline-flex;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .quick-symbol {

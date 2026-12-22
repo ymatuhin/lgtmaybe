@@ -38,13 +38,29 @@ export interface VisibleTreeRow {
   entry?: DiffFileEntry;
 }
 
+export type FileFilter = "all" | "unreviewed" | "updated" | "commented";
+
 export interface FileTreeFilterOptions {
   query: string;
-  hideReviewed: boolean;
-  hideAutoAccepted: boolean;
-  onlyUpdated?: boolean;
-  onlyWithComments?: boolean;
+  filter?: FileFilter;
   commentedPaths?: Set<string>;
+}
+
+export function matchesFileFilter(
+  entry: DiffFileEntry,
+  filter: FileFilter,
+  commentedPaths?: Set<string>,
+): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "unreviewed":
+      return entry.reviewStatus !== "reviewed";
+    case "updated":
+      return entry.reviewStatus === "updated";
+    case "commented":
+      return commentedPaths?.has(entry.path) ?? false;
+  }
 }
 
 interface RawDirBuilder {
@@ -133,22 +149,8 @@ export function buildCompressedFileTree(
       continue;
     }
 
-    if (options.hideReviewed && entry.reviewStatus === "reviewed") {
-      continue;
-    }
     if (
-      options.hideAutoAccepted &&
-      entry.autoAccepted &&
-      entry.reviewStatus === "reviewed"
-    ) {
-      continue;
-    }
-    if (options.onlyUpdated && entry.reviewStatus !== "updated") {
-      continue;
-    }
-    if (
-      options.onlyWithComments &&
-      !(options.commentedPaths?.has(entry.path) ?? false)
+      !matchesFileFilter(entry, options.filter ?? "all", options.commentedPaths)
     ) {
       continue;
     }

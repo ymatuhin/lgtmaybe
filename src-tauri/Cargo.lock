@@ -870,30 +870,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "diffreview"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "globset",
- "image",
- "notify",
- "omnidiff",
- "rayon",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "tempfile",
- "tokio",
- "urlencoding",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2338,6 +2314,30 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "lgtmaybe"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "globset",
+ "image",
+ "notify",
+ "omnidiff",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "tokio",
+ "urlencoding",
 ]
 
 [[package]]

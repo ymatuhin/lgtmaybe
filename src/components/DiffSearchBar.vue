@@ -281,11 +281,11 @@ function onKeyDown(event: KeyboardEvent) {
   flex: 1;
   min-width: 180px;
   height: 28px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .search-counter {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -331,7 +331,7 @@ function onKeyDown(event: KeyboardEvent) {
 
 .result-loc {
   color: var(--accent);
-  font-size: 11.5px;
+  font-size: 11px;
   flex-shrink: 0;
   max-width: 280px;
   overflow: hidden;

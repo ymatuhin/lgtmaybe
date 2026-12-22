@@ -95,7 +95,7 @@ describe("AiStagesPanel", () => {
 
     // Full-diff checkbox must not be rendered in the panel (moved to Settings)
     expect(container.textContent).not.toContain("Отправить полный дифф");
-    expect(container.querySelector(".ai-run-btn")?.textContent).toContain("НейроГруппировку");
+    expect(container.querySelector(".ai-run-btn")?.textContent).toContain("Разбить на этапы");
 
     // +/- stats shown for files
     const statAdds = Array.from(container.querySelectorAll(".stage-file-stats .stat-add")).map(

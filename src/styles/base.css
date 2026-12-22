@@ -234,7 +234,7 @@ dialog::backdrop {
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
@@ -249,7 +249,7 @@ dialog::backdrop {
   border: 2px solid var(--border-strong);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: diffreview-spin 0.7s linear infinite;
+  animation: lgtmaybe-spin 0.7s linear infinite;
   flex-shrink: 0;
 }
 
@@ -259,7 +259,7 @@ dialog::backdrop {
   border-width: 1.5px;
 }
 
-@keyframes diffreview-spin {
+@keyframes lgtmaybe-spin {
   to {
     transform: rotate(360deg);
   }

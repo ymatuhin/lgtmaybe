@@ -243,6 +243,10 @@ mod tests {
         settings.ui_zoom_percent = 125;
         settings.ignore_whitespace = true;
         settings.collapse_imports = true;
+        settings
+            .preview_by_file_type
+            .insert("markdown".into(), true);
+        settings.preview_by_file_type.insert("svg".into(), false);
         settings.ai_cli.model = Some("gemini-helium".into());
         settings.ai_cli.effort = Some("low".into());
         settings.ai_cli.include_full_diff = true;
@@ -253,6 +257,8 @@ mod tests {
         assert_eq!(reloaded.ui_zoom_percent, 125);
         assert!(reloaded.ignore_whitespace);
         assert!(reloaded.collapse_imports);
+        assert_eq!(reloaded.preview_by_file_type.get("markdown"), Some(&true));
+        assert_eq!(reloaded.preview_by_file_type.get("svg"), Some(&false));
         assert_eq!(reloaded.ai_cli.model.as_deref(), Some("gemini-helium"));
         assert_eq!(reloaded.ai_cli.effort.as_deref(), Some("low"));
         assert!(reloaded.ai_cli.include_full_diff);
@@ -304,6 +310,7 @@ mod tests {
         assert!(!loaded.ignore_whitespace);
         assert!(!loaded.collapse_imports);
         assert!(loaded.word_wrap);
+        assert!(loaded.preview_by_file_type.is_empty());
         assert_eq!(loaded.editor.preset, crate::models::EditorPreset::Cursor);
         assert!(loaded.ai_cli.model.is_none());
         assert!(loaded.ai_cli.effort.is_none());

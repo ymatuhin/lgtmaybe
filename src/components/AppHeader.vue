@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 
+import { pickDefaultBaseRef } from "../utils/gitRefs";
 import type {
   CommitEntry,
   CompareSource,
@@ -13,16 +14,11 @@ const props = defineProps<{
   compareSource: CompareSource;
   commits: CommitEntry[];
   refs: GitRefEntry[];
-  reviewedCount: number;
-  totalFileCount: number;
   draftCommentCount: number;
-  totalCommentCount: number;
   isLoading: boolean;
   loadingLabel: string | null;
-  isRunningAi: boolean;
+  leftPanelOpen: boolean;
   rightPanelOpen: boolean;
-  rightPanelTab: "ai" | "comments";
-  aiStageCount: number;
   overlayTitlebar?: boolean;
 }>();
 
@@ -31,12 +27,14 @@ const emit = defineEmits<{
   browseRepo: [];
   changeSource: [source: CompareSource];
   openPromptExport: [];
-  toggleRightPanel: [tab: "ai" | "comments"];
+  toggleLeftPanel: [];
+  toggleRightPanel: [];
   refresh: [];
+  openSettings: [];
+  openShortcuts: [];
 }>();
 
 const repoSelectRef = ref<HTMLSelectElement | null>(null);
-const worktreeSelectRef = ref<HTMLSelectElement | null>(null);
 const selectedBaseRef = ref("main");
 const selectedHeadRef = ref("HEAD");
 
@@ -45,7 +43,6 @@ watch(
   ([label, rootPath]) => {
     if (label === null && rootPath) {
       if (repoSelectRef.value) repoSelectRef.value.value = rootPath;
-      if (worktreeSelectRef.value) worktreeSelectRef.value.value = rootPath;
     }
   },
 );
@@ -61,15 +58,22 @@ watch(
   { immediate: true },
 );
 
-const usableWorktrees = computed(() =>
-  (props.repoContext?.worktrees ?? []).filter((wt) => !wt.isBare),
-);
-
-const otherRecentRepos = computed(() =>
-  (props.repoContext?.recentRepos ?? []).filter(
-    (r) => r.path !== props.repoContext?.rootPath,
+const otherWorktrees = computed(() =>
+  (props.repoContext?.worktrees ?? []).filter(
+    (wt) => !wt.isBare && wt.path !== props.repoContext?.rootPath,
   ),
 );
+
+function folderName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+const otherRecentRepos = computed(() => {
+  const worktreePaths = new Set(otherWorktrees.value.map((wt) => wt.path));
+  return (props.repoContext?.recentRepos ?? []).filter(
+    (r) => r.path !== props.repoContext?.rootPath && !worktreePaths.has(r.path),
+  );
+});
 
 const modeKind = computed(() => props.compareSource.kind);
 
@@ -90,11 +94,7 @@ function switchMode(kind: CompareSource["kind"]) {
     return;
   }
   if (kind === "range") {
-    const defaultBase =
-      props.refs.find((r) => r.name === "main" || r.name === "master")?.name ??
-      props.refs[0]?.name ??
-      "HEAD~1";
-    selectedBaseRef.value = defaultBase;
+    selectedBaseRef.value = pickDefaultBaseRef(props.refs);
     selectedHeadRef.value = "HEAD";
     emit("changeSource", {
       kind: "range",
@@ -111,14 +111,26 @@ function onSelectCommit(event: Event) {
   }
 }
 
+// Текущее значение может отсутствовать в списке веток (например, SHA из сессии),
+// поэтому добавляем его отдельной опцией, чтобы select его показал.
+const refNames = computed(() =>
+  ["HEAD", ...props.refs.map((r) => r.name)].filter(
+    (name, idx, all) => all.indexOf(name) === idx,
+  ),
+);
+
+function refOptions(current: string): string[] {
+  return refNames.value.includes(current)
+    ? refNames.value
+    : [current, ...refNames.value];
+}
+
 function applyRange() {
-  if (selectedBaseRef.value && selectedHeadRef.value) {
-    emit("changeSource", {
-      kind: "range",
-      base: selectedBaseRef.value.trim(),
-      head: selectedHeadRef.value.trim(),
-    });
-  }
+  emit("changeSource", {
+    kind: "range",
+    base: selectedBaseRef.value,
+    head: selectedHeadRef.value,
+  });
 }
 
 function onRepoSelect(event: Event) {
@@ -135,12 +147,6 @@ function onRepoSelect(event: Event) {
   }
 }
 
-function onWorktreeSelect(event: Event) {
-  const val = (event.target as HTMLSelectElement).value;
-  if (val && val !== props.repoContext?.rootPath) {
-    emit("openRepo", val);
-  }
-}
 </script>
 
 <template>
@@ -150,57 +156,71 @@ function onWorktreeSelect(event: Event) {
     data-tauri-drag-region="deep"
   >
     <div class="header-left">
-      <div class="repo-picker">
-        <select
-          v-if="repoContext"
-          ref="repoSelectRef"
-          aria-label="Репозиторий"
-          class="header-select repo-select"
-          :value="repoContext.rootPath"
-          @change="onRepoSelect"
-        >
-          <option :value="repoContext.rootPath">
-            {{ repoContext.displayName }}
-          </option>
-          <optgroup
-            v-if="otherRecentRepos.length > 0"
-            label="Недавние репозитории"
-          >
-            <option
-              v-for="repo in otherRecentRepos"
-              :key="repo.path"
-              :value="repo.path"
-            >
-              {{ repo.name }} — {{ repo.path }}
-            </option>
-          </optgroup>
-          <option value="__browse__">Открыть папку…</option>
-        </select>
-        <button v-else type="button" class="btn-subtle" @click="emit('browseRepo')">
-          Открыть репозиторий…
-        </button>
-      </div>
-
-      <select
-        v-if="repoContext && usableWorktrees.length > 1"
-        ref="worktreeSelectRef"
-        aria-label="Рабочее дерево Git"
-        class="header-select worktree-select"
-        :value="repoContext.rootPath"
-        @change="onWorktreeSelect"
+      <button
+        v-if="repoContext"
+        type="button"
+        class="btn-subtle icon-btn"
+        aria-label="Левая панель"
+        :aria-expanded="leftPanelOpen"
+        :title="leftPanelOpen ? 'Скрыть левую панель' : 'Показать левую панель'"
+        @click="emit('toggleLeftPanel')"
       >
-        <option
-          v-for="wt in usableWorktrees"
-          :key="wt.path"
-          :value="wt.path"
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
         >
-          worktree: {{ wt.branch }}
+          <rect width="18" height="18" x="3" y="3" rx="2" />
+          <path d="M9 3v18" />
+        </svg>
+      </button>
+      <select
+        v-if="repoContext"
+        ref="repoSelectRef"
+        aria-label="Репозиторий и рабочее дерево"
+        class="header-select repo-select"
+        :title="repoContext.rootPath"
+        :value="repoContext.rootPath"
+        @change="onRepoSelect"
+      >
+        <option :value="repoContext.rootPath">
+          {{ repoContext.displayName }} / {{ repoContext.currentBranch }}
         </option>
+        <optgroup label="Рабочие деревья">
+          <option
+            v-for="wt in otherWorktrees"
+            :key="wt.path"
+            :value="wt.path"
+          >
+            {{ folderName(wt.path) }} / {{ wt.branch }}
+          </option>
+          <option v-if="otherWorktrees.length === 0" disabled>
+            Других рабочих деревьев нет
+          </option>
+        </optgroup>
+        <optgroup
+          v-if="otherRecentRepos.length > 0"
+          label="Недавние репозитории"
+        >
+          <option
+            v-for="repo in otherRecentRepos"
+            :key="repo.path"
+            :value="repo.path"
+          >
+            {{ repo.name }} — {{ repo.path }}
+          </option>
+        </optgroup>
+        <option value="__browse__">Открыть папку…</option>
       </select>
-
-      <span v-if="repoContext" class="branch-pill mono" :title="repoContext.rootPath">
-        {{ repoContext.currentBranch }}
-      </span>
+      <button v-else type="button" class="btn-subtle" @click="emit('browseRepo')">
+        Открыть репозиторий…
+      </button>
     </div>
 
     <div v-if="repoContext" class="header-center">
@@ -210,7 +230,7 @@ function onWorktreeSelect(event: Event) {
           :aria-pressed="modeKind === 'uncommitted'"
           @click="switchMode('uncommitted')"
         >
-          Uncommitted
+          Незакоммиченное
         </button>
         <button
           type="button"
@@ -218,14 +238,14 @@ function onWorktreeSelect(event: Event) {
           :disabled="commits.length === 0"
           @click="switchMode('commit')"
         >
-          History
+          Коммит
         </button>
         <button
           type="button"
           :aria-pressed="modeKind === 'range'"
           @click="switchMode('range')"
         >
-          Compare
+          Сравнение
         </button>
       </div>
 
@@ -241,41 +261,36 @@ function onWorktreeSelect(event: Event) {
         </option>
       </select>
 
-      <form
-        v-if="modeKind === 'range'"
-        class="range-form"
-        @submit.prevent="applyRange"
-      >
-        <input
-          v-model="selectedBaseRef"
-          type="text"
-          list="diffreview-refs"
-          aria-label="Базовая ссылка"
-          placeholder="base"
-          class="range-input mono"
-        />
-        <span class="range-sep">..</span>
-        <input
-          v-model="selectedHeadRef"
-          type="text"
-          list="diffreview-refs"
-          aria-label="Целевая ссылка"
-          placeholder="HEAD"
-          class="range-input mono"
-        />
-        <datalist id="diffreview-refs">
-          <option value="HEAD" />
-          <option v-for="r in refs" :key="r.name" :value="r.name" />
-        </datalist>
-        <button type="submit" class="btn-subtle">Сравнить</button>
-      </form>
+      <div v-if="modeKind === 'range'" class="range-form">
+        <label class="range-field">
+          <span class="range-label">База</span>
+          <select
+            v-model="selectedBaseRef"
+            class="header-select range-select"
+            @change="applyRange"
+          >
+            <option v-for="name in refOptions(selectedBaseRef)" :key="name">
+              {{ name }}
+            </option>
+          </select>
+        </label>
+        <span class="range-sep" aria-hidden="true">→</span>
+        <label class="range-field" title="HEAD — текущая ветка">
+          <span class="range-label">Сравнить с</span>
+          <select
+            v-model="selectedHeadRef"
+            class="header-select range-select"
+            @change="applyRange"
+          >
+            <option v-for="name in refOptions(selectedHeadRef)" :key="name">
+              {{ name }}
+            </option>
+          </select>
+        </label>
+      </div>
     </div>
 
     <div v-if="repoContext" class="header-right">
-      <span class="progress-pill tabular" title="Прогресс ревью">
-        {{ reviewedCount }} / {{ totalFileCount }} просмотрено
-      </span>
-
       <button
         type="button"
         class="btn-subtle refresh-btn"
@@ -289,29 +304,36 @@ function onWorktreeSelect(event: Event) {
 
       <button
         type="button"
-        class="btn-subtle"
-        :aria-pressed="rightPanelOpen && rightPanelTab === 'ai'"
-        title="Показать или скрыть вкладку «НейроГруппировка»"
-        @click="emit('toggleRightPanel', 'ai')"
+        class="btn-subtle icon-btn"
+        aria-label="Горячие клавиши"
+        title="Горячие клавиши (?)"
+        @click="emit('openShortcuts')"
       >
-        <span v-if="isRunningAi" class="spinner spinner-sm" aria-hidden="true" />
-        <span>НейроГруппировка</span>
-        <span v-if="aiStageCount > 0" class="stage-chip tabular">
-          {{ aiStageCount }}
-        </span>
+        ?
       </button>
-
       <button
         type="button"
-        class="btn-subtle"
-        :aria-pressed="rightPanelOpen && rightPanelTab === 'comments'"
-        title="Показать или скрыть список всех комментариев"
-        @click="emit('toggleRightPanel', 'comments')"
+        class="btn-subtle icon-btn"
+        aria-label="Настройки"
+        title="Настройки (⌘,)"
+        @click="emit('openSettings')"
       >
-        <span>Комментарии</span>
-        <span v-if="totalCommentCount > 0" class="stage-chip tabular">
-          {{ totalCommentCount }}
-        </span>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+          />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
       </button>
 
       <button
@@ -325,6 +347,30 @@ function onWorktreeSelect(event: Event) {
           {{ draftCommentCount }}
         </span>
       </button>
+
+      <button
+        type="button"
+        class="btn-subtle icon-btn"
+        aria-label="Правая панель"
+        :aria-expanded="rightPanelOpen"
+        :title="rightPanelOpen ? 'Скрыть правую панель' : 'Показать правую панель'"
+        @click="emit('toggleRightPanel')"
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect width="18" height="18" x="3" y="3" rx="2" />
+          <path d="M15 3v18" />
+        </svg>
+      </button>
     </div>
   </header>
 </template>
@@ -334,7 +380,6 @@ function onWorktreeSelect(event: Event) {
   min-height: var(--header-height);
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 10px;
   padding: 6px 12px;
@@ -360,6 +405,10 @@ function onWorktreeSelect(event: Event) {
   min-width: 0;
 }
 
+.header-right {
+  margin-left: auto;
+}
+
 .header-select {
   height: 28px;
   padding: 2px 8px;
@@ -372,20 +421,13 @@ function onWorktreeSelect(event: Event) {
   max-width: 300px;
 }
 
-.branch-pill {
-  font-size: 11.5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.repo-select {
+  max-width: 280px;
 }
 
 .segmented {
   display: inline-flex;
+  height: 28px;
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -394,8 +436,8 @@ function onWorktreeSelect(event: Event) {
 }
 
 .segmented button {
-  min-block-size: 22px;
-  padding: 2px 9px;
+  min-block-size: 0;
+  padding: 0 9px;
   font-size: 12px;
   border-radius: var(--radius-sm);
 }
@@ -406,9 +448,20 @@ function onWorktreeSelect(event: Event) {
   gap: 4px;
 }
 
-.range-input {
-  width: 110px;
-  height: 26px;
+.range-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.range-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.range-select {
+  max-width: 180px;
+  font-family: var(--font-code);
   font-size: 12px;
 }
 
@@ -416,25 +469,14 @@ function onWorktreeSelect(event: Event) {
   color: var(--text-muted);
 }
 
-.progress-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
-  white-space: nowrap;
-}
-
+.header-left > button,
 .header-right > button {
   height: 28px;
   padding-block: 0;
 }
 
-.refresh-btn {
+.refresh-btn,
+.icon-btn {
   min-width: 28px;
   justify-content: center;
 }
@@ -451,25 +493,12 @@ function onWorktreeSelect(event: Event) {
   font-size: 11px;
 }
 
-.stage-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11px;
-}
-
 .refresh-glyph {
   display: inline-block;
   line-height: 1;
 }
 
 .refresh-glyph.is-spinning {
-  animation: diffreview-spin 0.8s linear infinite;
+  animation: lgtmaybe-spin 0.8s linear infinite;
 }
 </style>

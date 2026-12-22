@@ -349,6 +349,7 @@ export interface AppSettings {
   ignoreWhitespace: boolean;
   collapseImports: boolean;
   wordWrap: boolean;
+  previewByFileType: Record<string, boolean>;
   largeFileLineLimit: number;
   largeFileByteLimit: number;
   autoAcceptRules: AutoAcceptRule[];

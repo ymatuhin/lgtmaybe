@@ -9,7 +9,7 @@ import {
 describe("fileIcons", () => {
   it("resolves Zed Catppuccin file icons accurately", () => {
     const cases: Array<[string, string]> = [
-      ["bin/diffreview", "_file"],
+      ["bin/lgtmaybe", "_file"],
       ["src/api/tauri.ts", "typescript"],
       ["src/utils/fileTree.test.ts", "typescript-test"],
       ["src/App.vue", "vue"],

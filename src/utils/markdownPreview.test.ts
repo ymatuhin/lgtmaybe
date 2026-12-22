@@ -3,25 +3,38 @@ import { describe, expect, it, vi } from "vitest";
 
 import { safeRenderMarkdown } from "./markdownPreview";
 
+async function withMockSetHTML(
+  run: (setHTMLSpy: ReturnType<typeof vi.fn>) => Promise<void>,
+) {
+  const setHTMLSpy = vi.fn(function (
+    this: HTMLElement,
+    html: string,
+    _opts?: unknown,
+  ) {
+    // Simulate native Sanitizer removing <script> and on* handlers
+    this.innerHTML = html
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/\son\w+="[^"]*"/gi, "");
+  });
+  const proto = Element.prototype as unknown as Record<string, unknown>;
+  const original = proto.setHTML;
+  proto.setHTML = setHTMLSpy;
+  try {
+    await run(setHTMLSpy);
+  } finally {
+    if (original === undefined) {
+      delete proto.setHTML;
+    } else {
+      proto.setHTML = original;
+    }
+  }
+}
+
 describe("safeRenderMarkdown", () => {
   it("uses native setHTML sanitizer config when available and scrubs unsafe links", async () => {
-    const container = document.createElement("div");
-    const setHTMLSpy = vi.fn(function (
-      this: HTMLElement,
-      html: string,
-      _opts?: unknown,
-    ) {
-      // Simulate native Sanitizer removing <script> and on* handlers
-      this.innerHTML = html
-        .replace(/<script[\s\S]*?<\/script>/gi, "")
-        .replace(/\son\w+="[^"]*"/gi, "");
-    });
-    const original = (Element.prototype as unknown as Record<string, unknown>)
-      .setHTML;
-    (Element.prototype as unknown as Record<string, unknown>).setHTML =
-      setHTMLSpy;
+    await withMockSetHTML(async (setHTMLSpy) => {
+      const container = document.createElement("div");
 
-    try {
       await safeRenderMarkdown(
         container,
         [
@@ -57,14 +70,26 @@ describe("safeRenderMarkdown", () => {
       expect(links[0]?.getAttribute("rel")).toBe("noopener noreferrer");
       expect(links[1]?.getAttribute("href")).toBeNull();
       expect(links[2]?.getAttribute("href")).toBeNull();
-    } finally {
-      if (original === undefined) {
-        delete (Element.prototype as unknown as Record<string, unknown>)
-          .setHTML;
-      } else {
-        (Element.prototype as unknown as Record<string, unknown>).setHTML =
-          original;
-      }
-    }
+    });
+  });
+
+  it("wraps rendered tables in a focusable scroll region", async () => {
+    await withMockSetHTML(async () => {
+      const container = document.createElement("div");
+
+      await safeRenderMarkdown(
+        container,
+        ["| Команда | Описание |", "| --- | --- |", "| build | Сборка |"].join(
+          "\n",
+        ),
+      );
+
+      const wrapper = container.querySelector(".md-table-wrapper");
+      expect(wrapper).not.toBeNull();
+      expect(wrapper?.getAttribute("role")).toBe("region");
+      expect(wrapper?.getAttribute("aria-label")).toBe("Таблица");
+      expect((wrapper as HTMLElement | null)?.tabIndex).toBe(0);
+      expect(wrapper?.querySelector("table th")?.textContent).toBe("Команда");
+    });
   });
 });

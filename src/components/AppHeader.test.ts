@@ -19,6 +19,10 @@ function mountHeader(options: {
   draftCommentCount: number;
   overlayTitlebar?: boolean;
   onOpenPromptExport?: () => void;
+  onOpenSettings?: () => void;
+  onOpenShortcuts?: () => void;
+  onToggleLeftPanel?: () => void;
+  onToggleRightPanel?: () => void;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -29,18 +33,17 @@ function mountHeader(options: {
         compareSource: { kind: "uncommitted" },
         commits: [],
         refs: [],
-        reviewedCount: 1,
-        totalFileCount: 3,
         draftCommentCount: options.draftCommentCount,
-        totalCommentCount: options.draftCommentCount,
         isLoading: false,
         loadingLabel: null,
-        isRunningAi: false,
+        leftPanelOpen: true,
         rightPanelOpen: false,
-        rightPanelTab: "ai",
-        aiStageCount: 0,
         overlayTitlebar: options.overlayTitlebar,
         onOpenPromptExport: options.onOpenPromptExport,
+        onOpenSettings: options.onOpenSettings,
+        onOpenShortcuts: options.onOpenShortcuts,
+        onToggleLeftPanel: options.onToggleLeftPanel,
+        onToggleRightPanel: options.onToggleRightPanel,
       });
     },
   });
@@ -56,10 +59,9 @@ function mountHeader(options: {
 }
 
 describe("AppHeader", () => {
-  it("does not render settings button or right section without a repo", () => {
+  it("does not render the right section without a repo", () => {
     const view = mountHeader({ repoContext: null, draftCommentCount: 0 });
     try {
-      expect(view.container.textContent).not.toContain("Настройки");
       expect(view.container.querySelector(".header-right")).toBeNull();
       expect(view.container.textContent).not.toContain("Скопировать промпт");
     } finally {
@@ -70,7 +72,6 @@ describe("AppHeader", () => {
   it("hides copy prompt button when there are no draft comments", () => {
     const view = mountHeader({ repoContext: SAMPLE_REPO, draftCommentCount: 0 });
     try {
-      expect(view.container.textContent).not.toContain("Настройки");
       expect(view.container.querySelector(".header-right")).not.toBeNull();
       expect(view.container.textContent).not.toContain("Скопировать промпт");
     } finally {
@@ -78,7 +79,7 @@ describe("AppHeader", () => {
     }
   });
 
-  it("renders copy prompt as the rightmost item when draft comments exist", () => {
+  it("renders copy prompt button with draft count when draft comments exist", () => {
     const onOpenPromptExport = vi.fn();
     const view = mountHeader({
       repoContext: SAMPLE_REPO,
@@ -86,20 +87,98 @@ describe("AppHeader", () => {
       onOpenPromptExport,
     });
     try {
-      expect(view.container.textContent).not.toContain("Настройки");
+      const button = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>(".header-right button"),
+      ).find((b) => b.textContent?.includes("Скопировать промпт"));
+      expect(button?.querySelector(".count-chip")?.textContent?.trim()).toBe("2");
 
-      const headerRight = view.container.querySelector(".header-right");
-      expect(headerRight).not.toBeNull();
-
-      const lastChild = headerRight?.lastElementChild as HTMLButtonElement | null;
-      expect(lastChild?.tagName).toBe("BUTTON");
-      expect(lastChild?.textContent).toContain("Скопировать промпт");
-      expect(lastChild?.querySelector(".count-chip")?.textContent?.trim()).toBe("2");
-
-      lastChild?.click();
+      button?.click();
       expect(onOpenPromptExport).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
+    }
+  });
+
+  it("places panel toggles at the header edges and emits toggles", () => {
+    const onToggleLeftPanel = vi.fn();
+    const onToggleRightPanel = vi.fn();
+    const view = mountHeader({
+      repoContext: SAMPLE_REPO,
+      draftCommentCount: 2,
+      onToggleLeftPanel,
+      onToggleRightPanel,
+    });
+    try {
+      const left = view.container.querySelector(".header-left")?.firstElementChild;
+      const right = view.container.querySelector(".header-right")?.lastElementChild;
+      expect(left?.getAttribute("aria-label")).toBe("Левая панель");
+      expect(right?.getAttribute("aria-label")).toBe("Правая панель");
+      expect(left?.getAttribute("aria-expanded")).toBe("true");
+      expect(right?.getAttribute("aria-expanded")).toBe("false");
+      expect(left?.hasAttribute("aria-pressed")).toBe(false);
+      expect(right?.hasAttribute("aria-pressed")).toBe(false);
+      (left as HTMLButtonElement).click();
+      (right as HTMLButtonElement).click();
+      expect(onToggleLeftPanel).toHaveBeenCalledTimes(1);
+      expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).not.toContain("просмотрено");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("emits settings and shortcuts from header buttons", () => {
+    const onOpenSettings = vi.fn();
+    const onOpenShortcuts = vi.fn();
+    const view = mountHeader({
+      repoContext: SAMPLE_REPO,
+      draftCommentCount: 0,
+      onOpenSettings,
+      onOpenShortcuts,
+    });
+    try {
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Настройки"]')!
+        .click();
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Горячие клавиши"]')!
+        .click();
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("shows repo, branch and worktrees in one select, even with a single worktree", () => {
+    const single = mountHeader({ repoContext: SAMPLE_REPO, draftCommentCount: 0 });
+    try {
+      const select = single.container.querySelector<HTMLSelectElement>(".repo-select")!;
+      expect(select.options[0].textContent?.trim()).toBe("demo / main");
+      const group = select.querySelector('optgroup[label="Рабочие деревья"]');
+      expect(group?.textContent).toContain("Других рабочих деревьев нет");
+    } finally {
+      single.unmount();
+    }
+
+    const multi = mountHeader({
+      repoContext: {
+        ...SAMPLE_REPO,
+        worktrees: [
+          { path: "/tmp/demo", branch: "main", headSha: "a", isCurrent: true, isBare: false },
+          { path: "/tmp/demo-feature", branch: "feature", headSha: "b", isCurrent: false, isBare: false },
+        ],
+      },
+      draftCommentCount: 0,
+    });
+    try {
+      const group = multi.container.querySelector('optgroup[label="Рабочие деревья"]');
+      const labels = Array.from(group?.querySelectorAll("option") ?? []).map((o) =>
+        o.textContent?.trim(),
+      );
+      expect(labels).toEqual(["demo-feature / feature"]);
+    } finally {
+      multi.unmount();
     }
   });
 

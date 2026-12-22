@@ -52,16 +52,16 @@ describe("GlobalDiffBar", () => {
       ]);
       expect(view.container.textContent).not.toContain("Lock/Gen");
 
-      const rightButtons = Array.from(
-        view.container.querySelectorAll(".bar-right button"),
+      const menuItems = Array.from(
+        view.container.querySelectorAll(".more-menu button"),
       ).map((el) => el.textContent?.trim());
-      expect(rightButtons).toEqual(["Поиск", "Свернуть все", "Сбросить сессию"]);
+      expect(menuItems).toEqual(["Сбросить сессию…"]);
     } finally {
       view.unmount();
     }
   });
 
-  it("renders clear comments button before reset session when comments exist and emits clearComments", () => {
+  it("keeps reset actions in the more menu and emits them", () => {
     const onClearComments = vi.fn();
     const onResetSession = vi.fn();
     const view = mountBar({
@@ -71,19 +71,24 @@ describe("GlobalDiffBar", () => {
     });
 
     try {
-      const rightButtons = Array.from(
-        view.container.querySelectorAll<HTMLButtonElement>(".bar-right button"),
+      const toolbarButtons = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>(".bar-right > button"),
+      ).map((el) => el.textContent?.trim());
+      expect(toolbarButtons).not.toContain("Сбросить сессию…");
+
+      const menuItems = Array.from(
+        view.container.querySelectorAll<HTMLButtonElement>(".more-menu button"),
       );
-      expect(rightButtons.map((el) => el.textContent?.trim())).toEqual([
-        "Поиск",
-        "Свернуть все",
-        "Сбросить комментарии",
-        "Сбросить сессию",
+      expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
+        "Сбросить комментарии…",
+        "Сбросить сессию…",
       ]);
 
-      rightButtons[2].click();
+      menuItems[0].click();
       expect(onClearComments).toHaveBeenCalledTimes(1);
       expect(onResetSession).not.toHaveBeenCalled();
+      menuItems[1].click();
+      expect(onResetSession).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
     }
@@ -125,7 +130,7 @@ describe("GlobalDiffBar", () => {
       expect(importsPopover.getAttribute("popover")).toBe("auto");
 
       expect(whitespacePopover.textContent).toContain("Без пробелов");
-      expect(whitespacePopover.textContent).toContain("OmniDiff");
+      expect(whitespacePopover.textContent).toContain("Структурном");
       expect(whitespacePopover.textContent).not.toContain("Свернуть импорты");
 
       expect(importsPopover.textContent).toContain("Свернуть импорты");

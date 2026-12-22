@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CLI launcher for diffreview: diffreview [path] [ref]
+# CLI launcher for lgtmaybe: lgtmaybe [path] [ref]
 TARGET_PATH="${1:-$(pwd)}"
 TARGET_REF="${2:-}"
 
@@ -12,10 +12,10 @@ if [ -d "$TARGET_PATH" ] || [ -f "$TARGET_PATH" ]; then
   fi
 fi
 
-APP_BUNDLE="/Applications/diffreview.app/Contents/MacOS/diffreview"
+APP_BUNDLE="/Applications/lgtmaybe.app/Contents/MacOS/lgtmaybe"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOCAL_RELEASE="$SCRIPT_DIR/../src-tauri/target/release/diffreview"
-LOCAL_DEBUG="$SCRIPT_DIR/../src-tauri/target/debug/diffreview"
+LOCAL_RELEASE="$SCRIPT_DIR/../src-tauri/target/release/lgtmaybe"
+LOCAL_DEBUG="$SCRIPT_DIR/../src-tauri/target/debug/lgtmaybe"
 
 if [ -x "$APP_BUNDLE" ]; then
   BIN="$APP_BUNDLE"
@@ -24,7 +24,7 @@ elif [ -x "$LOCAL_RELEASE" ]; then
 elif [ -x "$LOCAL_DEBUG" ]; then
   BIN="$LOCAL_DEBUG"
 else
-  echo "diffreview binary not found. Build with 'pnpm tauri build' or install diffreview.app." >&2
+  echo "lgtmaybe binary not found. Build with 'pnpm tauri build' or install lgtmaybe.app." >&2
   exit 1
 fi
 

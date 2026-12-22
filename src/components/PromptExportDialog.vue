@@ -147,7 +147,7 @@ function confirmMarkSent() {
 .note-field textarea {
   width: 100%;
   resize: vertical;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-primary);
 }
 
@@ -174,7 +174,7 @@ function confirmMarkSent() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .muted {

@@ -40,11 +40,7 @@ describe("fileTree", () => {
       makeEntry({ path: "src/components/PostContent/Footer.vue" }),
     ];
 
-    const { mainTree } = buildCompressedFileTree(entries, {
-      query: "",
-      hideReviewed: false,
-      hideAutoAccepted: false,
-    });
+    const { mainTree } = buildCompressedFileTree(entries, { query: "" });
 
     expect(mainTree).toHaveLength(1);
     expect(mainTree[0].kind).toBe("dir");
@@ -70,11 +66,7 @@ describe("fileTree", () => {
       }),
     ];
 
-    const shown = buildCompressedFileTree(entries, {
-      query: "",
-      hideReviewed: false,
-      hideAutoAccepted: false,
-    });
+    const shown = buildCompressedFileTree(entries, { query: "" });
     expect(shown.visibleMainCount).toBe(3);
     expect(shown.mainTree).toHaveLength(1);
     expect(shown.mainTree[0].kind).toBe("dir");
@@ -85,13 +77,12 @@ describe("fileTree", () => {
 
     const filtered = buildCompressedFileTree(entries, {
       query: "",
-      hideReviewed: true,
-      hideAutoAccepted: false,
+      filter: "unreviewed",
     });
     expect(filtered.visibleMainCount).toBe(1);
   });
 
-  it("hides only auto-accepted reviewed files when hideAutoAccepted is enabled", () => {
+  it("unreviewed filter hides manually and automatically accepted files but keeps updated ones", () => {
     const entries = [
       makeEntry({ path: "src/manual.ts", reviewStatus: "reviewed" }),
       makeEntry({ path: "src/unreviewed.ts", reviewStatus: "unreviewed" }),
@@ -109,29 +100,16 @@ describe("fileTree", () => {
       }),
     ];
 
-    const withoutAuto = buildCompressedFileTree(entries, {
+    const unreviewed = buildCompressedFileTree(entries, {
       query: "",
-      hideReviewed: false,
-      hideAutoAccepted: true,
+      filter: "unreviewed",
     });
-    expect(withoutAuto.visibleMainCount).toBe(3);
-    expect(flattenTreeEntries(withoutAuto.mainTree).map((e) => e.path)).toEqual([
-      "src/manual.ts",
+    expect(flattenTreeEntries(unreviewed.mainTree).map((e) => e.path)).toEqual([
       "src/unreviewed.ts",
       "src/updated.ts",
     ]);
-    const rows = flattenVisibleTree(withoutAuto.mainTree, new Set());
+    const rows = flattenVisibleTree(unreviewed.mainTree, new Set());
     expect(rows.some((r) => r.fullPath === "src/__snapshots__")).toBe(false);
-
-    const withoutReviewedAndAuto = buildCompressedFileTree(entries, {
-      query: "",
-      hideReviewed: true,
-      hideAutoAccepted: true,
-    });
-    expect(withoutReviewedAndAuto.visibleMainCount).toBe(2);
-    expect(
-      flattenTreeEntries(withoutReviewedAndAuto.mainTree).map((e) => e.path),
-    ).toEqual(["src/unreviewed.ts", "src/updated.ts"]);
   });
 
   it("flattens tree entries in top-to-bottom sidebar order", () => {
@@ -139,17 +117,13 @@ describe("fileTree", () => {
       makeEntry({ path: "README.md" }),
       makeEntry({ path: "src/b.ts" }),
       makeEntry({ path: "src/api/tauri.ts" }),
-      makeEntry({ path: "bin/diffreview" }),
+      makeEntry({ path: "bin/lgtmaybe" }),
     ];
 
-    const { mainTree } = buildCompressedFileTree(entries, {
-      query: "",
-      hideReviewed: false,
-      hideAutoAccepted: false,
-    });
+    const { mainTree } = buildCompressedFileTree(entries, { query: "" });
 
     expect(flattenTreeEntries(mainTree).map((e) => e.path)).toEqual([
-      "bin/diffreview",
+      "bin/lgtmaybe",
       "src/api/tauri.ts",
       "src/b.ts",
       "README.md",
@@ -183,7 +157,7 @@ describe("fileTree", () => {
         makeEntry({ path: "src/api/tauri.ts", reviewStatus: "reviewed" }),
         makeEntry({ path: "src/b.ts", reviewStatus: "unreviewed" }),
       ],
-      { query: "", hideReviewed: false, hideAutoAccepted: false },
+      { query: "" },
     );
     expect(Array.from(collectFullyReviewedDirIds(partial.mainTree))).toEqual([
       "dir:src/api",
@@ -194,14 +168,14 @@ describe("fileTree", () => {
         makeEntry({ path: "src/api/tauri.ts", reviewStatus: "reviewed" }),
         makeEntry({ path: "src/b.ts", reviewStatus: "reviewed" }),
       ],
-      { query: "", hideReviewed: false, hideAutoAccepted: false },
+      { query: "" },
     );
     expect(
       Array.from(collectFullyReviewedDirIds(complete.mainTree)).sort(),
     ).toEqual(["dir:src", "dir:src/api"]);
   });
 
-  it("filters by onlyUpdated and onlyWithComments", () => {
+  it("filters by updated and commented files", () => {
     const entries = [
       makeEntry({ path: "src/a.ts", reviewStatus: "updated" }),
       makeEntry({ path: "src/b.ts", reviewStatus: "unreviewed" }),
@@ -210,9 +184,7 @@ describe("fileTree", () => {
 
     const updatedOnly = buildCompressedFileTree(entries, {
       query: "",
-      hideReviewed: false,
-      hideAutoAccepted: false,
-      onlyUpdated: true,
+      filter: "updated",
     });
     expect(flattenTreeEntries(updatedOnly.mainTree).map((e) => e.path)).toEqual([
       "src/a.ts",
@@ -220,9 +192,7 @@ describe("fileTree", () => {
 
     const commentedOnly = buildCompressedFileTree(entries, {
       query: "",
-      hideReviewed: false,
-      hideAutoAccepted: false,
-      onlyWithComments: true,
+      filter: "commented",
       commentedPaths: new Set(["src/b.ts"]),
     });
     expect(

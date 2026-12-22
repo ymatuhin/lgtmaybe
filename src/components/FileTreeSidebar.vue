@@ -17,6 +17,8 @@ import {
   collectFullyReviewedDirIds,
   findAncestorDirIds,
   flattenVisibleTree,
+  matchesFileFilter,
+  type FileFilter,
   type TreeNode,
   type VisibleTreeRow,
 } from "../utils/fileTree";
@@ -34,10 +36,7 @@ const props = defineProps<{
   totalAdditions: number;
   totalDeletions: number;
   searchQuery: string;
-  hideReviewed: boolean;
-  hideAutoAccepted: boolean;
-  onlyUpdated: boolean;
-  onlyWithComments: boolean;
+  fileFilter: FileFilter;
   commentedPaths: Set<string>;
   isSwitching: boolean;
   iconThemeMode: IconThemeMode;
@@ -46,10 +45,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update:searchQuery": [value: string];
-  "update:hideReviewed": [value: boolean];
-  "update:hideAutoAccepted": [value: boolean];
-  "update:onlyUpdated": [value: boolean];
-  "update:onlyWithComments": [value: boolean];
+  "update:fileFilter": [value: FileFilter];
   selectFile: [path: string];
   toggleReviewed: [path: string];
   togglePathsReviewed: [paths: string[], reviewed: boolean];
@@ -63,10 +59,6 @@ let skipNextAutoScrollForPath: string | null = null;
 let prevFullyReviewedDirs = new Set<string>();
 let prevSearchQuery = props.searchQuery;
 
-const reviewedCount = computed(
-  () => props.entries.filter((e) => e.reviewStatus === "reviewed").length,
-);
-
 const autoAcceptedCount = computed(
   () =>
     props.entries.filter(
@@ -74,34 +66,29 @@ const autoAcceptedCount = computed(
     ).length,
 );
 
-const updatedCount = computed(
-  () => props.entries.filter((e) => e.reviewStatus === "updated").length,
-);
+const FILTER_LABELS: Record<FileFilter, string> = {
+  all: "Все",
+  unreviewed: "Непросмотренные",
+  updated: "Обновлённые",
+  commented: "С комментариями",
+};
 
-const commentedCount = computed(
-  () =>
-    props.entries.filter((e) => props.commentedPaths.has(e.path)).length,
-);
-
-const showHideReviewed = computed(
-  () => reviewedCount.value > 0 || props.hideReviewed,
-);
-const showHideAutoAccepted = computed(
-  () => autoAcceptedCount.value > 0 || props.hideAutoAccepted,
-);
-const showOnlyUpdated = computed(
-  () => updatedCount.value > 0 || props.onlyUpdated,
-);
-const showOnlyWithComments = computed(
-  () => commentedCount.value > 0 || props.onlyWithComments,
-);
-const hasVisibleFilters = computed(
-  () =>
-    showHideReviewed.value ||
-    showHideAutoAccepted.value ||
-    showOnlyUpdated.value ||
-    showOnlyWithComments.value,
-);
+// Show only segments that actually narrow the list; keep the active one visible
+const filterOptions = computed(() => {
+  const total = props.entries.length;
+  const narrowing = (["unreviewed", "updated", "commented"] as const)
+    .map((value) => ({
+      value,
+      count: props.entries.filter((e) =>
+        matchesFileFilter(e, value, props.commentedPaths),
+      ).length,
+    }))
+    .filter(
+      (o) => (o.count > 0 && o.count < total) || o.value === props.fileFilter,
+    );
+  if (narrowing.length === 0) return [];
+  return [{ value: "all" as const, count: total }, ...narrowing];
+});
 
 const stageReviewedCount = computed(() =>
   props.selectedStage
@@ -264,20 +251,20 @@ function handleToggleDirReviewed(row: VisibleTreeRow) {
   emit("togglePathsReviewed", paths, !isDirAllReviewed(row));
 }
 
-function statusLetter(status: FileStatus): string {
+function statusLabel(status: FileStatus): string {
   switch (status) {
     case "added":
-      return "A";
+      return "Добавлен";
     case "deleted":
-      return "D";
+      return "Удалён";
     case "renamed":
-      return "R";
+      return "Переименован";
     case "untracked":
-      return "?";
+      return "Новый, не в Git";
     case "typeChanged":
-      return "T";
+      return "Изменён тип";
     default:
-      return "M";
+      return "Изменён";
   }
 }
 
@@ -308,7 +295,7 @@ function autoAcceptTooltip(entry: DiffFileEntry): string {
   if (entry.mechanical?.headline) {
     parts.push(entry.mechanical.headline);
   }
-  return parts.join(" · ") || "Автопринято по правилу";
+  return parts.join(" · ") || "Принято автоматически по правилу";
 }
 
 function statusClass(status: FileStatus): string {
@@ -321,7 +308,7 @@ function statusClass(status: FileStatus): string {
     case "renamed":
       return "status-renamed";
     default:
-      return "status-modified";
+      return "";
   }
 }
 </script>
@@ -336,7 +323,7 @@ function statusClass(status: FileStatus): string {
           class="tab-count tabular"
           :title="
             autoAcceptedCount > 0
-              ? `Показано: ${treeData.visibleMainCount} из ${entries.length} · автопринято: ${autoAcceptedCount}`
+              ? `Показано: ${treeData.visibleMainCount} из ${entries.length} · принято автоматически: ${autoAcceptedCount}`
               : `Показано: ${treeData.visibleMainCount} из ${entries.length}`
           "
         >
@@ -383,7 +370,7 @@ function statusClass(status: FileStatus): string {
           :disabled="entries.length === 0"
           @click="handleToggleStageReviewed()"
         >
-          {{ isStageAllReviewed ? "Этап принят ✓" : "Принять этап" }}
+          {{ isStageAllReviewed ? "Этап просмотрен ✓" : "Отметить этап просмотренным" }}
         </button>
       </div>
       <button
@@ -415,62 +402,22 @@ function statusClass(status: FileStatus): string {
         "
       />
 
-      <div v-if="hasVisibleFilters" class="sidebar-filter-checks">
-        <label v-if="showHideReviewed" class="checkbox-label">
-          <input
-            type="checkbox"
-            :checked="hideReviewed"
-            @change="
-              emit(
-                'update:hideReviewed',
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />
-          <span>Скрыть просмотренные</span>
-        </label>
-
-        <label v-if="showHideAutoAccepted" class="checkbox-label">
-          <input
-            type="checkbox"
-            :checked="hideAutoAccepted"
-            @change="
-              emit(
-                'update:hideAutoAccepted',
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />
-          <span>Скрыть автопринятые</span>
-        </label>
-
-        <label v-if="showOnlyUpdated" class="checkbox-label">
-          <input
-            type="checkbox"
-            :checked="onlyUpdated"
-            @change="
-              emit(
-                'update:onlyUpdated',
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />
-          <span>Только обновлённые ({{ updatedCount }})</span>
-        </label>
-
-        <label v-if="showOnlyWithComments" class="checkbox-label">
-          <input
-            type="checkbox"
-            :checked="onlyWithComments"
-            @change="
-              emit(
-                'update:onlyWithComments',
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />
-          <span>Только с комментариями ({{ commentedCount }})</span>
-        </label>
+      <div
+        v-if="filterOptions.length > 0"
+        role="group"
+        aria-label="Показать файлы"
+        class="filter-segments"
+      >
+        <button
+          v-for="option in filterOptions"
+          :key="option.value"
+          type="button"
+          :aria-pressed="fileFilter === option.value"
+          @click="emit('update:fileFilter', option.value)"
+        >
+          {{ FILTER_LABELS[option.value] }}
+          <span class="filter-count tabular">{{ option.count }}</span>
+        </button>
       </div>
     </div>
 
@@ -564,6 +511,7 @@ function statusClass(status: FileStatus): string {
             role="button"
             tabindex="0"
             class="tree-row tree-file"
+            :aria-label="`${visibleRows[vRow.index].name}, ${statusLabel(visibleRows[vRow.index].entry!.status)}`"
             :aria-current="
               visibleRows[vRow.index].fullPath === selectedFilePath
                 ? 'true'
@@ -614,7 +562,11 @@ function statusClass(status: FileStatus): string {
               alt=""
               aria-hidden="true"
             />
-            <span class="row-name" :title="visibleRows[vRow.index].fullPath">
+            <span
+              class="row-name"
+              :class="statusClass(visibleRows[vRow.index].entry!.status)"
+              :title="`${visibleRows[vRow.index].fullPath} · ${statusLabel(visibleRows[vRow.index].entry!.status)}`"
+            >
               {{ visibleRows[vRow.index].name }}
             </span>
             <span
@@ -622,7 +574,7 @@ function statusClass(status: FileStatus): string {
               class="badge badge-updated mini-badge"
               title="Файл изменился после прошлого просмотра"
             >
-              Обн
+              Обновлён
             </span>
             <span
               v-else-if="visibleRows[vRow.index].entry!.mechanical"
@@ -634,12 +586,6 @@ function statusClass(status: FileStatus): string {
                   visibleRows[vRow.index].entry!.mechanical!.category,
                 )
               }}
-            </span>
-            <span
-              class="status-letter mono"
-              :class="statusClass(visibleRows[vRow.index].entry!.status)"
-            >
-              {{ statusLetter(visibleRows[vRow.index].entry!.status) }}
             </span>
             <span class="file-stats mono">
               <span
@@ -727,7 +673,7 @@ function statusClass(status: FileStatus): string {
 }
 
 .stage-filter-pill {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
@@ -771,7 +717,7 @@ function statusClass(status: FileStatus): string {
 .stage-accept-btn {
   min-block-size: 22px;
   padding: 2px 8px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .stage-accept-btn.is-accepted {
@@ -785,7 +731,7 @@ function statusClass(status: FileStatus): string {
   justify-content: center;
   min-block-size: 24px;
   padding: 2px 8px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .stage-next-btn.is-ready {
@@ -797,34 +743,41 @@ function statusClass(status: FileStatus): string {
 .search-input {
   width: 100%;
   height: 28px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
-.sidebar-filter-checks {
+.filter-segments {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
 }
 
-.checkbox-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+.filter-segments button {
+  flex: 1 1 0;
+  justify-content: center;
+  gap: 4px;
+  min-block-size: 22px;
+  padding: 1px 6px;
+  font-size: 11px;
   color: var(--text-secondary);
-  cursor: pointer;
 }
 
-.checkbox-label input[type="checkbox"] {
-  margin: 0;
-  cursor: pointer;
+.filter-segments button[aria-pressed="true"] {
+  color: var(--text-primary);
+}
+
+.filter-count {
+  color: var(--text-muted);
 }
 
 .total-stats {
   display: inline-flex;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .tree-scroll {
@@ -837,7 +790,7 @@ function statusClass(status: FileStatus): string {
   padding: 20px 12px;
   color: var(--text-muted);
   text-align: center;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .tree-loading {
@@ -847,7 +800,7 @@ function statusClass(status: FileStatus): string {
   gap: 8px;
   padding: 28px 12px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .tree-virtual-container {
@@ -876,7 +829,7 @@ function statusClass(status: FileStatus): string {
     var(--tree-indent-base) + var(--tree-depth, 0) * var(--tree-indent-step)
   );
   padding-right: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   border-radius: 0;
   user-select: none;
 }
@@ -987,13 +940,6 @@ function statusClass(status: FileStatus): string {
   accent-color: var(--diff-add-text);
 }
 
-.status-letter {
-  font-size: 11px;
-  font-weight: 600;
-  width: 12px;
-  text-align: center;
-}
-
 .status-added {
   color: var(--diff-add-text);
 }
@@ -1006,10 +952,6 @@ function statusClass(status: FileStatus): string {
   color: var(--diff-move-text);
 }
 
-.status-modified {
-  color: var(--diff-upd-text);
-}
-
 .file-stats {
   display: inline-flex;
   gap: 4px;
@@ -1018,7 +960,7 @@ function statusClass(status: FileStatus): string {
 }
 
 .mini-badge {
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 4px;
 }
 </style>

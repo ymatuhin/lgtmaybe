@@ -32,7 +32,7 @@ function makeEntry(
 }
 
 describe("FileTreeSidebar", () => {
-  it("hides filter checkboxes when no matching files exist", () => {
+  it("hides the filter when no segment would narrow the list", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const app = createApp({
@@ -44,10 +44,7 @@ describe("FileTreeSidebar", () => {
           totalAdditions: 1,
           totalDeletions: 0,
           searchQuery: "",
-          hideReviewed: false,
-          hideAutoAccepted: false,
-          onlyUpdated: false,
-          onlyWithComments: false,
+          fileFilter: "all",
           commentedPaths: new Set<string>(),
           isSwitching: false,
           iconThemeMode: "dark",
@@ -58,88 +55,71 @@ describe("FileTreeSidebar", () => {
     app.mount(container);
 
     try {
-      expect(container.querySelector(".sidebar-filter-checks")).toBeNull();
+      expect(container.querySelector(".filter-segments")).toBeNull();
     } finally {
       app.unmount();
       container.remove();
     }
   });
 
-  it("renders only applicable filter checkboxes and emits updates", () => {
-    const onUpdateHideReviewed = vi.fn();
-    const onUpdateHideAutoAccepted = vi.fn();
-    const onUpdateOnlyUpdated = vi.fn();
-    const onUpdateOnlyWithComments = vi.fn();
+  it("renders only narrowing filter segments, keeps the active one and emits updates", async () => {
+    const onUpdateFileFilter = vi.fn();
+    const fileFilter = ref<"all" | "unreviewed" | "updated" | "commented">("all");
+    const entries = [
+      makeEntry({
+        path: "src/auto.ts",
+        reviewStatus: "reviewed",
+        autoAccepted: true,
+      }),
+      makeEntry({ path: "src/upd.ts", reviewStatus: "updated" }),
+      makeEntry({ path: "src/cmt.ts", reviewStatus: "unreviewed" }),
+    ];
 
     const container = document.createElement("div");
     document.body.appendChild(container);
     const app = createApp({
       render() {
         return h(FileTreeSidebar, {
-          entries: [
-            makeEntry({
-              path: "src/auto.ts",
-              reviewStatus: "reviewed",
-              autoAccepted: true,
-            }),
-            makeEntry({ path: "src/upd.ts", reviewStatus: "updated" }),
-            makeEntry({ path: "src/cmt.ts", reviewStatus: "unreviewed" }),
-          ],
+          entries,
           treeData: { mainTree: [], visibleMainCount: 3 },
           selectedFilePath: null,
           totalAdditions: 3,
           totalDeletions: 0,
           searchQuery: "",
-          hideReviewed: false,
-          hideAutoAccepted: true,
-          onlyUpdated: false,
-          onlyWithComments: false,
-          commentedPaths: new Set(["src/cmt.ts"]),
+          fileFilter: fileFilter.value,
+          // Every file has a comment, so "С комментариями" would not narrow the list
+          commentedPaths: new Set(entries.map((e) => e.path)),
           isSwitching: false,
           iconThemeMode: "dark",
           width: 290,
-          "onUpdate:hideReviewed": onUpdateHideReviewed,
-          "onUpdate:hideAutoAccepted": onUpdateHideAutoAccepted,
-          "onUpdate:onlyUpdated": onUpdateOnlyUpdated,
-          "onUpdate:onlyWithComments": onUpdateOnlyWithComments,
+          "onUpdate:fileFilter": onUpdateFileFilter,
         });
       },
     });
     app.mount(container);
 
+    const segmentTexts = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".filter-segments button"),
+      ).map((el) => el.textContent?.replace(/\s+/g, " ").trim());
+
     try {
-      const labels = Array.from(
-        container.querySelectorAll<HTMLLabelElement>("label"),
-      );
-      expect(labels.map((el) => el.textContent?.trim())).toEqual([
-        "Скрыть просмотренные",
-        "Скрыть автопринятые",
-        "Только обновлённые (1)",
-        "Только с комментариями (1)",
+      expect(segmentTexts()).toEqual([
+        "Все 3",
+        "Непросмотренные 2",
+        "Обновлённые 1",
       ]);
 
-      const [reviewedInput, autoAcceptedInput, updatedInput, commentedInput] =
-        labels.map((label) =>
-          label.querySelector<HTMLInputElement>('input[type="checkbox"]'),
-        );
-      expect(reviewedInput?.checked).toBe(false);
-      expect(autoAcceptedInput?.checked).toBe(true);
+      const buttons = container.querySelectorAll<HTMLButtonElement>(
+        ".filter-segments button",
+      );
+      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+      buttons[1].click();
+      expect(onUpdateFileFilter).toHaveBeenCalledWith("unreviewed");
 
-      reviewedInput!.checked = true;
-      reviewedInput!.dispatchEvent(new Event("change"));
-      expect(onUpdateHideReviewed).toHaveBeenCalledWith(true);
-
-      autoAcceptedInput!.checked = false;
-      autoAcceptedInput!.dispatchEvent(new Event("change"));
-      expect(onUpdateHideAutoAccepted).toHaveBeenCalledWith(false);
-
-      updatedInput!.checked = true;
-      updatedInput!.dispatchEvent(new Event("change"));
-      expect(onUpdateOnlyUpdated).toHaveBeenCalledWith(true);
-
-      commentedInput!.checked = true;
-      commentedInput!.dispatchEvent(new Event("change"));
-      expect(onUpdateOnlyWithComments).toHaveBeenCalledWith(true);
+      fileFilter.value = "commented";
+      await nextTick();
+      expect(segmentTexts()).toContain("С комментариями 3");
     } finally {
       app.unmount();
       container.remove();
@@ -182,10 +162,7 @@ describe("FileTreeSidebar", () => {
           totalAdditions: 1,
           totalDeletions: 0,
           searchQuery: "",
-          hideReviewed: false,
-          hideAutoAccepted: false,
-          onlyUpdated: false,
-          onlyWithComments: false,
+          fileFilter: "all",
           commentedPaths: new Set<string>(),
           isSwitching: false,
           iconThemeMode: "dark",

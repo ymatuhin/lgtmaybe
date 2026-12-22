@@ -114,33 +114,33 @@ function handleToggleStageReviewed(item: StageViewItem) {
         <span>
           {{
             isRunning
-              ? "Группировка…"
+              ? "Разбиваю на этапы…"
               : aiGrouping
-                ? "Обновить НейроГруппировку"
-                : "Запустить НейроГруппировку"
+                ? "Разбить на этапы заново (ИИ)"
+                : "Разбить на этапы (ИИ)"
           }}
         </span>
       </button>
     </div>
 
     <div v-if="error" class="ai-error" role="alert">
-      <strong>Ошибка НейроГруппировки:</strong>
+      <strong>Не удалось разбить на этапы:</strong>
       <p>{{ error }}</p>
     </div>
 
     <div v-if="!aiGrouping && isRunning" class="ai-loading" role="status">
       <span class="spinner spinner-sm" aria-hidden="true" />
-      <span>НейроГруппировка анализирует изменения…</span>
+      <span>ИИ разбивает изменения на этапы…</span>
     </div>
 
     <div v-else-if="!aiGrouping" class="ai-empty">
       <p>
-        Нажмите «Запустить НейроГруппировку», чтобы разбить дифф на смысловые
+        Нажмите «Разбить на этапы (ИИ)», чтобы ИИ разделил дифф на смысловые
         этапы.
       </p>
       <p class="muted">
         Режим отправки полного диффа и автозапуск настраиваются в «Настройки →
-        НейроГруппировка».
+        Этапы (ИИ)».
       </p>
     </div>
 
@@ -231,13 +231,13 @@ function handleToggleStageReviewed(item: StageViewItem) {
               :indeterminate.prop="item.indeterminate"
               :title="
                 item.allReviewed
-                  ? 'Снять принятие со всего этапа'
-                  : 'Принять весь этап'
+                  ? 'Снять отметку «Просмотрено» со всего этапа'
+                  : 'Отметить этап просмотренным'
               "
               :aria-label="
                 item.allReviewed
                   ? `Снять отметку со всех файлов этапа «${item.stage.title}»`
-                  : `Принять весь этап «${item.stage.title}»`
+                  : `Отметить этап «${item.stage.title}» просмотренным`
               "
               @change="handleToggleStageReviewed(item)"
             />
@@ -333,13 +333,13 @@ function handleToggleStageReviewed(item: StageViewItem) {
   gap: 8px;
   padding: 18px 12px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .ai-empty {
   padding: 18px 12px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .ai-empty .muted {
@@ -467,7 +467,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
 }
 
 .stage-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--text-primary);
@@ -541,7 +541,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
 .stage-file-path {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 11px;
   word-break: break-all;
 }
 
@@ -558,7 +558,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
 }
 
 .stage-note {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 </style>

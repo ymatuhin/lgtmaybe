@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 
 import type {
@@ -61,6 +61,13 @@ export async function pickRepoDirectory(): Promise<string | null> {
     title: "Выберите Git-репозиторий",
   });
   return typeof selected === "string" ? selected : null;
+}
+
+export async function confirmDestructiveAction(
+  message: string,
+  okLabel: string,
+): Promise<boolean> {
+  return ask(message, { kind: "warning", okLabel, cancelLabel: "Отмена" });
 }
 
 export async function loadCommits(

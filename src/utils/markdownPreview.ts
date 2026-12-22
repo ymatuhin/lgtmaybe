@@ -112,6 +112,19 @@ function scrubRenderedLinksAndInputs(container: HTMLElement) {
   }
 }
 
+function wrapRenderedTables(container: HTMLElement) {
+  for (const table of container.querySelectorAll("table")) {
+    if (table.parentElement?.classList.contains("md-table-wrapper")) continue;
+    const wrapper = document.createElement("div");
+    wrapper.className = "md-table-wrapper";
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute("role", "region");
+    wrapper.setAttribute("aria-label", "Таблица");
+    table.replaceWith(wrapper);
+    wrapper.append(table);
+  }
+}
+
 export async function safeRenderMarkdown(
   el: HTMLElement,
   markdown: string,
@@ -153,5 +166,6 @@ export async function safeRenderMarkdown(
 
   if (isCancelled?.()) return;
   scrubRenderedLinksAndInputs(tmp);
+  wrapRenderedTables(tmp);
   el.replaceChildren(...tmp.childNodes);
 }

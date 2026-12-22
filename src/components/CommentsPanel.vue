@@ -237,7 +237,7 @@ function statusBadgeClass(status: CommentStatus): string {
 .comments-empty {
   padding: 18px 12px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .comments-empty .muted {
@@ -297,7 +297,7 @@ function statusBadgeClass(status: CommentStatus): string {
 .comment-file {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-primary);
   font-weight: 500;
   word-break: break-all;

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "diffreview",
+  "productName": "lgtmaybe",
   "version": "0.1.0",
-  "identifier": "dev.diffreview.app",
+  "identifier": "dev.lgtmaybe.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "diffreview",
+        "title": "lgtmaybe",
         "width": 1400,
         "height": 900,
         "minWidth": 960,

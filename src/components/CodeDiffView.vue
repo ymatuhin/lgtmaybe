@@ -1491,7 +1491,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 }
 
 .tiny-gap-btn {
-  font-size: 11.5px;
+  font-size: 11px;
   min-block-size: 20px;
   padding: 1px 8px;
 }
@@ -1528,7 +1528,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 
 .selection-comment-btn,
 .selection-clear-btn {
-  font-size: 11.5px;
+  font-size: 11px;
   min-block-size: 22px;
   padding: 1px 8px;
 }

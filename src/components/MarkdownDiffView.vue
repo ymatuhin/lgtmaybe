@@ -157,7 +157,7 @@ watch(
 }
 
 .btn-group button {
-  font-size: 11.5px;
+  font-size: 11px;
   min-block-size: 22px;
   padding: 1px 8px;
 }
@@ -172,8 +172,8 @@ watch(
 }
 
 .md-single {
-  padding: 18px 24px;
-  max-width: 82ch;
+  --md-content-width: 860px;
+  padding: 24px 28px;
 }
 
 .md-split {
@@ -192,7 +192,7 @@ watch(
 
 .md-pane-title {
   padding: 5px 12px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-subtle);
@@ -200,7 +200,7 @@ watch(
 }
 
 .md-pane .md-prose {
-  padding: 14px 16px;
+  padding: 16px 18px;
 }
 
 .md-empty {
@@ -208,25 +208,31 @@ watch(
   margin: 0;
 }
 
+.md-single .md-empty {
+  max-inline-size: var(--md-content-width);
+  margin-inline: auto;
+}
+
 .md-prose {
-  font-size: 13.5px;
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.65;
   color: var(--text-primary);
-  word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .md-prose :deep(h1),
 .md-prose :deep(h2),
 .md-prose :deep(h3),
 .md-prose :deep(h4) {
-  margin: 1.1em 0 0.45em;
+  margin-block: 1.15em 0.45em;
   line-height: 1.3;
 }
 
 .md-prose :deep(h1:first-child),
 .md-prose :deep(h2:first-child),
-.md-prose :deep(p:first-child) {
-  margin-top: 0;
+.md-prose :deep(p:first-child),
+.md-prose :deep(.md-table-wrapper:first-child) {
+  margin-block-start: 0;
 }
 
 .md-prose :deep(h1) {
@@ -263,24 +269,38 @@ watch(
 }
 
 .md-prose :deep(blockquote) {
-  margin: 0.8em 0;
+  margin: 0.85em 0;
   padding: 2px 12px;
   border-left: 3px solid var(--border-strong);
   color: var(--text-secondary);
 }
 
+.md-prose :deep(.md-table-wrapper) {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  margin-block: 0.9em;
+}
+
+.md-prose :deep(.md-table-wrapper:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
 .md-prose :deep(table) {
   border-collapse: collapse;
-  width: 100%;
-  margin: 0.8em 0;
-  font-size: 12.5px;
+  inline-size: 100%;
+  margin: 0;
+  font-size: 14px;
 }
 
 .md-prose :deep(th),
 .md-prose :deep(td) {
   border: 1px solid var(--border-subtle);
-  padding: 5px 8px;
+  padding: 6px 10px;
   text-align: left;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .md-prose :deep(th) {
@@ -292,6 +312,18 @@ watch(
 }
 
 .md-prose :deep(img) {
-  max-width: 100%;
+  max-inline-size: 100%;
+}
+
+.md-single .md-prose :deep(> *) {
+  max-inline-size: var(--md-content-width);
+  margin-inline: auto;
+}
+
+.md-single .md-prose :deep(> .md-table-wrapper) {
+  inline-size: max-content;
+  min-inline-size: min(100%, var(--md-content-width));
+  max-inline-size: 100%;
+  margin-inline: auto;
 }
 </style>

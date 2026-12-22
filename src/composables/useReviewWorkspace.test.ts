@@ -19,6 +19,8 @@ const apiMocks = vi.hoisted(() => ({
   loadCommits: vi.fn(),
   loadRefs: vi.fn(),
   loadDiffEntries: vi.fn(),
+  loadFileDiff: vi.fn(),
+  loadImageDiff: vi.fn(),
   clearComments: vi.fn(),
   runAiGrouping: vi.fn(),
   listenRepoChanged: vi.fn(),
@@ -37,6 +39,8 @@ vi.mock("../api/tauri", async (importOriginal) => {
     loadCommits: apiMocks.loadCommits,
     loadRefs: apiMocks.loadRefs,
     loadDiffEntries: apiMocks.loadDiffEntries,
+    loadFileDiff: apiMocks.loadFileDiff,
+    loadImageDiff: apiMocks.loadImageDiff,
     clearComments: apiMocks.clearComments,
     runAiGrouping: apiMocks.runAiGrouping,
     listenRepoChanged: apiMocks.listenRepoChanged,
@@ -119,6 +123,39 @@ function setupWorkspaceTestEnv() {
   apiMocks.listenDiffSummariesEnriched.mockResolvedValue(() => {});
   apiMocks.getLaunchTarget.mockResolvedValue({ repoPath: null, initialRefArg: null });
   apiMocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS });
+  apiMocks.saveSettings.mockImplementation(async (next: AppSettings) => next);
+  apiMocks.loadFileDiff.mockImplementation(async ({ path }: { path: string }) => ({
+    path,
+    oldPath: null,
+    language: "text",
+    engineUsed: "structural",
+    isStructuralAvailable: false,
+    isLarge: false,
+    isMinified: false,
+    isBinary: false,
+    isImage: false,
+    isForcedFullView: false,
+    binaryInfo: null,
+    hunks: [],
+    trailingGap: null,
+    beforeLineCount: 1,
+    afterLineCount: 1,
+    mechanical: null,
+    canShowSinceLastReview: false,
+    isShowingSinceLastReview: false,
+    beforeHash: `before-${path}`,
+    afterHash: `after-${path}`,
+  }));
+  apiMocks.loadImageDiff.mockImplementation(
+    async (_repo: string, _source: CompareSource, path: string) => ({
+      path,
+      before: null,
+      after: null,
+      sizeDeltaBytes: 0,
+      canShowSinceLastReview: false,
+      isShowingSinceLastReview: false,
+    }),
+  );
   apiMocks.pruneRecentRepos.mockResolvedValue([]);
 }
 
@@ -560,5 +597,104 @@ describe("useReviewWorkspace comments", () => {
     expect(ws.session.value?.comments.map((c) => c.id)).toEqual(["c2"]);
 
     ws.dispose();
+  });
+});
+
+describe("useReviewWorkspace preview preference by file type", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("persists markdown and svg preview choices across source switches and reloads", async () => {
+    const repo = makeRepoContext("/repos/docs");
+    const svgEntry = { ...makeEntry("assets/logo.svg"), isImage: true };
+    const otherSvgEntry = { ...makeEntry("assets/icon.svg"), isImage: true };
+    const mdEntry = makeEntry("README.md");
+    const otherMdEntry = makeEntry("docs/guide.markdown");
+
+    apiMocks.openRepo.mockResolvedValue([repo, null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("r1", "uncommitted", [
+        mdEntry,
+        otherMdEntry,
+        svgEntry,
+        otherSvgEntry,
+      ]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+
+    // Defaults: markdown -> code, svg -> preview
+    expect(ws.isFileInPreview("README.md")).toBe(false);
+    expect(ws.isFileInPreview("docs/guide.markdown")).toBe(false);
+    expect(ws.isFileInPreview("assets/logo.svg")).toBe(true);
+    expect(ws.isFileInPreview("assets/icon.svg")).toBe(true);
+
+    // Enabling markdown preview persists preference and applies to other markdown files
+    ws.toggleFilePreview("README.md");
+    expect(ws.isFileInPreview("README.md")).toBe(true);
+    expect(ws.isFileInPreview("docs/guide.markdown")).toBe(true);
+    expect(ws.settings.value.previewByFileType).toEqual({ markdown: true });
+    expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        previewByFileType: { markdown: true },
+      }),
+    );
+
+    // Switching SVG to code view persists preference and reloads cached/visible SVGs as code diffs
+    ws.ensureFileLoaded("assets/icon.svg", { priority: "high" });
+    await vi.waitFor(() => {
+      expect(ws.imageDiffsByPath.value["assets/icon.svg"]).toBeDefined();
+    });
+    ws.toggleFilePreview("assets/logo.svg");
+    expect(ws.isFileInPreview("assets/logo.svg")).toBe(false);
+    expect(ws.isFileInPreview("assets/icon.svg")).toBe(false);
+    expect(ws.settings.value.previewByFileType).toEqual({
+      markdown: true,
+      svg: false,
+    });
+    await vi.waitFor(() => {
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "assets/logo.svg" }),
+      );
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "assets/icon.svg" }),
+      );
+    });
+
+    // Saving settings reloads SVG code diff even though imageDiffsByPath still holds an entry
+    apiMocks.loadFileDiff.mockClear();
+    await ws.updateSettings({ ...ws.settings.value, tabSize: 2 });
+    await vi.waitFor(() => {
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "assets/icon.svg" }),
+      );
+    });
+
+    // Temporary code view does not overwrite persisted preference; restoring skips redundant save
+    apiMocks.saveSettings.mockClear();
+    ws.showFileCodeTemporarily("README.md");
+    expect(ws.isFileInPreview("README.md")).toBe(false);
+    expect(ws.isFileInPreview("docs/guide.markdown")).toBe(true);
+    expect(ws.settings.value.previewByFileType.markdown).toBe(true);
+    ws.toggleFilePreview("README.md");
+    expect(ws.isFileInPreview("README.md")).toBe(true);
+    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+    // Switching compare source clears temporary override while preserving saved preferences
+    ws.showFileCodeTemporarily("README.md");
+    await ws.setCompareSource({ kind: "commit", sha: "abc1234" });
+    expect(ws.isFileInPreview("README.md")).toBe(true);
+    expect(ws.isFileInPreview("assets/logo.svg")).toBe(false);
+
+    // Fresh workspace instance loads saved preferences from settings
+    const savedSettings = ws.settings.value;
+    ws.dispose();
+    apiMocks.getSettings.mockResolvedValueOnce(savedSettings);
+    const ws2 = useReviewWorkspace();
+    await ws2.init();
+    expect(ws2.isFileInPreview("CHANGELOG.md")).toBe(true);
+    expect(ws2.isFileInPreview("diagram.svg")).toBe(false);
+    ws2.dispose();
   });
 });

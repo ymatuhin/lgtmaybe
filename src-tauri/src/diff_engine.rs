@@ -28,6 +28,12 @@ const MAX_TEXT_CACHE_ENTRIES: usize = 400;
 const MAX_CHANGED_FILES_CACHE_ENTRIES: usize = 32;
 
 type RepoTargetKey = (String, String);
+
+/// omnidiff can panic on some inputs (e.g. integer underflow in 0.8.0);
+/// returns `None` so the caller falls back to the line diff for this file only.
+fn catch_omnidiff_panic<T>(compute: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(compute)).ok()
+}
 type ChangedFilesByPath = HashMap<String, RawChangedFile>;
 
 struct BoundedCache<K, V> {
@@ -314,21 +320,28 @@ impl DiffCache {
         } else {
             let before_text = std::str::from_utf8(before).unwrap_or("");
             let after_text = std::str::from_utf8(after).unwrap_or("");
-            let diff = Diff::from_texts(
-                before_text,
-                after_text,
-                Path::new(old_path.unwrap_or(path)),
-                Path::new(path),
-            );
-            Arc::new(enrich_summary_with_omnidiff(
-                &base,
-                status,
-                old_path,
-                path,
-                before_text,
-                after_text,
-                &diff,
-            ))
+            let enriched = catch_omnidiff_panic(|| {
+                let diff = Diff::from_texts(
+                    before_text,
+                    after_text,
+                    Path::new(old_path.unwrap_or(path)),
+                    Path::new(path),
+                );
+                enrich_summary_with_omnidiff(
+                    &base,
+                    status,
+                    old_path,
+                    path,
+                    before_text,
+                    after_text,
+                    &diff,
+                )
+            });
+            // On panic keep the line-based summary and settle it so it isn't retried
+            Arc::new(enriched.unwrap_or_else(|| CachedSummary {
+                is_ast_settled: true,
+                ..(*base).clone()
+            }))
         };
 
         self.summaries.insert(key, summary.clone());
@@ -821,28 +834,36 @@ pub fn compute_file_diff(
     let after_import_mask = compute_import_line_mask(after_text);
 
     let omnidiff_result = if requested_engine == DiffEngineMode::Structural {
-        let od = Diff::from_texts(
-            before_text,
-            after_text,
-            Path::new(old_path.unwrap_or(path)),
-            Path::new(path),
-        );
-        if !summary.is_ast_settled {
-            summary = cache.upgrade_summary_with_omnidiff(
-                &before_hash,
-                &after_hash,
-                status,
-                old_path,
-                path,
-                line_limit,
-                byte_limit,
-                &summary,
+        catch_omnidiff_panic(|| {
+            let od = Diff::from_texts(
                 before_text,
                 after_text,
-                &od,
+                Path::new(old_path.unwrap_or(path)),
+                Path::new(path),
             );
-        }
-        Some(od)
+            let upgraded = if summary.is_ast_settled {
+                summary.clone()
+            } else {
+                cache.upgrade_summary_with_omnidiff(
+                    &before_hash,
+                    &after_hash,
+                    status,
+                    old_path,
+                    path,
+                    line_limit,
+                    byte_limit,
+                    &summary,
+                    before_text,
+                    after_text,
+                    &od,
+                )
+            };
+            (od, upgraded)
+        })
+        .map(|(od, upgraded)| {
+            summary = upgraded;
+            od
+        })
     } else {
         None
     };
@@ -1487,6 +1508,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catch_omnidiff_panic_turns_panic_into_none() {
+        assert_eq!(catch_omnidiff_panic(|| 1), Some(1));
+        let panicked: Option<()> = catch_omnidiff_panic(|| panic!("omnidiff bug"));
+        assert!(panicked.is_none());
+    }
+
+    #[test]
     fn converts_utf8_byte_col_to_utf16_on_cyrillic_and_emoji() {
         let line = "const msg = 'Привет 🚀 мир';";
         // 'Привет ' starts at byte 13, '🚀' is 4 UTF-8 bytes and 2 UTF-16 units
@@ -1726,7 +1754,7 @@ mod tests {
         }];
         let sides = vec![(
             "const msg = 'Привет мир';\nconst old = 1;\n".as_bytes().to_vec(),
-            "const msg = 'ПРИВЕТ diffreview';\nconst old = 2;\n".as_bytes().to_vec(),
+            "const msg = 'ПРИВЕТ lgtmaybe';\nconst old = 2;\n".as_bytes().to_vec(),
         )];
         let res = search_diff_entries(&raw, &sides, "привет", 10, 5_000, 1_048_576);
         assert_eq!(res.total_matches, 2);

@@ -46,7 +46,7 @@ describe("formatDraftCommentsAsMarkdown", () => {
 
     const { markdown, draftIds } = formatDraftCommentsAsMarkdown(
       comments,
-      "diffreview",
+      "lgtmaybe",
       "Uncommitted",
       "Обрати особое внимание на обработку ошибок.",
     );
