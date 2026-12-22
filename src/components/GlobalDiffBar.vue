@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { ref, useId } from "vue";
 
 import { useI18n } from "../i18n";
@@ -62,18 +63,20 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         <button
           type="button"
           :aria-pressed="viewMode === 'unified'"
-          :title="m.diffBar.shortcutS"
+          :aria-label="m.diffBar.unified"
+          :title="`${m.diffBar.unified} (${m.diffBar.shortcutS})`"
           @click="emit('changeViewMode', 'unified')"
         >
-          {{ m.diffBar.unified }}
+          <AppIcon name="unified" small />
         </button>
         <button
           type="button"
           :aria-pressed="viewMode === 'split'"
-          :title="m.diffBar.shortcutS"
+          :aria-label="m.diffBar.split"
+          :title="`${m.diffBar.split} (${m.diffBar.shortcutS})`"
           @click="emit('changeViewMode', 'split')"
         >
-          {{ m.diffBar.split }}
+          <AppIcon name="split" small />
         </button>
       </div>
 
@@ -117,7 +120,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
                 popovertargetaction="hide"
                 :aria-label="m.diffBar.closeHelpAria"
               >
-                ✕
+                <AppIcon name="close" />
               </button>
             </div>
             <p class="filter-help-body">
@@ -167,7 +170,7 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
                 popovertargetaction="hide"
                 :aria-label="m.diffBar.closeHelpAria"
               >
-                ✕
+                <AppIcon name="close" />
               </button>
             </div>
             <p class="filter-help-body">
@@ -194,15 +197,15 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
     <div class="bar-right">
       <button
         type="button"
-        class="btn-subtle btn-reset"
+        :aria-label="m.diffBar.search"
         :title="m.diffBar.searchTitle"
         @click="emit('openDiffSearch')"
       >
-        {{ m.diffBar.search }}
+        <AppIcon name="search" />
       </button>
       <button
         type="button"
-        class="btn-subtle btn-reset"
+        :aria-label="allFilesCollapsed ? m.diffBar.expandAll : m.diffBar.collapseAll"
         :title="
           allFilesCollapsed
             ? m.diffBar.expandAllFilesTitle
@@ -210,16 +213,15 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         "
         @click="emit('toggleCollapseAll')"
       >
-        {{ allFilesCollapsed ? m.diffBar.expandAll : m.diffBar.collapseAll }}
+        <AppIcon :name="allFilesCollapsed ? 'expand' : 'collapse'" />
       </button>
       <button
         type="button"
-        class="btn-subtle more-btn"
         :popovertarget="moreMenuId"
         :aria-label="m.diffBar.moreActions"
         :title="m.diffBar.moreActions"
       >
-        ⋯
+        <AppIcon name="more" />
       </button>
       <div :id="moreMenuId" popover="auto" class="more-menu">
         <button
@@ -253,9 +255,9 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   padding: 4px 12px;
-  background: var(--bg-canvas);
+  background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
   user-select: none;
@@ -399,11 +401,18 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
   color: var(--text-primary);
 }
 
-.more-btn {
-  min-inline-size: 26px;
+.bar-right {
+  gap: 4px;
+}
+
+.bar-right > button,
+.btn-group > button {
+  width: 28px;
+  padding: 0;
   justify-content: center;
-  font-size: 13px;
-  line-height: 1;
+}
+
+.bar-right > button {
   color: var(--text-secondary);
 }
 
@@ -441,10 +450,5 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
 .more-menu-item:hover,
 .more-menu-item:focus-visible {
   background: var(--bg-hover);
-}
-
-.btn-reset {
-  font-size: 11px;
-  color: var(--text-secondary);
 }
 </style>

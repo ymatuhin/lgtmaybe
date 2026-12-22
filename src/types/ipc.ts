@@ -345,6 +345,7 @@ export type ViewMode = "unified" | "split";
 export interface AppSettings {
   language: LanguagePreference;
   themeMode: ThemeMode;
+  iconPack: string;
   darkScheme: string;
   lightScheme: string;
   uiZoomPercent: number;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 
 import { formatError, searchDiffText } from "../api/tauri";
@@ -200,7 +201,7 @@ function onKeyDown(event: KeyboardEvent) {
         :aria-label="m.diffSearch.prevMatchAria"
         @click="stepMatch(-1)"
       >
-        ↑
+        <AppIcon name="up" />
       </button>
       <button
         type="button"
@@ -210,7 +211,7 @@ function onKeyDown(event: KeyboardEvent) {
         :aria-label="m.diffSearch.nextMatchAria"
         @click="stepMatch(1)"
       >
-        ↓
+        <AppIcon name="down" />
       </button>
       <button
         v-if="matches.length > 0"
@@ -228,7 +229,7 @@ function onKeyDown(event: KeyboardEvent) {
         :title="m.diffSearch.closeTitle"
         @click="emit('close')"
       >
-        ✕
+        <AppIcon name="close" />
       </button>
     </div>
 

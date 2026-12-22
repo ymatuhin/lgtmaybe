@@ -56,7 +56,7 @@ describe("GlobalDiffBar", () => {
       expect(view.container.textContent).not.toContain("Lock/Gen");
       const groupButtons = Array.from(
         view.container.querySelectorAll<HTMLButtonElement>(".btn-group button"),
-      ).map((el) => el.textContent?.trim());
+      ).map((el) => el.getAttribute("aria-label"));
       expect(groupButtons).toEqual(["Одна колонка", "Две колонки"]);
 
       const menuItems = Array.from(
@@ -80,8 +80,8 @@ describe("GlobalDiffBar", () => {
     try {
       const toolbarButtons = Array.from(
         view.container.querySelectorAll<HTMLButtonElement>(".bar-right > button"),
-      ).map((el) => el.textContent?.trim());
-      expect(toolbarButtons).not.toContain("Сбросить сессию…");
+      ).map((el) => el.getAttribute("aria-label"));
+      expect(toolbarButtons).toEqual(["Поиск", "Свернуть все", "Другие действия"]);
 
       const menuItems = Array.from(
         view.container.querySelectorAll<HTMLButtonElement>(".more-menu button"),

@@ -5,15 +5,7 @@ import {
   VUE_PRELOADED_EMBEDDED_LANGS,
 } from "../utils/shikiVue";
 
-const BUNDLED_THEMES = [
-  "one-dark-pro",
-  "github-dark-default",
-  "catppuccin-mocha",
-  "nord",
-  "one-light",
-  "github-light-default",
-  "catppuccin-latte",
-];
+import { COLOR_SCHEMES } from "../themes/schemes";
 
 const INITIAL_LANGS = [
   "typescript",
@@ -47,7 +39,7 @@ async function getHighlighter(): Promise<Highlighter> {
   if (!highlighterPromise) {
     highlighterPromise = (async () => {
       const hl = await createHighlighter({
-        themes: BUNDLED_THEMES,
+        themes: COLOR_SCHEMES.map((scheme) => scheme.shikiTheme),
         langs: INITIAL_LANGS,
       });
       const vueGrammars = await loadPatchedVueGrammars();

@@ -6,6 +6,41 @@ export interface ColorScheme {
   tokens: Record<string, string>;
 }
 
+function scheme(
+  id: string,
+  label: string,
+  mode: ColorScheme["mode"],
+  [canvas, surface, text, accent, add, del, update, move]: [
+    string, string, string, string, string, string, string, string,
+  ],
+): ColorScheme {
+  const mix = (color: string, percent: number, base = canvas) =>
+    `color-mix(in srgb, ${color} ${percent}%, ${base})`;
+  const tokens: Record<string, string> = {
+    "--bg-toolbar": canvas,
+    "--bg-header": surface,
+    "--bg-canvas": canvas,
+    "--bg-canvas-alt": mix(text, 4),
+    "--bg-surface": surface,
+    "--bg-elevated": mix(text, 7),
+    "--bg-hover": mix(text, 11),
+    "--bg-active": mix(accent, 22),
+    "--border-subtle": mix(text, 12),
+    "--border-strong": mix(text, 24),
+    "--text-primary": text,
+    "--text-secondary": mix(text, 82),
+    "--text-muted": mix(text, 66),
+    "--accent": accent,
+    "--accent-soft": mix(accent, 16, "transparent"),
+  };
+  for (const [kind, color] of Object.entries({ add, del, upd: update, move })) {
+    tokens[`--diff-${kind}-text`] = color;
+    tokens[`--diff-${kind}-bg`] = mix(color, 13, "transparent");
+    tokens[`--diff-${kind}-span`] = mix(color, 32, "transparent");
+  }
+  return { id, label, mode, shikiTheme: id, tokens };
+}
+
 export const COLOR_SCHEMES: ColorScheme[] = [
   {
     id: "zed-one-dark",
@@ -16,6 +51,8 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#14171c",
       "--bg-canvas-alt": "#1c212a",
       "--bg-surface": "#191d24",
+      "--bg-toolbar": "#14171c",
+      "--bg-header": "#191d24",
       "--bg-elevated": "#212630",
       "--bg-hover": "#282e3b",
       "--bg-active": "#2b3547",
@@ -49,6 +86,8 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#0d1117",
       "--bg-canvas-alt": "#141a22",
       "--bg-surface": "#161b22",
+      "--bg-toolbar": "#0d1117",
+      "--bg-header": "#161b22",
       "--bg-elevated": "#1f252e",
       "--bg-hover": "#262c36",
       "--bg-active": "#1f3045",
@@ -82,9 +121,11 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#1e1e2e",
       "--bg-canvas-alt": "#252538",
       "--bg-surface": "#181825",
+      "--bg-toolbar": "#181825",
+      "--bg-header": "#11111b",
       "--bg-elevated": "#252538",
-      "--bg-hover": "#313244",
-      "--bg-active": "#383b54",
+      "--bg-hover": "#252538",
+      "--bg-active": "#313244",
       "--border-subtle": "#2b2c3d",
       "--border-strong": "#45475a",
       "--text-primary": "#cdd6f4",
@@ -115,6 +156,8 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#242933",
       "--bg-canvas-alt": "#2c3240",
       "--bg-surface": "#2e3440",
+      "--bg-toolbar": "#242933",
+      "--bg-header": "#2e3440",
       "--bg-elevated": "#363d4c",
       "--bg-hover": "#3b4252",
       "--bg-active": "#434c5e",
@@ -148,6 +191,8 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#ffffff",
       "--bg-canvas-alt": "#f2f4f8",
       "--bg-surface": "#f5f6f8",
+      "--bg-toolbar": "#ffffff",
+      "--bg-header": "#f5f6f8",
       "--bg-elevated": "#eceef2",
       "--bg-hover": "#e4e7ed",
       "--bg-active": "#dce6f7",
@@ -181,6 +226,8 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#ffffff",
       "--bg-canvas-alt": "#f4f6f9",
       "--bg-surface": "#f6f8fa",
+      "--bg-toolbar": "#ffffff",
+      "--bg-header": "#f6f8fa",
       "--bg-elevated": "#eef1f4",
       "--bg-hover": "#e6eaef",
       "--bg-active": "#ddf4ff",
@@ -214,6 +261,8 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--bg-canvas": "#eff1f5",
       "--bg-canvas-alt": "#e4e8f0",
       "--bg-surface": "#e6e9ef",
+      "--bg-toolbar": "#eff1f5",
+      "--bg-header": "#e6e9ef",
       "--bg-elevated": "#dce0e8",
       "--bg-hover": "#d3d8e2",
       "--bg-active": "#ccd5eb",
@@ -238,6 +287,46 @@ export const COLOR_SCHEMES: ColorScheme[] = [
       "--diff-move-text": "#8839ef",
     },
   },
+  scheme("tokyo-night", "Tokyo Night", "dark", [
+    "#1a1b26", "#16161e", "#a9b1d6", "#7aa2f7",
+    "#9ece6a", "#f7768e", "#e0af68", "#bb9af7",
+  ]),
+  scheme("dracula", "Dracula", "dark", [
+    "#282a36", "#21222c", "#f8f8f2", "#bd93f9",
+    "#50fa7b", "#ff5555", "#f1fa8c", "#ff79c6",
+  ]),
+  scheme("catppuccin-macchiato", "Catppuccin Macchiato", "dark", [
+    "#24273a", "#1e2030", "#cad3f5", "#8aadf4",
+    "#a6da95", "#ed8796", "#eed49f", "#c6a0f6",
+  ]),
+  scheme("gruvbox-dark-medium", "Gruvbox Dark", "dark", [
+    "#282828", "#1d2021", "#ebdbb2", "#83a598",
+    "#b8bb26", "#fb4934", "#fabd2f", "#d3869b",
+  ]),
+  scheme("material-theme", "Material Theme", "dark", [
+    "#263238", "#212b30", "#eeffff", "#82aaff",
+    "#c3e88d", "#ff5370", "#ffcb6b", "#c792ea",
+  ]),
+  scheme("monokai", "Monokai", "dark", [
+    "#272822", "#1e1f1c", "#f8f8f2", "#66d9ef",
+    "#a6e22e", "#f92672", "#e6db74", "#ae81ff",
+  ]),
+  scheme("rose-pine", "Rosé Pine", "dark", [
+    "#191724", "#1f1d2e", "#e0def4", "#9ccfd8",
+    "#9ccfd8", "#eb6f92", "#f6c177", "#c4a7e7",
+  ]),
+  scheme("gruvbox-light-medium", "Gruvbox Light", "light", [
+    "#fbf1c7", "#f2e5bc", "#3c3836", "#076678",
+    "#79740e", "#9d0006", "#8f5700", "#8f3f71",
+  ]),
+  scheme("rose-pine-dawn", "Rosé Pine Dawn", "light", [
+    "#faf4ed", "#fffaf3", "#575279", "#286983",
+    "#317572", "#b43659", "#945c14", "#745490",
+  ]),
+  scheme("ayu-light", "Ayu Light", "light", [
+    "#fcfcfc", "#f3f4f5", "#5c6166", "#1476ad",
+    "#528209", "#c32b53", "#946200", "#8455b6",
+  ]),
 ];
 
 export function resolveScheme(

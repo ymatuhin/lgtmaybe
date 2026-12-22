@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed } from "vue";
 import {
   formatMechanicalSummary,
@@ -16,6 +17,7 @@ const props = defineProps<{
   commentCount: number;
   collapsed: boolean;
   active: boolean;
+  iconPack?: string;
   iconThemeMode: IconThemeMode;
   isSvg?: boolean;
   isSvgCodeView?: boolean;
@@ -96,29 +98,13 @@ function onHeaderClick(event: MouseEvent) {
         :title="collapsed ? m.fileHeader.expandFile : m.fileHeader.collapseFile"
         @click.stop="emit('toggleCollapse')"
       >
-        <svg
-          class="collapse-chevron"
-          :class="{ 'is-expanded': !collapsed }"
-          width="16"
-          height="16"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M6 3.5L10.5 8L6 12.5"
-            stroke="currentColor"
-            stroke-width="1.75"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <AppIcon name="chevron" class="collapse-chevron" :class="{ 'is-expanded': !collapsed }" />
       </button>
 
       <span class="file-path mono" :title="entry.path">
         <img
           class="header-file-icon"
-          :src="resolveFileIconUrl(entry.path, iconThemeMode)"
+          :src="resolveFileIconUrl(entry.path, iconThemeMode, iconPack)"
           width="16"
           height="16"
           alt=""
@@ -211,50 +197,6 @@ function onHeaderClick(event: MouseEvent) {
         </button>
       </div>
 
-      <span
-        class="hover-actions"
-        :class="{ 'is-pinned': isExplaining || hasExplanation }"
-      >
-        <button
-          v-if="!entry.isBinary"
-          type="button"
-          class="btn-subtle header-action-btn"
-          :aria-pressed="Boolean(hasExplanation)"
-          :disabled="Boolean(isExplaining)"
-          :title="m.fileHeader.explainTitle"
-          @click.stop="emit('explainFile')"
-        >
-          <span v-if="isExplaining" class="spinner spinner-sm" aria-hidden="true" />
-          <span>{{ m.fileHeader.explain }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="btn-subtle header-icon-btn"
-          :aria-label="m.fileHeader.copyPath"
-          :title="m.fileHeader.copyPath"
-          @click.stop="emit('copyPath')"
-        >
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.35" />
-            <path d="M3 10.5H2.5C1.95 10.5 1.5 10.05 1.5 9.5V2.5C1.5 1.95 1.95 1.5 2.5 1.5H9.5C10.05 1.5 10.5 1.95 10.5 2.5V3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          class="btn-subtle header-icon-btn"
-          :aria-label="m.fileHeader.openInEditor"
-          :title="m.fileHeader.openInEditor"
-          @click.stop="emit('openInEditor')"
-        >
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M6.5 3.5H3.5C2.95 3.5 2.5 3.95 2.5 4.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H11.5C12.05 13.5 12.5 13.05 12.5 12.5V9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-            <path d="M9.5 2.5H13.5V6.5M13.5 2.5L7.5 8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-      </span>
-
       <span v-if="!entry.isBinary" class="file-line-stats mono">
         <span class="stat-add">+{{ entry.additions }}</span>
         <span class="stat-del">-{{ entry.deletions }}</span>
@@ -264,28 +206,54 @@ function onHeaderClick(event: MouseEvent) {
         {{ formatBytes(entry.afterSizeBytes, locale) }}
       </span>
 
+      <span
+        class="hover-actions"
+        :class="{ 'is-pinned': isExplaining || hasExplanation }"
+      >
+        <button
+          v-if="!entry.isBinary"
+          type="button"
+          class="header-icon-btn"
+          :aria-label="m.fileHeader.explain"
+          :aria-pressed="Boolean(hasExplanation)"
+          :disabled="Boolean(isExplaining)"
+          :title="m.fileHeader.explainTitle"
+          @click.stop="emit('explainFile')"
+        >
+          <span v-if="isExplaining" class="spinner spinner-sm" aria-hidden="true" />
+          <AppIcon v-else name="question" />
+        </button>
+
+        <button
+          type="button"
+          class="header-icon-btn"
+          :aria-label="m.fileHeader.copyPath"
+          :title="m.fileHeader.copyPath"
+          @click.stop="emit('copyPath')"
+        >
+          <AppIcon name="copy" />
+        </button>
+
+        <button
+          type="button"
+          class="header-icon-btn"
+          :aria-label="m.fileHeader.openInEditor"
+          :title="m.fileHeader.openInEditor"
+          @click.stop="emit('openInEditor')"
+        >
+          <AppIcon name="external" />
+        </button>
+      </span>
+
       <button
         type="button"
-        class="btn-subtle comment-icon-btn"
+        class="comment-icon-btn"
         :class="{ 'has-comments': commentCount > 0 }"
         :aria-label="m.fileHeader.fileCommentsAria"
         :title="m.fileHeader.fileCommentsTitle"
         @click.stop="emit('toggleFileComments')"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M2.5 3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V10.5C13.5 11.05 13.05 11.5 12.5 11.5H6L3 14V11.5H3.5C2.95 11.5 2.5 11.05 2.5 10.5V3.5Z"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <AppIcon name="comment" />
         <span v-if="commentCount > 0" class="comment-count tabular">{{
           commentCount
         }}</span>
@@ -304,7 +272,7 @@ function onHeaderClick(event: MouseEvent) {
         "
         @click.stop="emit('toggleReviewed')"
       >
-        <span class="reviewed-box" aria-hidden="true">{{ isReviewed ? "✓" : "" }}</span>
+        <span class="reviewed-box" aria-hidden="true"><AppIcon v-if="isReviewed" name="check" /></span>
         <span>{{ m.fileHeader.reviewed }}</span>
       </button>
     </div>
@@ -317,7 +285,7 @@ function onHeaderClick(event: MouseEvent) {
   position: sticky;
   top: 0;
   z-index: 4;
-  padding: 6px 8px 0;
+  padding-top: 6px;
   background: var(--bg-canvas);
   flex-shrink: 0;
 }
@@ -332,19 +300,14 @@ function onHeaderClick(event: MouseEvent) {
   gap: 8px;
   padding: 5px 10px;
   background-color: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  border: 1px solid var(--file-border);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
+  transition: background-color 0.12s ease;
 }
 
 .file-header-bar.is-collapsed:hover {
   background-color: var(--bg-hover);
-}
-
-.file-header-bar.is-active {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
 }
 
 .file-header-bar.is-active::before {
@@ -356,10 +319,6 @@ function onHeaderClick(event: MouseEvent) {
   border-radius: 0 2px 2px 0;
   background: var(--accent);
   pointer-events: none;
-}
-
-.file-header-bar.is-collapsed {
-  box-shadow: none;
 }
 
 .collapse-btn {
@@ -394,11 +353,24 @@ function onHeaderClick(event: MouseEvent) {
   flex-wrap: wrap;
 }
 
+.file-header-right {
+  margin-inline-start: auto;
+  gap: 4px;
+}
+
+.reviewed-toggle::before {
+  content: "";
+  height: 16px;
+  border-inline-start: 1px solid var(--border-strong);
+  position: absolute;
+  inset-inline-start: -7px;
+}
+
 .reviewed-toggle {
+  position: relative;
+  margin-inline-start: 8px;
   min-block-size: 24px;
-  padding: 2px 8px;
-  border-color: var(--border-subtle);
-  background: var(--bg-elevated);
+  padding: 2px 6px;
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -412,27 +384,29 @@ function onHeaderClick(event: MouseEvent) {
 .reviewed-box {
   display: inline-grid;
   place-items: center;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   border: 1px solid currentColor;
   border-radius: 3px;
-  font-size: 11px;
-  line-height: 1;
+}
+
+.reviewed-box svg {
+  width: 12px;
+  height: 12px;
 }
 
 /* Secondary file actions appear on hover, keyboard focus or for the active file */
 .hover-actions {
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 4px;
-  visibility: hidden;
 }
 
 .file-header-bar:hover .hover-actions,
 .file-header-bar:focus-within .hover-actions,
 .file-header-bar.is-active .hover-actions,
 .hover-actions.is-pinned {
-  visibility: visible;
+  display: inline-flex;
 }
 
 .file-path {
@@ -477,6 +451,7 @@ function onHeaderClick(event: MouseEvent) {
 }
 
 .file-line-stats {
+  margin-inline-end: 6px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -490,7 +465,7 @@ function onHeaderClick(event: MouseEvent) {
 
 .comment-icon-btn {
   min-block-size: 24px;
-  padding: 2px 7px;
+  padding: 0 4px;
   gap: 5px;
   color: var(--text-secondary);
 }
@@ -510,13 +485,6 @@ function onHeaderClick(event: MouseEvent) {
   font-size: 11px;
   min-block-size: 20px;
   padding: 0 6px;
-}
-
-.header-action-btn {
-  min-block-size: 24px;
-  padding: 1px 7px;
-  font-size: 11px;
-  color: var(--text-secondary);
 }
 
 .header-icon-btn {

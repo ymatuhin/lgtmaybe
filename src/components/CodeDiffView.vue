@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import {
   computed,
   nextTick,
@@ -1026,24 +1027,30 @@ defineExpose({ openCommentAtSelection, scrollToLine });
           :key="row.id"
           :data-row-id="row.id"
           class="diff-flow-row"
+          :class="{
+            'compact-gap': row.kind === 'import-collapsed' ||
+              (row.kind === 'gap' && row.remaining <= CONTEXT_STEP),
+          }"
         >
           <!-- Collapsed unchanged context gap -->
           <div v-if="row.kind === 'gap'" class="diff-gap-row">
-            <span>{{ m.codeDiff.hiddenUnchangedLines(row.remaining) }}</span>
             <button
               v-if="row.remaining <= CONTEXT_STEP"
+              :aria-label="m.codeDiff.expandLines(row.remaining)"
+              :title="m.codeDiff.hiddenUnchangedLines(row.remaining)"
               type="button"
-              class="btn-subtle tiny-gap-btn"
+              class="tiny-gap-btn"
               :disabled="inFlightGapIds.has(row.gap.id)"
               @click="expandGap(row.gap, 'all')"
             >
-              {{ m.codeDiff.expandLines(row.remaining) }}
+              <span aria-hidden="true">+</span>{{ m.codeDiff.lineCount(row.remaining) }}
             </button>
             <template v-else>
+              <span>{{ m.codeDiff.hiddenUnchangedLines(row.remaining) }}</span>
               <button
                 v-if="row.allowDown"
                 type="button"
-                class="btn-subtle tiny-gap-btn"
+                class="tiny-gap-btn"
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'down')"
               >
@@ -1052,7 +1059,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               <button
                 v-if="row.allowUp"
                 type="button"
-                class="btn-subtle tiny-gap-btn"
+                class="tiny-gap-btn"
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'up')"
               >
@@ -1060,7 +1067,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               </button>
               <button
                 type="button"
-                class="btn-subtle tiny-gap-btn"
+                class="tiny-gap-btn"
                 :disabled="inFlightGapIds.has(row.gap.id)"
                 @click="expandGap(row.gap, 'all')"
               >
@@ -1071,13 +1078,14 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 
           <!-- Collapsed import block (FR-15) -->
           <div v-else-if="row.kind === 'import-collapsed'" class="diff-gap-row">
-            <span>{{ m.codeDiff.importBlockCollapsed(row.lineCount) }}</span>
             <button
               type="button"
-              class="btn-subtle tiny-gap-btn"
+              class="tiny-gap-btn"
+              :title="m.codeDiff.expandImports"
+              :aria-label="m.codeDiff.expandImports + ' (' + row.lineCount + ')'"
               @click="expandImportHunk(row.hunkId)"
             >
-              {{ m.codeDiff.expandImports }}
+              <span aria-hidden="true">+</span>{{ m.codeDiff.importCount(row.lineCount) }}
             </button>
           </div>
 
@@ -1410,7 +1418,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               :aria-label="m.codeDiff.clearSelectionAria"
               @click="clearSelection"
             >
-              ✕
+              <AppIcon name="close" />
             </button>
           </div>
 
@@ -1455,11 +1463,13 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 
 .diff-rows-flow {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  justify-content: center;
   width: 100%;
 }
 
 .diff-flow-row {
+  flex: none;
   width: 100%;
 }
 
@@ -1489,10 +1499,19 @@ defineExpose({ openCommentAtSelection, scrollToLine });
   font-size: 13px;
 }
 
+.compact-gap {
+  width: auto;
+}
+
 .tiny-gap-btn {
-  font-size: 11px;
-  min-block-size: 20px;
-  padding: 1px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+}
+
+.tiny-gap-btn:hover:not(:disabled) {
+  color: var(--accent);
 }
 
 .diff-lineno {

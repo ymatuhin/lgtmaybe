@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "../i18n";
 
@@ -97,7 +98,7 @@ function leave(event: FocusEvent) {
             :aria-current="item.current" :title="item.detail"
             @mousemove="active = i" @click="choose(item)"
           >
-            <span class="mark">{{ item.current ? "✓" : "" }}</span>
+            <span class="mark"><AppIcon v-if="item.current" name="check" small /></span>
             <span>{{ item.label }}<small v-if="item.detail">{{ item.detail }}</small></span>
           </button>
         </template>
@@ -110,6 +111,7 @@ function leave(event: FocusEvent) {
 
 <style scoped>
 .picker {
+  font-size: 12px;
   position: relative;
   min-width: 0;
   max-width: 16vw;
@@ -121,7 +123,8 @@ function leave(event: FocusEvent) {
 
 .trigger {
   max-width: 100%;
-  padding: 3px 6px;
+  padding: 1px 5px;
+  gap: 4px;
 }
 
 .trigger[aria-expanded="true"] {
@@ -139,22 +142,22 @@ span, small {
   top: calc(100% + 3px);
   left: 0;
   z-index: 20;
-  width: min(560px, 50vw);
+  width: min(400px, 50vw);
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   box-shadow: 0 6px 20px #0003;
   overflow: hidden;
 }
 
 .compact .menu {
-  width: min(340px, 70vw);
+  width: min(300px, 70vw);
 }
 
 .menu input {
   width: 100%;
-  height: 40px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 9px;
   background: transparent;
   border: none;
   border-radius: 0;
@@ -170,17 +173,17 @@ span, small {
 
 .group, small {
   display: block;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 
 .group {
-  padding: 8px;
+  padding: 4px 6px;
 }
 
 .group:not(:first-child), .footer {
   border-top: 1px solid var(--border-subtle);
-  padding-top: 8px;
+  padding-top: 6px;
   margin-top: 4px;
 }
 
@@ -191,7 +194,8 @@ span, small {
 .row, .footer :slotted(button) {
   width: 100%;
   text-align: left;
-  padding: 7px;
+  padding: 4px 6px;
+  line-height: 1.35;
 }
 
 .row.active {
@@ -204,6 +208,6 @@ span, small {
 }
 
 small {
-  margin-top: 4px;
+  margin-top: 1px;
 }
 </style>

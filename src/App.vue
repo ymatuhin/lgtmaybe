@@ -1247,6 +1247,7 @@ onUnmounted(() => {
           :total-additions="workspace.scopedAdditions.value"
           :total-deletions="workspace.scopedDeletions.value"
           :is-switching="Boolean(workspace.loadingContextLabel.value)"
+          :icon-pack="workspace.settings.value.iconPack"
           :icon-theme-mode="workspace.activeScheme.value.mode"
           :width="leftPane.width.value"
           @select-file="scrollToFile($event, { expand: true })"
@@ -1336,6 +1337,7 @@ onUnmounted(() => {
                 :comment-count="fileCommentsFor(entry.path).length"
                 :collapsed="collapsedFilePaths.has(entry.path)"
                 :active="entry.path === workspace.selectedFilePath.value"
+                :icon-pack="workspace.settings.value.iconPack"
                 :icon-theme-mode="workspace.activeScheme.value.mode"
                 :is-svg="isSvgPath(entry.path)"
                 :is-svg-code-view="isSvgPath(entry.path) && !workspace.isFileInPreview(entry.path)"
@@ -1710,6 +1712,7 @@ onUnmounted(() => {
 }
 
 .resize-sash {
+  margin-inline: -2px;
   width: 5px;
   flex-shrink: 0;
   cursor: col-resize;
@@ -1760,10 +1763,29 @@ onUnmounted(() => {
 }
 
 .diff-file-section {
+  --file-border: var(--border-strong);
   position: relative;
-  overflow-x: clip;
+  overflow: clip;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   background-color: var(--bg-canvas);
-  margin-bottom: 32px;
+  margin: 0 8px 12px;
+}
+
+/* Keep the bottom border above the sticky header at the end of the file. */
+.diff-file-section::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 5;
+  height: var(--radius-md);
+  border: 1px solid var(--file-border);
+  border-top: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.diff-file-section.is-active-file {
+  --file-border: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
 }
 
 .diff-file-section.is-collapsed-file {
@@ -1771,24 +1793,13 @@ onUnmounted(() => {
 }
 
 .diff-file-body {
-  margin-left: 30px;
-  margin-right: 16px;
-  border-left: 2px solid color-mix(in srgb, var(--text-muted) 40%, var(--border-strong));
-  border-right: 1px solid var(--border-strong);
-  border-bottom: 1px solid var(--border-strong);
-  border-bottom-left-radius: var(--radius-md);
-  border-bottom-right-radius: var(--radius-md);
+  border: 1px solid var(--file-border);
+  border-top: 0;
+  border-bottom-color: transparent;
   overflow: clip;
   background: transparent;
   content-visibility: auto;
   contain-intrinsic-size: auto 76px;
-  transition: border-color 0.12s ease;
-}
-
-.diff-file-section.is-active-file .diff-file-body {
-  border-left-color: color-mix(in srgb, var(--accent) 70%, var(--border-strong));
-  border-right-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong));
-  border-bottom-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong));
 }
 
 .diff-file-placeholder {

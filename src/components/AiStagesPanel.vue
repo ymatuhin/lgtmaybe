@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref, watch } from "vue";
 
 import { useI18n } from "../i18n";
@@ -108,7 +109,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
     <div class="ai-actions">
       <button
         type="button"
-        class="btn-primary ai-run-btn"
+        class="btn-subtle ai-run-btn"
         :disabled="isRunning || entries.length === 0"
         @click="emit('runGrouping')"
       >
@@ -183,23 +184,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
             "
             @click="toggleStageCollapse(item.stage.id)"
           >
-            <svg
-              class="stage-chevron"
-              :class="{ 'is-expanded': !isStageCollapsed(item.stage.id) }"
-              width="16"
-              height="16"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M6 3.5L10.5 8L6 12.5"
-                stroke="currentColor"
-                stroke-width="1.75"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <AppIcon name="chevron" class="stage-chevron" :class="{ 'is-expanded': !isStageCollapsed(item.stage.id) }" />
           </button>
 
           <button
@@ -299,14 +284,15 @@ function handleToggleStageReviewed(item: StageViewItem) {
 }
 
 .ai-actions {
-  padding: 10px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .ai-run-btn {
+  font-size: 12px;
+  font-weight: 500;
   width: 100%;
   justify-content: center;
 }
@@ -337,9 +323,13 @@ function handleToggleStageReviewed(item: StageViewItem) {
 }
 
 .ai-empty {
-  padding: 18px 12px;
+  padding: 8px 12px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.ai-empty p {
+  margin: 0 0 8px;
 }
 
 .ai-empty .muted {

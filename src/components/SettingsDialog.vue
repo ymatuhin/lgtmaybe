@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref } from "vue";
 
 import { formatError, installCliCommand } from "../api/tauri";
@@ -8,6 +9,7 @@ import {
   UI_ZOOM_STEPS,
 } from "../composables/useReviewWorkspace";
 import { resolveAutoAcceptRuleName, useI18n } from "../i18n";
+import { ICON_PACKS } from "../utils/fileIcons";
 import { COLOR_SCHEMES } from "../themes/schemes";
 import type {
   AiReasoningEffort,
@@ -346,7 +348,7 @@ async function handleInstallCli() {
   >
     <header class="dialog-header">
       <h1 id="settings-title">{{ m.settings.title }}</h1>
-      <button type="button" :aria-label="m.common.close" @click="handleClose">✕</button>
+      <button type="button" :aria-label="m.common.close" @click="handleClose"><AppIcon name="close" /></button>
     </header>
 
     <div class="settings-tabs" role="tablist" :aria-label="m.settings.tabsAria">
@@ -420,78 +422,92 @@ async function handleInstallCli() {
           </label>
         </div>
 
-        <label class="field">
-          <span>{{ m.settings.darkSchemeLabel }}</span>
-          <select v-model="draft.darkScheme">
-            <option v-for="s in darkSchemes" :key="s.id" :value="s.id">
-              {{ s.label }}
-            </option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>{{ m.settings.lightSchemeLabel }}</span>
-          <select v-model="draft.lightScheme">
-            <option v-for="s in lightSchemes" :key="s.id" :value="s.id">
-              {{ s.label }}
-            </option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>{{ m.settings.fontFamilyLabel }}</span>
-          <input v-model="draft.fontFamily" type="text" class="mono" />
-        </label>
-
         <div class="field-row">
           <label class="field">
-            <span>{{ m.settings.fontSizeLabel }}</span>
-            <input
-              v-model.number="draft.fontSizePx"
-              type="number"
-              min="10"
-              max="24"
-            />
+            <span>{{ m.settings.darkSchemeLabel }}</span>
+            <select v-model="draft.darkScheme">
+              <option v-for="s in darkSchemes" :key="s.id" :value="s.id">
+                {{ s.label }}
+              </option>
+            </select>
           </label>
+
           <label class="field">
-            <span>{{ m.settings.lineHeightLabel }}</span>
-            <input
-              v-model.number="draft.lineHeight"
-              type="number"
-              step="0.05"
-              min="1.1"
-              max="2.2"
-            />
-          </label>
-          <label class="field">
-            <span>{{ m.settings.tabSizeLabel }}</span>
-            <select v-model.number="draft.tabSize">
-              <option :value="2">{{ m.settings.tabSpaces(2) }}</option>
-              <option :value="4">{{ m.settings.tabSpaces(4) }}</option>
-              <option :value="8">{{ m.settings.tabSpaces(8) }}</option>
+            <span>{{ m.settings.lightSchemeLabel }}</span>
+            <select v-model="draft.lightScheme">
+              <option v-for="s in lightSchemes" :key="s.id" :value="s.id">
+                {{ s.label }}
+              </option>
             </select>
           </label>
         </div>
 
-        <label class="checkbox-field">
-          <input
-            type="checkbox"
-            :checked="draft.diffEngine === 'line'"
-            @change="
-              draft.diffEngine = ($event.target as HTMLInputElement).checked
-                ? 'line'
-                : 'structural'
-            "
-          />
-          <span class="checkbox-field-body">
-            <span class="checkbox-field-title">
-              {{ m.settings.lineDiffTitle }}
-            </span>
-            <small class="field-hint">
-              {{ m.settings.lineDiffHint }}
-            </small>
-          </span>
+        <label class="field">
+          <span>{{ m.settings.iconPackLabel }}</span>
+          <select v-model="draft.iconPack">
+            <option v-for="(label, id) in ICON_PACKS" :key="id" :value="id">
+              {{ label }}
+            </option>
+          </select>
         </label>
+
+        <div class="settings-group">
+          <h3>{{ m.settings.codeAppearance }}</h3>
+          <label class="field">
+            <span>{{ m.settings.fontFamilyLabel }}</span>
+            <input v-model="draft.fontFamily" type="text" class="mono" />
+          </label>
+
+          <div class="field-row">
+            <label class="field">
+              <span>{{ m.settings.fontSizeLabel }}</span>
+              <input
+                v-model.number="draft.fontSizePx"
+                type="number"
+                min="10"
+                max="24"
+              />
+            </label>
+            <label class="field">
+              <span>{{ m.settings.lineHeightLabel }}</span>
+              <input
+                v-model.number="draft.lineHeight"
+                type="number"
+                step="0.05"
+                min="1.1"
+                max="2.2"
+              />
+            </label>
+            <label class="field">
+              <span>{{ m.settings.tabSizeLabel }}</span>
+              <select v-model.number="draft.tabSize">
+                <option :value="2">{{ m.settings.tabSpaces(2) }}</option>
+                <option :value="4">{{ m.settings.tabSpaces(4) }}</option>
+                <option :value="8">{{ m.settings.tabSpaces(8) }}</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="checkbox-field">
+            <input
+              type="checkbox"
+              :checked="draft.diffEngine === 'line'"
+              @change="
+                draft.diffEngine = ($event.target as HTMLInputElement).checked
+                  ? 'line'
+                  : 'structural'
+              "
+            />
+            <span class="checkbox-field-body">
+              <span class="checkbox-field-title">
+                {{ m.settings.lineDiffTitle }}
+              </span>
+              <small class="field-hint">
+                {{ m.settings.lineDiffHint }}
+              </small>
+            </span>
+          </label>
+        </div>
       </section>
 
       <!-- Auto-accept rules (FR-16) -->
@@ -550,22 +566,7 @@ async function handleInstallCli() {
             @toggle="onRuleToggle(rule.id, $event)"
           >
             <summary class="rule-summary-row">
-              <svg
-                class="rule-chevron"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M6 3.5L10.5 8L6 12.5"
-                  stroke="currentColor"
-                  stroke-width="1.75"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <AppIcon name="chevron" class="rule-chevron" />
               <span class="rule-title">{{ title }}</span>
               <span
                 class="rule-brief"
@@ -877,24 +878,29 @@ async function handleInstallCli() {
 </template>
 
 <style scoped>
+.dialog-header {
+  padding-bottom: 6px;
+  border-bottom: 0;
+}
+
 .settings-tabs {
   display: flex;
-  gap: 2px;
-  padding: 0 12px;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 16px 10px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
 }
 
 .settings-tabs button {
-  border-radius: 0;
-  padding: 8px 12px;
-  border-bottom: 2px solid transparent;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
 .settings-tabs button.active {
   color: var(--text-primary);
-  border-bottom-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .form-grid {
@@ -904,6 +910,7 @@ async function handleInstallCli() {
 }
 
 .field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -913,7 +920,7 @@ async function handleInstallCli() {
 
 .field-row {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: end;
 }
 
@@ -1132,8 +1139,8 @@ async function handleInstallCli() {
 .settings-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
+  gap: 12px;
+  padding-top: 16px;
   border-top: 1px solid var(--border-subtle);
 }
 

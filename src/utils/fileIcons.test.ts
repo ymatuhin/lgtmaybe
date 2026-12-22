@@ -1,12 +1,27 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ICON_PACKS,
   resolveDirIconUrl,
   resolveFileIconName,
   resolveFileIconUrl,
 } from "./fileIcons";
 
 describe("fileIcons", () => {
+  it.each(Object.keys(ICON_PACKS))("resolves files and folders in %s", (pack) => {
+    for (const mode of ["dark", "light"] as const) {
+      const prefix = `/file-icons/${pack === "catppuccin" ? mode : pack}/`;
+      const file = resolveFileIconUrl("App.ts", mode, pack);
+      expect(file.startsWith(prefix)).toBe(true);
+      expect(file).not.toBe(resolveFileIconUrl("unknown.xyz123", mode, pack));
+      for (const expanded of [true, false]) {
+        const folder = resolveDirIconUrl("unknown", expanded, mode, pack);
+        expect(folder.startsWith(prefix)).toBe(true);
+        expect(folder).not.toContain("undefined");
+      }
+    }
+  });
+
   it("resolves Zed Catppuccin file icons accurately", () => {
     const cases: Array<[string, string]> = [
       ["bin/lgtmaybe", "_file"],

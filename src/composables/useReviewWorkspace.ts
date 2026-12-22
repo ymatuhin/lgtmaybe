@@ -194,6 +194,7 @@ export function createDefaultAutoAcceptRules(
 export const DEFAULT_SETTINGS: AppSettings = {
   language: "system",
   themeMode: "system",
+  iconPack: "catppuccin",
   darkScheme: "zed-one-dark",
   lightScheme: "zed-one-light",
   uiZoomPercent: DEFAULT_UI_ZOOM_PERCENT,

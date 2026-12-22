@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref } from "vue";
 
 import { useI18n } from "../i18n";
@@ -190,7 +191,7 @@ function statusBadgeClass(status: CommentStatus): string {
               :aria-label="m.commentsPanel.deleteCommentAria"
               @click="emit('deleteComment', comment.id)"
             >
-              ✕
+              <AppIcon name="close" />
             </button>
           </div>
         </div>

@@ -1,4 +1,19 @@
 import iconMapData from "./catppuccinIconMap.json";
+import packs from "./iconPacks.json";
+
+export const ICON_PACKS = {
+  catppuccin: "Catppuccin (Mocha, Macchiato, Latte)",
+  material: "Material Icon Theme (Material Theme)",
+  vscode: "VSCode Icons",
+  jetbrains: "JetBrains New UI",
+  great: "VSCode Great Icons",
+  charmed: "Charmed Icons",
+  symbols: "Symbols",
+  gruvbox: "Gruvbox Material (Gruvbox Dark, Gruvbox Light)",
+  phosphor: "Phosphor",
+  monospace: "Monospace",
+  lucide: "Lucide (Tokyo Night)",
+} satisfies Record<keyof typeof packs | "catppuccin", string>;
 
 export type IconThemeMode = "dark" | "light";
 
@@ -50,23 +65,43 @@ export function resolveFileIconName(path: string): string {
   return "_file";
 }
 
-export function resolveFileIconUrl(path: string, mode: IconThemeMode): string {
-  return `/file-icons/${mode}/${resolveFileIconName(path)}.svg`;
+function iconUrl(
+  name: string,
+  fallback: string,
+  mode: IconThemeMode,
+  pack: string,
+): string {
+  if (!Object.hasOwn(packs, pack)) return `/file-icons/${mode}/${name}.svg`;
+
+  // Light variants store only the icons that differ from the dark set.
+  const { dark, light } = packs[pack as keyof typeof packs];
+  const find = (key: string) =>
+    (mode === "light" ? lookup(light, key) : undefined) ?? lookup(dark, key);
+  return `/file-icons/${pack}/${find(name) ?? find(fallback)}`;
+}
+
+export function resolveFileIconUrl(
+  path: string,
+  mode: IconThemeMode,
+  pack = "catppuccin",
+): string {
+  return iconUrl(resolveFileIconName(path), "_file", mode, pack);
 }
 
 export function resolveDirIconUrl(
   nameOrPath: string,
   expanded: boolean,
   mode: IconThemeMode,
+  pack = "catppuccin",
 ): string {
+  const suffix = expanded ? "_open" : "";
+  const fallback = "_folder" + suffix;
   const segments = nameOrPath.split("/").filter(Boolean);
   for (let i = segments.length - 1; i >= 0; i--) {
     const seg = segments[i];
     const base =
       lookup(iconMap.dirs, seg) ?? lookup(iconMap.dirs, seg.toLowerCase());
-    if (base) {
-      return `/file-icons/${mode}/${expanded ? `${base}_open` : base}.svg`;
-    }
+    if (base) return iconUrl(base + suffix, fallback, mode, pack);
   }
-  return `/file-icons/${mode}/${expanded ? "_folder_open" : "_folder"}.svg`;
+  return iconUrl(fallback, fallback, mode, pack);
 }

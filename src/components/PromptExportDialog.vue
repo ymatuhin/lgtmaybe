@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref } from "vue";
 
 import { copyTextToClipboard, formatError } from "../api/tauri";
@@ -84,7 +85,7 @@ function confirmMarkSent() {
       <h1 id="prompt-export-title">
         {{ m.promptExport.title(exportData.draftIds.length) }}
       </h1>
-      <button type="button" :aria-label="m.common.close" @click="emit('close')">✕</button>
+      <button type="button" :aria-label="m.common.close" @click="emit('close')"><AppIcon name="close" /></button>
     </header>
 
     <div class="dialog-body">

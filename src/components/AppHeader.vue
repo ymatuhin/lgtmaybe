@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref, watch } from "vue";
 
 import HeaderPicker from "./HeaderPicker.vue";
@@ -216,26 +217,13 @@ const branchItems = computed(() => {
       <button
         v-if="repoContext"
         type="button"
-        class="btn-subtle icon-btn"
+        class="icon-btn"
         :aria-label="m.header.leftPanelAria"
         :aria-expanded="leftPanelOpen"
         :title="leftPanelOpen ? m.header.hideLeftPanel : m.header.showLeftPanel"
         @click="emit('toggleLeftPanel')"
       >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect width="18" height="18" x="3" y="3" rx="2" />
-          <path d="M9 3v18" />
-        </svg>
+        <AppIcon name="sidebarLeft" />
       </button>
       <template v-if="repoContext">
         <HeaderPicker
@@ -257,9 +245,7 @@ const branchItems = computed(() => {
           :items="treeItems"
           :disabled="Boolean(loadingLabel)"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <path d="M1 8h5l7-6m-5 0h5v5M7 10l6 4m-5 0h5V9" />
-          </svg>
+          <AppIcon name="worktree" small />
         </HeaderPicker>
         <span class="separator">/</span>
         <HeaderPicker
@@ -269,10 +255,7 @@ const branchItems = computed(() => {
           :items="branchItems"
           :disabled="Boolean(loadingLabel)"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <circle cx="4" cy="12" r="2" /><circle cx="12" cy="4" r="2" />
-            <path d="M4 10V1m0 9q0-6 6-6" />
-          </svg>
+          <AppIcon name="branch" small />
         </HeaderPicker>
       </template>
       <button v-else type="button" class="btn-subtle" @click="emit('browseRepo')">
@@ -350,38 +333,23 @@ const branchItems = computed(() => {
     <div v-if="repoContext" class="header-right">
       <button
         type="button"
-        class="btn-subtle refresh-btn"
+        class="refresh-btn"
         :aria-label="m.header.refreshRepo"
         :aria-busy="isLoading"
         :title="m.header.refreshRepo"
         @click="emit('refresh')"
       >
-        <span class="refresh-glyph" :class="{ 'is-spinning': isLoading }">↻</span>
+        <AppIcon name="refresh" :class="{ 'is-spinning': isLoading }" />
       </button>
 
       <button
         type="button"
-        class="btn-subtle icon-btn"
+        class="icon-btn"
         :aria-label="m.header.settings"
         :title="m.header.settingsTitle"
         @click="emit('openSettings')"
       >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path
-            d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
-          />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
+        <AppIcon name="settings" />
       </button>
 
       <button
@@ -398,26 +366,13 @@ const branchItems = computed(() => {
 
       <button
         type="button"
-        class="btn-subtle icon-btn"
+        class="icon-btn"
         :aria-label="m.header.rightPanelAria"
         :aria-expanded="rightPanelOpen"
         :title="rightPanelOpen ? m.header.hideRightPanel : m.header.showRightPanel"
         @click="emit('toggleRightPanel')"
       >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect width="18" height="18" x="3" y="3" rx="2" />
-          <path d="M15 3v18" />
-        </svg>
+        <AppIcon name="sidebarRight" />
       </button>
     </div>
   </header>
@@ -431,7 +386,7 @@ const branchItems = computed(() => {
   flex-wrap: wrap;
   gap: 8px 10px;
   padding: 6px 12px;
-  background: var(--bg-surface);
+  background: var(--bg-header);
   border-bottom: 1px solid var(--border-subtle);
   user-select: none;
   flex-shrink: 0;
@@ -512,7 +467,9 @@ const branchItems = computed(() => {
 
 .refresh-btn,
 .icon-btn {
-  min-width: 28px;
+  color: var(--text-secondary);
+  width: 28px;
+  padding: 0;
   justify-content: center;
 }
 
@@ -528,12 +485,7 @@ const branchItems = computed(() => {
   font-size: 11px;
 }
 
-.refresh-glyph {
-  display: inline-block;
-  line-height: 1;
-}
-
-.refresh-glyph.is-spinning {
+.is-spinning {
   animation: lgtmaybe-spin 0.8s linear infinite;
 }
 </style>

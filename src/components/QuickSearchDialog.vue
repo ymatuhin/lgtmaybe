@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref, watch } from "vue";
 
 import { useModalDialog } from "../composables/useModalDialog";
@@ -153,7 +154,7 @@ const shortcuts = computed(() => m.value.quickSearch.shortcuts);
     <template v-if="mode === 'search'">
       <header class="dialog-header">
         <h1 id="quick-search-title">{{ m.quickSearch.searchTitle }}</h1>
-        <button type="button" :aria-label="m.common.close" @click="emit('close')">✕</button>
+        <button type="button" :aria-label="m.common.close" @click="emit('close')"><AppIcon name="close" /></button>
       </header>
       <div class="dialog-body search-body">
         <input
@@ -200,7 +201,7 @@ const shortcuts = computed(() => m.value.quickSearch.shortcuts);
     <template v-else>
       <header class="dialog-header">
         <h1 id="shortcuts-title">{{ m.quickSearch.shortcutsTitle }}</h1>
-        <button type="button" :aria-label="m.common.close" @click="emit('close')">✕</button>
+        <button type="button" :aria-label="m.common.close" @click="emit('close')"><AppIcon name="close" /></button>
       </header>
       <div class="dialog-body">
         <dl class="shortcuts-list">

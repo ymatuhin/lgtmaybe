@@ -112,7 +112,7 @@ export const enMessages: Messages = {
     collapseImportsHelpBeforeCodes:
       "Collapses diff hunks where only import/export statements changed (",
     collapseImportsHelpAfterCodes:
-      ", etc.). Each collapsed block can be expanded with “Expand imports”.",
+      ", etc.). Each collapsed block can be expanded by clicking its “Imports” button.",
     wordWrap: "Word wrap",
     search: "Search",
     searchTitle: "Search diff text (⌘F)",
@@ -143,7 +143,7 @@ export const enMessages: Messages = {
     searchFileAria: "Filter files by name",
     showFilesAria: "Filter files",
     filters: {
-      unreviewed: "Unreviewed",
+      unreviewed: "To do",
       all: "All",
       updated: "Updated",
       commented: "Commented",
@@ -238,8 +238,9 @@ export const enMessages: Messages = {
     expandDown: (step: number) => `+${step} down`,
     expandUp: (step: number) => `+${step} up`,
     expandAll: (count: number) => `Expand all (${count})`,
-    importBlockCollapsed: (count: number) =>
-      `Import block collapsed (${count} ${pluralEn(count, "line", "lines")})`,
+    lineCount: (count: number) =>
+      `${count} ${pluralEn(count, "line", "lines")}`,
+    importCount: (count: number) => `Imports (${count})`,
     expandImports: "Expand imports",
     addLineCommentTitle: "Add comment on this line",
     addCommentAria: "Add comment",
@@ -297,10 +298,8 @@ export const enMessages: Messages = {
     runBtn: "Split into stages (AI)",
     errorTitle: "Failed to split into stages:",
     loadingText: "AI is grouping changes into stages…",
-    emptyMain:
-      "Click “Split into stages (AI)” to group the diff into logical review stages.",
-    emptyHint:
-      "Full diff mode and auto-run can be configured in Settings → Stages (AI).",
+    emptyMain: "AI groups related changes for review.",
+    emptyHint: "Manage full diff sharing and auto-run in Stages (AI) settings.",
     cliPrefix: (presetName: string) => `CLI: ${presetName}`,
     allFiles: "All files",
     expandStageAria: (title: string) => `Expand stage “${title}”`,
@@ -421,8 +420,10 @@ export const enMessages: Messages = {
     zoomLabel: "UI scale",
     zoomTitle: "Shortcuts: ⌘+ / ⌘− / ⌘0",
     zoomDefaultSuffix: " (default)",
+    iconPackLabel: "File and folder icons",
     darkSchemeLabel: "Dark color scheme",
     lightSchemeLabel: "Light color scheme",
+    codeAppearance: "Code display",
     fontFamilyLabel: "Monospace code font",
     fontSizeLabel: "Font size (px)",
     lineHeightLabel: "Line height",
@@ -430,7 +431,7 @@ export const enMessages: Messages = {
     tabSpaces: (n: number) => `${n} ${pluralEn(n, "space", "spaces")}`,
     lineDiffTitle: "Use line-based diff mode",
     lineDiffHint:
-      "By default, structural diff (OmniDiff) is used with syntax-aware highlights and moved-block markers (unsupported languages automatically fall back to line diff). Enable to always show classic line-by-line diff with word highlights.",
+      "Highlights changed words. By default, OmniDiff tracks syntax and moved blocks. Unsupported languages use line diff automatically.",
     autoAcceptIntro:
       "Files matching any enabled rule are automatically marked with a green checkmark in the tree (and collapsed in the diff feed). Manually unchecking a file returns it to unreviewed until its next change.",
     newRuleBtn: "+ New rule",
@@ -524,10 +525,10 @@ export const enMessages: Messages = {
     aiDeliveryArg: "As last argument",
     aiFullDiffTitle: "Send full diff",
     aiFullDiffHint:
-      "By default, a compact summary of files and AST symbols is sent. Enable to send the full diff text to the model (up to 120 KB).",
+      "Send up to 120 KB of changes to the model. The default is a summary of files and code symbols.",
     aiAutoRunTitle: "Automatically split into stages and open panel",
     aiAutoRunHint:
-      "Immediately after loading a project or commit, opens the right panel and runs grouping if no stages are saved yet for this target.",
+      "Opening a project or commit sends a request to the AI if no stages are saved yet.",
     aiManualNote:
       "External AI is only invoked manually via “Split into stages (AI)”.",
     aiAuthNoteBefore:

@@ -624,6 +624,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub language: LanguagePreference,
     pub theme_mode: ThemeMode,
+    #[serde(default = "default_icon_pack")]
+    pub icon_pack: String,
     pub dark_scheme: String,
     pub light_scheme: String,
     #[serde(default = "default_ui_zoom_percent")]
@@ -664,6 +666,10 @@ pub struct AppSettings {
     pub recent_repos: Vec<RecentRepo>,
 }
 
+fn default_icon_pack() -> String {
+    "catppuccin".to_string()
+}
+
 impl AppSettings {
     pub fn clamp_values(&mut self) {
         self.ui_zoom_percent = clamp_ui_zoom_percent(self.ui_zoom_percent);
@@ -681,6 +687,7 @@ impl Default for AppSettings {
         Self {
             language: LanguagePreference::System,
             theme_mode: ThemeMode::System,
+            icon_pack: default_icon_pack(),
             dark_scheme: "zed-one-dark".to_string(),
             light_scheme: "zed-one-light".to_string(),
             ui_zoom_percent: DEFAULT_UI_ZOOM_PERCENT,

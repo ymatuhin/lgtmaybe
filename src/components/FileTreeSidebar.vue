@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 
@@ -44,6 +45,7 @@ const props = defineProps<{
   fileFilter: FileFilter;
   commentedPaths: Set<string>;
   isSwitching: boolean;
+  iconPack?: string;
   iconThemeMode: IconThemeMode;
   width: number;
 }>();
@@ -348,7 +350,7 @@ function statusClass(status: FileStatus): string {
           :title="m.sidebar.showAllFilesTitle"
           @click="emit('clearStageSelection')"
         >
-          ✕
+          <AppIcon name="close" />
         </button>
       </div>
       <div class="stage-filter-foot">
@@ -485,6 +487,7 @@ function statusClass(status: FileStatus): string {
                   visibleRows[vRow.index].name,
                   Boolean(visibleRows[vRow.index].isExpanded),
                   iconThemeMode,
+                  iconPack,
                 )
               "
               width="16"
@@ -552,7 +555,7 @@ function statusClass(status: FileStatus): string {
             />
             <img
               class="tree-icon"
-              :src="resolveFileIconUrl(visibleRows[vRow.index].fullPath, iconThemeMode)"
+              :src="resolveFileIconUrl(visibleRows[vRow.index].fullPath, iconThemeMode, iconPack)"
               width="16"
               height="16"
               alt=""
@@ -625,7 +628,7 @@ function statusClass(status: FileStatus): string {
   justify-content: space-between;
   padding: 0 10px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-toolbar);
   user-select: none;
   flex-shrink: 0;
 }
@@ -641,15 +644,11 @@ function statusClass(status: FileStatus): string {
 
 .tab-count {
   font-size: 11px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
   color: var(--text-muted);
 }
 
 .sidebar-controls {
   padding: 8px;
-  border-bottom: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -756,8 +755,8 @@ function statusClass(status: FileStatus): string {
   flex: 1 1 0;
   justify-content: center;
   gap: 4px;
-  padding-inline: 6px;
-  font-size: 11px;
+  padding-inline: 4px;
+  font-size: 12px;
 }
 
 .filter-count {

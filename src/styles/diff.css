@@ -50,11 +50,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 3px 12px;
-  background: color-mix(in srgb, var(--bg-surface) 75%, var(--bg-canvas));
-  border-top: 1px dashed var(--border-subtle);
-  border-bottom: 1px dashed var(--border-subtle);
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-block: 2px;
   color: var(--text-muted);
   font-family: var(--font-ui);
   font-size: 12px;

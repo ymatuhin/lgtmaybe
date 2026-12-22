@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from "./AppIcon.vue";
 import { computed, ref, watch } from "vue";
 
 import type { FileExplanationState } from "../composables/useReviewWorkspace";
@@ -49,7 +50,7 @@ watch(
         :aria-expanded="!state.collapsed"
         @click="emit('toggleCollapse')"
       >
-        <span class="explain-chevron" :class="{ 'is-collapsed': state.collapsed }">▾</span>
+        <AppIcon name="chevron" class="explain-chevron" :class="{ 'is-expanded': !state.collapsed }" />
         <span class="explain-title">{{ m.aiExplain.title }}</span>
         <span v-if="lineLabel" class="badge">{{ lineLabel }}</span>
         <span v-if="state.result?.presetName" class="explain-meta">
@@ -66,7 +67,7 @@ watch(
           :title="m.aiExplain.refreshAria"
           @click="emit('refresh')"
         >
-          ↻
+          <AppIcon name="refresh" />
         </button>
         <button
           type="button"
@@ -75,7 +76,7 @@ watch(
           :title="m.common.close"
           @click="emit('close')"
         >
-          ✕
+          <AppIcon name="close" />
         </button>
       </div>
     </header>
@@ -122,14 +123,12 @@ watch(
 }
 
 .explain-chevron {
-  display: inline-block;
-  font-size: 11px;
   color: var(--text-muted);
   transition: rotate 0.14s ease;
 }
 
-.explain-chevron.is-collapsed {
-  rotate: -90deg;
+.explain-chevron.is-expanded {
+  rotate: 90deg;
 }
 
 .explain-title {
