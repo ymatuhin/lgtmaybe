@@ -94,7 +94,7 @@ describe("GlobalDiffBar", () => {
     }
   });
 
-  it("renders a dedicated help popover for each filter and tracks aria-expanded independently", async () => {
+  it("renders help popovers for whitespace and imports filters only and tracks aria-expanded independently", async () => {
     const view = mountBar({ hasComments: false });
 
     try {
@@ -105,7 +105,9 @@ describe("GlobalDiffBar", () => {
       );
       expect(items).toHaveLength(3);
 
-      const [whitespaceItem, importsItem] = items;
+      const [whitespaceItem, importsItem, wordWrapItem] = items;
+      expect(wordWrapItem.querySelector(".filter-help-btn")).toBeNull();
+      expect(wordWrapItem.querySelector("[popover]")).toBeNull();
       const whitespaceBtn =
         whitespaceItem.querySelector<HTMLButtonElement>(".filter-help-btn")!;
       const importsBtn =

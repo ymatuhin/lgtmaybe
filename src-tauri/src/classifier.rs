@@ -152,14 +152,175 @@ fn is_comment_node_kind(kind: &str) -> bool {
         || matches!(kind, "multiline_comment" | "doc_comment" | "Comment")
 }
 
-fn strip_comments(code: &omnidiff::code::Code) -> Option<String> {
-    let tree = code.ast.as_ref()?;
+fn unquote_attr_value(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+fn embedded_block_language(
+    element_kind: &str,
+    lang_attr: Option<&str>,
+    type_attr: Option<&str>,
+) -> Option<Language> {
+    let lang = lang_attr.map(|v| v.trim().to_ascii_lowercase());
+    match element_kind {
+        "script_element" => {
+            if let Some(script_type) = type_attr
+                .map(|v| v.trim().to_ascii_lowercase())
+                .filter(|v| !v.is_empty())
+            {
+                let is_js_or_ts_type = matches!(
+                    script_type.as_str(),
+                    "module"
+                        | "text/javascript"
+                        | "application/javascript"
+                        | "text/ecmascript"
+                        | "application/ecmascript"
+                        | "text/typescript"
+                        | "application/typescript"
+                );
+                if !is_js_or_ts_type {
+                    return None;
+                }
+            }
+            match lang.as_deref() {
+                None | Some("" | "js" | "javascript" | "jsx" | "mjs" | "cjs") => {
+                    Some(Language::JavaScript)
+                }
+                Some("ts" | "typescript" | "mts" | "cts") => Some(Language::TypeScript),
+                Some("tsx") => Some(Language::TSX),
+                Some(_) => None,
+            }
+        }
+        "style_element" => match lang.as_deref() {
+            None | Some("" | "css" | "scss" | "postcss" | "less") => Some(Language::CSS),
+            Some(_) => None,
+        },
+        _ => None,
+    }
+}
+
+fn parse_for_comments(src: &str, lang: Language) -> Option<omnidiff::code::Code> {
+    let code = omnidiff::code::Code::parse_only(src, &lang);
+    if code.ast.is_some() {
+        return Some(code);
+    }
+    // omnidiff enforces requires_clean_parse for Vue, so any parse error in <template>
+    // drops the entire AST. HTML parses the same SFC tags (<script>/<style>/<!-- -->)
+    // with local error recovery.
+    if lang == Language::Vue {
+        let html_code = omnidiff::code::Code::parse_only(src, &Language::HTML);
+        if html_code.ast.is_some() {
+            return Some(html_code);
+        }
+    }
+    None
+}
+
+fn is_css_url_slash_false_positive(src: &str, start_byte: usize) -> bool {
+    let before = &src.as_bytes()[..start_byte];
+    if before.last() == Some(&b':') {
+        return true;
+    }
+    let trimmed = before
+        .iter()
+        .rposition(|&b| !matches!(b, b' ' | b'\t'))
+        .map_or(&[][..], |i| &before[..=i]);
+    if let Some(before_paren) = trimmed.strip_suffix(b"(") {
+        let len = before_paren.len();
+        if len >= 3
+            && before_paren[len - 3..].eq_ignore_ascii_case(b"url")
+            && (len == 3 || !before_paren[len - 4].is_ascii_alphanumeric())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_comment_ranges(
+    code: &omnidiff::code::Code,
+    lang: Language,
+    base_offset: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let Some(tree) = code.ast.as_ref() else {
+        return;
+    };
     let src = code.contents.as_str();
-    let mut comment_ranges: Vec<(usize, usize)> = Vec::new();
+    let has_embedded_blocks = matches!(lang, Language::Vue | Language::HTML);
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         if is_comment_node_kind(node.kind()) {
-            comment_ranges.push((node.start_byte(), node.end_byte()));
+            if node.kind() == "js_comment"
+                && is_css_url_slash_false_positive(src, node.start_byte())
+            {
+                continue;
+            }
+            out.push((base_offset + node.start_byte(), base_offset + node.end_byte()));
+            continue;
+        }
+        if has_embedded_blocks && matches!(node.kind(), "script_element" | "style_element") {
+            let mut lang_attr = None;
+            let mut type_attr = None;
+            let mut raw_range = None;
+
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                match child.kind() {
+                    "start_tag" => {
+                        let mut tag_cursor = child.walk();
+                        for tag_child in child.children(&mut tag_cursor) {
+                            if tag_child.kind() != "attribute" {
+                                continue;
+                            }
+                            let mut attr_name = None;
+                            let mut attr_value = None;
+                            let mut attr_cursor = tag_child.walk();
+                            for attr_child in tag_child.children(&mut attr_cursor) {
+                                match attr_child.kind() {
+                                    "attribute_name" => {
+                                        attr_name = src.get(attr_child.byte_range());
+                                    }
+                                    "attribute_value" | "quoted_attribute_value" => {
+                                        attr_value = src
+                                            .get(attr_child.byte_range())
+                                            .map(unquote_attr_value);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(name) = attr_name {
+                                if name.eq_ignore_ascii_case("lang") {
+                                    lang_attr = attr_value;
+                                } else if name.eq_ignore_ascii_case("type") {
+                                    type_attr = attr_value;
+                                }
+                            }
+                        }
+                    }
+                    "raw_text" => {
+                        raw_range = Some(child.byte_range());
+                    }
+                    _ => {}
+                }
+            }
+
+            if let (Some(embedded_lang), Some(range)) = (
+                embedded_block_language(node.kind(), lang_attr, type_attr),
+                raw_range,
+            ) && let Some(raw_src) = src.get(range.clone())
+            {
+                let sub_code = omnidiff::code::Code::parse_only(raw_src, &embedded_lang);
+                collect_comment_ranges(&sub_code, embedded_lang, base_offset + range.start, out);
+            }
             continue;
         }
         let mut cursor = node.walk();
@@ -167,6 +328,12 @@ fn strip_comments(code: &omnidiff::code::Code) -> Option<String> {
             stack.push(child);
         }
     }
+}
+
+fn strip_comments(src: &str, lang: Language) -> Option<String> {
+    let code = parse_for_comments(src, lang)?;
+    let mut comment_ranges: Vec<(usize, usize)> = Vec::new();
+    collect_comment_ranges(&code, lang, 0, &mut comment_ranges);
     if comment_ranges.is_empty() {
         return Some(src.to_string());
     }
@@ -233,8 +400,12 @@ fn is_comments_only(status: FileStatus, before: &str, after: &str, diff: &Diff) 
     if matches!(
         status,
         FileStatus::Added | FileStatus::Untracked | FileStatus::Deleted
-    ) || !diff.is_structural()
-    {
+    ) {
+        return false;
+    }
+
+    let lang = diff.language();
+    if !diff.is_structural() && lang != Language::Vue {
         return false;
     }
 
@@ -245,11 +416,8 @@ fn is_comments_only(status: FileStatus, before: &str, after: &str, diff: &Diff) 
         return false;
     }
 
-    let lang = diff.language();
-    let before_code = omnidiff::code::Code::from_string(before, &lang);
-    let after_code = omnidiff::code::Code::from_string(after, &lang);
     matches!(
-        (strip_comments(&before_code), strip_comments(&after_code)),
+        (strip_comments(before, lang), strip_comments(after, lang)),
         (Some(b), Some(a)) if b == a
     )
 }
@@ -878,5 +1046,278 @@ mod tests {
             "",
         );
         assert!(deleted.is_none());
+    }
+
+    #[test]
+    fn classifies_comments_only_in_vue_sfc_sections_and_html() {
+        // Real-world Vue SFC with <script setup lang="ts">, <template>, and <style lang="scss" module>
+        let vue_before = concat!(
+            "<template>\n",
+            "  <!-- Шапка профиля (ADR 0024) -->\n",
+            "  <header :class=\"$style.mobileOnly\">\n",
+            "    <span>{{ mounted ? 'ok' : '' }}</span>\n",
+            "  </header>\n",
+            "</template>\n\n",
+            "<script setup lang=\"ts\">\n",
+            "const mounted = ref(false);\n",
+            "// Prepaint-кеш показывает мою кнопку профиля ещё до гидрации (ADR 0024).\n",
+            "// видимой даже если профиль не загрузился (ADR 0030)\n",
+            "const profileStyle = computed(() => (mounted.value ? {} : undefined));\n",
+            "</script>\n\n",
+            "<style lang=\"scss\" module>\n",
+            "// Удвоенный класс: HeaderIconCell лежит в том же слое features (ADR 0025),\n",
+            "// при равной специфичности исход решал бы порядок css-чанков\n",
+            ".mobileOnly.mobileOnly {\n",
+            "  @include media.from-tablet-wide {\n",
+            "    /* Слой features перебивает display и color самого RawSvg (ADR 0025) */\n",
+            "    display: var(--ho, inline-flex);\n",
+            "  }\n",
+            "}\n",
+            "</style>\n",
+        );
+        let vue_after = concat!(
+            "<template>\n",
+            "  <!-- Шапка профиля (корневой ADR 0015) -->\n",
+            "  <header :class=\"$style.mobileOnly\">\n",
+            "    <span>{{ mounted ? 'ok' : '' }}</span>\n",
+            "  </header>\n",
+            "</template>\n\n",
+            "<script setup lang=\"ts\">\n",
+            "const mounted = ref(false);\n",
+            "// Prepaint-кеш показывает мою кнопку профиля ещё до гидрации (корневой ADR 0015).\n",
+            "// видимой даже если профиль не загрузился (корневой ADR 0018)\n",
+            "const profileStyle = computed(() => (mounted.value ? {} : undefined));\n",
+            "</script>\n\n",
+            "<style lang=\"scss\" module>\n",
+            "// Удвоенный класс: HeaderIconCell лежит в том же слое features (корневой ADR 0016),\n",
+            "// при равной специфичности исход решал бы порядок css-чанков\n",
+            ".mobileOnly.mobileOnly {\n",
+            "  @include media.from-tablet-wide {\n",
+            "    /* Слой features перебивает display и color самого RawSvg (корневой ADR 0016) */\n",
+            "    display: var(--ho, inline-flex);\n",
+            "  }\n",
+            "}\n",
+            "</style>\n",
+        );
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "LifehackerHeaderUI.vue",
+            vue_before,
+            vue_after,
+        )
+        .unwrap();
+        assert_eq!(res.category, MechanicalCategory::CommentsOnly);
+
+        // Multiple <script> and <style> blocks with comment insertion/deletion
+        let multi_before = concat!(
+            "<script lang=\"ts\">\n",
+            "export const TAG = 'a';\n",
+            "</script>\n",
+            "<script setup lang=\"ts\">\n",
+            "// old setup note\n",
+            "const x = 1;\n",
+            "</script>\n",
+            "<style scoped>\n",
+            "/* old css note */\n",
+            ".a { color: red; }\n",
+            "</style>\n",
+        );
+        let multi_after = concat!(
+            "<script lang=\"ts\">\n",
+            "// added note\n",
+            "export const TAG = 'a';\n",
+            "</script>\n",
+            "<script setup lang=\"ts\">\n",
+            "const x = 1;\n",
+            "</script>\n",
+            "<style scoped>\n",
+            ".a { color: red; }\n",
+            "</style>\n",
+        );
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "MultiBlock.vue",
+            multi_before,
+            multi_after,
+        )
+        .unwrap();
+        assert_eq!(res.category, MechanicalCategory::CommentsOnly);
+
+        // Vue file where <template> fails tree-sitter-vue-next clean-parse check (HTML fallback)
+        let broken_tpl_before = concat!(
+            "<template>\n",
+            "  <div v-bind=\"unclosed\" =><span>ok</span></div>\n",
+            "</template>\n",
+            "<script setup lang=\"ts\">\n",
+            "// old comment\n",
+            "const count = 1;\n",
+            "</script>\n",
+        );
+        let broken_tpl_after = concat!(
+            "<template>\n",
+            "  <div v-bind=\"unclosed\" =><span>ok</span></div>\n",
+            "</template>\n",
+            "<script setup lang=\"ts\">\n",
+            "// new comment\n",
+            "const count = 1;\n",
+            "</script>\n",
+        );
+        let diff = Diff::from_texts(
+            broken_tpl_before,
+            broken_tpl_after,
+            Path::new("BrokenTpl.vue"),
+            Path::new("BrokenTpl.vue"),
+        );
+        assert!(
+            !diff.is_structural(),
+            "fixture must exercise non-structural Vue fallback"
+        );
+        let res = classify_mechanical(
+            FileStatus::Modified,
+            None,
+            "BrokenTpl.vue",
+            broken_tpl_before,
+            broken_tpl_after,
+            &diff,
+        )
+        .unwrap();
+        assert_eq!(res.category, MechanicalCategory::CommentsOnly);
+
+        // Plain HTML with embedded <script> and <style> comments
+        let html_before = "<html><head><style>/* old */ body { margin: 0; }</style></head><body><script>// old\nconsole.log(1);</script></body></html>\n";
+        let html_after = "<html><head><style>/* new */ body { margin: 0; }</style></head><body><script>// new\nconsole.log(1);</script></body></html>\n";
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "index.html",
+            html_before,
+            html_after,
+        )
+        .unwrap();
+        assert_eq!(res.category, MechanicalCategory::CommentsOnly);
+    }
+
+    #[test]
+    fn does_not_misclassify_non_comment_changes_in_vue_sfc() {
+        // Code change inside <script> alongside comment change
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Comp.vue",
+            "<script setup lang=\"ts\">\n// old\nconst x = 1;\n</script>\n",
+            "<script setup lang=\"ts\">\n// new\nconst x = 2;\n</script>\n",
+        );
+        assert!(res.is_none());
+
+        // Style rule change inside <style lang="scss">
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Comp.vue",
+            "<style lang=\"scss\">\n// old\n.a { color: red; }\n</style>\n",
+            "<style lang=\"scss\">\n// new\n.a { color: blue; }\n</style>\n",
+        );
+        assert!(res.is_none());
+
+        // URL with `//` inside <style lang="scss"> must not be treated as a line comment
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Bg.vue",
+            "<style lang=\"scss\">\n.hero { background: url(https://example.com/v1/a.png); }\n</style>\n",
+            "<style lang=\"scss\">\n.hero { background: url(https://example.com/v2/b.png); }\n</style>\n",
+        );
+        assert!(res.is_none());
+
+        // Protocol-relative URL inside <style lang="scss"> and standalone .scss
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Proto.vue",
+            "<style lang=\"scss\">\n.hero { background: url(//example.com/v1/a.png); }\n</style>\n",
+            "<style lang=\"scss\">\n.hero { background: url(//example.com/v2/b.png); }\n</style>\n",
+        );
+        assert!(res.is_none());
+
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "styles.scss",
+            ".hero { background: url(https://example.com/v1/a.png); }\n",
+            ".hero { background: url(https://example.com/v2/b.png); }\n",
+        );
+        assert!(res.is_none());
+
+        // Quoted URL with `//` inside <style lang="scss">
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Content.vue",
+            "<style lang=\"scss\">\n.hero::after { content: \"https://example.com/v1/a\"; }\n</style>\n",
+            "<style lang=\"scss\">\n.hero::after { content: \"https://example.com/v2/b\"; }\n</style>\n",
+        );
+        assert!(res.is_none());
+
+        // `//` text inside <template> is rendered text, not a comment
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Text.vue",
+            "<template><p>// old text</p></template>\n",
+            "<template><p>// updated copy here</p></template>\n",
+        );
+        assert!(res.is_none());
+
+        // HTML comment-like string inside <script> is a string literal
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "HtmlStr.vue",
+            "<script setup lang=\"ts\">\nconst html = \"<!-- old banner -->\";\n</script>\n",
+            "<script setup lang=\"ts\">\nconst html = \"<!-- updated hero copy -->\";\n</script>\n",
+        );
+        assert!(res.is_none());
+
+        // Commenting out code in <script> or <style>
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "CommentOut.vue",
+            "<script setup lang=\"ts\">\nconst x = 1;\n</script>\n",
+            "<script setup lang=\"ts\">\n// const x = 1;\n</script>\n",
+        );
+        assert!(res.is_none());
+
+        // Changing tag attribute on <script>
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Attr.vue",
+            "<script setup lang=\"ts\">\nconst x = 1;\n</script>\n",
+            "<script lang=\"ts\">\nconst x = 1;\n</script>\n",
+        );
+        assert!(res.is_none());
+
+        // Non-JS <script type="application/json"> containing `//`
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "JsonScript.html",
+            "<script type=\"application/json\">\n// old payload\n</script>\n",
+            "<script type=\"application/json\">\n// updated json payload\n</script>\n",
+        );
+        assert!(res.is_none());
+
+        // Unknown embedded language (<style lang="sass">)
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "Sass.vue",
+            "<style lang=\"sass\">\n// old note\n.a\n  color: red\n</style>\n",
+            "<style lang=\"sass\">\n// updated sass note\n.a\n  color: red\n</style>\n",
+        );
+        assert!(res.is_none());
     }
 }

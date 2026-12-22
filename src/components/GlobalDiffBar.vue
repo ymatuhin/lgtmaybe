@@ -25,7 +25,7 @@ const emit = defineEmits<{
   resetSession: [];
 }>();
 
-type FilterHelpKey = "whitespace" | "imports" | "wordWrap";
+type FilterHelpKey = "whitespace" | "imports";
 
 const baseId = useId();
 const helpIds: Record<FilterHelpKey, { popover: string; title: string }> = {
@@ -36,10 +36,6 @@ const helpIds: Record<FilterHelpKey, { popover: string; title: string }> = {
   imports: {
     popover: `diff-filter-help-imports-${baseId}`,
     title: `diff-filter-help-imports-title-${baseId}`,
-  },
-  wordWrap: {
-    popover: `diff-filter-help-wordwrap-${baseId}`,
-    title: `diff-filter-help-wordwrap-title-${baseId}`,
   },
 };
 const openHelpKey = ref<FilterHelpKey | null>(null);
@@ -209,42 +205,6 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
             />
             <span>Перенос строк</span>
           </label>
-          <button
-            type="button"
-            class="filter-help-btn"
-            :popovertarget="helpIds.wordWrap.popover"
-            :aria-expanded="openHelpKey === 'wordWrap'"
-            :aria-controls="helpIds.wordWrap.popover"
-            aria-label="Пояснение к фильтру «Перенос строк»"
-          >
-            ?
-          </button>
-          <div
-            :id="helpIds.wordWrap.popover"
-            popover="auto"
-            class="filter-help-popover"
-            :aria-labelledby="helpIds.wordWrap.title"
-            @toggle="onHelpToggle('wordWrap', $event)"
-          >
-            <div class="filter-help-header">
-              <span :id="helpIds.wordWrap.title" class="filter-help-title">
-                Перенос строк
-              </span>
-              <button
-                type="button"
-                class="filter-help-close"
-                :popovertarget="helpIds.wordWrap.popover"
-                popovertargetaction="hide"
-                aria-label="Закрыть пояснение"
-              >
-                ✕
-              </button>
-            </div>
-            <p class="filter-help-body">
-              Переносит длинные строки на следующую строку. При отключении
-              включается горизонтальная прокрутка кода без переноса.
-            </p>
-          </div>
         </div>
       </div>
     </div>
