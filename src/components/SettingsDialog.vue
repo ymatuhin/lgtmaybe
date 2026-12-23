@@ -140,21 +140,38 @@ const codexModels = [
   { value: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
 ];
 
-const aiModels = computed(() => isCodex.value ? [
-  { value: "", label: m.value.settings.aiCodexModelDefault },
-  ...codexModels,
-] : [
-  { value: "", label: m.value.settings.aiModelDefault },
+const antigravityModels = [
   { value: "gemini-helium", label: "Gemini Helium" },
   { value: "gemini-4-hydrogen", label: "Gemini Hydrogen" },
   { value: "gemini-4-carbon", label: "Gemini Carbon" },
   { value: "gemini-4-neon", label: "Gemini Neon" },
+];
+
+const aiModels = computed(() => [
+  {
+    value: "",
+    label: isCodex.value
+      ? m.value.settings.aiCodexModelDefault
+      : m.value.settings.aiModelDefault,
+  },
+  ...(isCodex.value ? codexModels : antigravityModels),
 ]);
 
-const aiEfforts = computed(() => {
+const aiExplainModels = computed(() => [
+  { value: "", label: m.value.settings.aiExplainModelInherit },
+  ...(isCodex.value ? codexModels : antigravityModels),
+]);
+
+function isCodexEffortSupported(model: string, effort: string): boolean {
+  if (effort === "persistent") return model === "gpt-6.3-astra";
+  if (effort === "ultra") return !model.endsWith("-luna");
+  return true;
+}
+
+function effortsForModel(model: string, defaultLabel: string) {
   const labels = m.value.settings;
   const options = [
-    { value: "", label: labels.aiEffortDefault },
+    { value: "", label: defaultLabel },
     { value: "low", label: labels.aiEffortLow },
     { value: "medium", label: labels.aiEffortMedium },
     { value: "high", label: labels.aiEffortHigh },
@@ -162,15 +179,15 @@ const aiEfforts = computed(() => {
   ];
   if (isCodex.value) {
     options.push({ value: "max", label: "Max" });
-    if (!aiModel.value.endsWith("-luna")) {
+    if (isCodexEffortSupported(model, "ultra")) {
       options.push({ value: "ultra", label: "Ultra" });
     }
-    if (aiModel.value === "gpt-6.3-astra") {
+    if (isCodexEffortSupported(model, "persistent")) {
       options.push({ value: "persistent", label: "Persistent" });
     }
   }
   return options;
-});
+}
 
 const ANTIGRAVITY_MODEL_FAMILIES = new Set([
   "gemini-helium",
@@ -184,14 +201,32 @@ const aiModel = computed({
   set: (value: string) => {
     if (isCodex.value) {
       draft.value.aiCli.codexModel = value || null;
-      if (!aiEfforts.value.some((option) => option.value === aiEffort.value)) {
+      if (
+        draft.value.aiCli.codexEffort &&
+        !isCodexEffortSupported(value, draft.value.aiCli.codexEffort)
+      ) {
         draft.value.aiCli.codexEffort = null;
+      }
+      if (
+        !draft.value.aiCli.codexExplainModel &&
+        draft.value.aiCli.codexExplainEffort &&
+        !isCodexEffortSupported(value, draft.value.aiCli.codexExplainEffort)
+      ) {
+        draft.value.aiCli.codexExplainEffort = null;
       }
       return;
     }
     draft.value.aiCli.model = value || null;
-    if (value === "gemini-4-carbon" && draft.value.aiCli.effort === "xhigh") {
-      draft.value.aiCli.effort = "high";
+    if (value === "gemini-4-carbon") {
+      if (draft.value.aiCli.effort === "xhigh") {
+        draft.value.aiCli.effort = "high";
+      }
+      if (
+        !draft.value.aiCli.explainModel &&
+        draft.value.aiCli.explainEffort === "xhigh"
+      ) {
+        draft.value.aiCli.explainEffort = "high";
+      }
     }
   },
 });
@@ -207,13 +242,74 @@ const aiEffort = computed({
   },
 });
 
-const aiCommandPreview = computed(() => {
-  const model = aiModel.value.trim();
-  const effort = aiEffort.value.trim();
+const aiExplainModel = computed({
+  get: () =>
+    draft.value.aiCli[isCodex.value ? "codexExplainModel" : "explainModel"] ??
+    "",
+  set: (value: string) => {
+    const effectiveModel = value || aiModel.value;
+    if (isCodex.value) {
+      draft.value.aiCli.codexExplainModel = value || null;
+      if (
+        draft.value.aiCli.codexExplainEffort &&
+        !isCodexEffortSupported(
+          effectiveModel,
+          draft.value.aiCli.codexExplainEffort,
+        )
+      ) {
+        draft.value.aiCli.codexExplainEffort = null;
+      }
+      return;
+    }
+    draft.value.aiCli.explainModel = value || null;
+    if (
+      effectiveModel === "gemini-4-carbon" &&
+      draft.value.aiCli.explainEffort === "xhigh"
+    ) {
+      draft.value.aiCli.explainEffort = "high";
+    }
+  },
+});
+
+const aiExplainEffort = computed({
+  get: () =>
+    draft.value.aiCli[isCodex.value ? "codexExplainEffort" : "explainEffort"] ??
+    "",
+  set: (value: string) => {
+    if (isCodex.value) {
+      draft.value.aiCli.codexExplainEffort = (value ||
+        null) as AiCliSettings["codexExplainEffort"];
+    } else {
+      draft.value.aiCli.explainEffort = (value ||
+        null) as AiCliSettings["explainEffort"];
+    }
+  },
+});
+
+const effectiveExplainModel = computed(
+  () => aiExplainModel.value || aiModel.value,
+);
+
+const aiEfforts = computed(() =>
+  effortsForModel(aiModel.value, m.value.settings.aiEffortDefault),
+);
+
+const aiExplainEfforts = computed(() =>
+  effortsForModel(
+    effectiveExplainModel.value,
+    m.value.settings.aiExplainEffortInherit,
+  ),
+);
+
+function formatCommandPreview(rawModel: string, rawEffort: string): string {
+  const model = rawModel.trim();
+  const effort = rawEffort.trim();
   if (isCodex.value) {
     const parts = ["codex", "exec"];
     if (model) parts.push("--model", model);
-    if (effort) parts.push("--effort", effort);
+    if (effort && isCodexEffortSupported(model, effort)) {
+      parts.push("--effort", effort);
+    }
     return [...parts, "-"].join(" ");
   }
   const parts = ["agy", "--disable-slash-commands"];
@@ -233,7 +329,18 @@ const aiCommandPreview = computed(() => {
 
   parts.push("-p", "…");
   return parts.join(" ");
-});
+}
+
+const aiCommandPreview = computed(() =>
+  formatCommandPreview(aiModel.value, aiEffort.value),
+);
+
+const aiExplainCommandPreview = computed(() =>
+  formatCommandPreview(
+    effectiveExplainModel.value,
+    aiExplainEffort.value || aiEffort.value,
+  ),
+);
 
 const { onDialogClick } = useModalDialog(
   dialogRef,
@@ -759,6 +866,45 @@ async function handleInstallCli() {
           </div>
 
           <p class="muted mono">{{ m.settings.aiCommandPrefix(aiCommandPreview) }}</p>
+
+          <div class="settings-group">
+            <h3>{{ m.settings.aiExplainSection }}</h3>
+            <div class="field-row">
+              <label class="field">
+                <span>{{ m.settings.aiModelLabel }}</span>
+                <select v-model="aiExplainModel">
+                  <option
+                    v-for="item in aiExplainModels"
+                    :key="item.value || 'inherit'"
+                    :value="item.value"
+                  >
+                    {{ item.label }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>{{ m.settings.aiEffortLabel }}</span>
+                <select v-model="aiExplainEffort">
+                  <option
+                    v-for="e in aiExplainEfforts"
+                    :key="e.value || 'inherit'"
+                    :value="e.value"
+                    :disabled="
+                      effectiveExplainModel === 'gemini-4-carbon' &&
+                      e.value === 'xhigh'
+                    "
+                  >
+                    {{ e.label }}
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            <p class="muted mono">
+              {{ m.settings.aiCommandPrefix(aiExplainCommandPreview) }}
+            </p>
+          </div>
         </template>
 
         <template v-if="draft.aiCli.preset === 'custom'">

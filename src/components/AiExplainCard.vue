@@ -82,6 +82,7 @@ watch(
     </header>
 
     <div v-if="!state.collapsed" class="explain-body">
+      <strong v-if="state.question" class="question">{{ state.question }}</strong>
       <div v-if="state.loading" class="explain-status" role="status">
         <span class="spinner spinner-sm" aria-hidden="true" />
         <span>{{ m.aiExplain.analyzing }}</span>
@@ -95,6 +96,13 @@ watch(
 </template>
 
 <style scoped>
+.question {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+
 .explain-card {
   margin: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border-subtle));

@@ -48,21 +48,40 @@
 
 .diff-gap-row {
   display: grid;
-  grid-template-columns: 138px minmax(0, 1fr);
+  grid-template-columns: minmax(114px, max-content) minmax(0, 1fr);
   align-items: center;
   min-height: 24px;
   background: color-mix(in srgb, var(--bg-surface) 70%, var(--bg-canvas));
   border-block: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: 11px;
+  -webkit-user-select: none;
   user-select: none;
+}
+
+.diff-gap-row.follows-gap {
+  border-top-width: 0;
+}
+
+.diff-imports-row {
+  column-gap: 16px;
+}
+
+.gap-imports-lines {
+  color: var(--text-muted);
 }
 
 .hunk-context {
   grid-column: 2;
+  min-width: 0;
+  padding-right: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.diff-imports-row .hunk-context {
+  color: var(--text-muted);
 }
 
 .gap-controls {
@@ -78,10 +97,6 @@
   font: inherit;
 }
 
-.diff-gap-row button.gap-controls {
-  padding-left: 17px;
-}
-
 .diff-gap-row button:hover:not(:disabled) {
   color: var(--accent);
 }
@@ -94,7 +109,7 @@
 
 .diff-row-unified {
   display: grid;
-  grid-template-columns: 24px 48px 48px 18px minmax(0, 1fr);
+  grid-template-columns: 48px 48px 18px minmax(0, 1fr);
   align-items: start;
   overflow: hidden;
   min-height: calc(var(--font-code-size) * var(--font-code-line-height));
@@ -111,7 +126,7 @@
 
 .diff-split-cell {
   display: grid;
-  grid-template-columns: 22px 46px 16px minmax(0, 1fr);
+  grid-template-columns: 46px 16px minmax(0, 1fr);
   align-items: start;
   min-width: 0;
   overflow: hidden;
@@ -134,6 +149,22 @@
 
 .diff-split-column:nth-child(2) {
   grid-column: 2;
+}
+
+.diff-rows-flow[data-selecting-side="before"] .diff-split-column[data-side="after"],
+.diff-rows-flow[data-selecting-side="after"] .diff-split-column[data-side="before"],
+.diff-rows-flow[data-selecting-code] .comment-thread,
+.diff-rows-flow.is-split[data-selecting-code] > .diff-flow-row {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.diff-rows-flow[data-dragging-code][data-selecting-side="before"] .diff-split-column[data-side="after"],
+.diff-rows-flow[data-dragging-code][data-selecting-side="after"] .diff-split-column[data-side="before"],
+.diff-rows-flow.is-split[data-dragging-code] > .diff-flow-row,
+.diff-rows-flow[data-dragging-code] .diff-gap-row,
+.diff-rows-flow[data-dragging-code] > .diff-more-rows-bar {
+  pointer-events: none;
 }
 
 .diff-split-empty {
@@ -181,40 +212,29 @@
   outline-offset: -1px;
 }
 
-.diff-gutter-action {
+.diff-lineno {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  width: 100%;
+  min-block-size: 0;
+  padding: 0 8px 0 0;
   height: calc(var(--font-code-size) * var(--font-code-line-height));
-}
-
-.diff-add-comment-btn {
-  opacity: 0;
-  width: 18px;
-  height: 18px;
-  min-block-size: 18px;
-  padding: 0;
-  justify-content: center;
-  font-size: 12px;
-  color: var(--accent);
-  border-radius: 3px;
-}
-
-.diff-row-unified:hover .diff-add-comment-btn,
-.diff-split-cell:hover .diff-add-comment-btn,
-.diff-add-comment-btn:focus-visible {
-  opacity: 1;
-}
-
-.diff-lineno {
-  text-align: right;
-  padding-right: 8px;
-  height: calc(var(--font-code-size) * var(--font-code-line-height));
+  border: none;
+  border-radius: 0;
+  background: transparent;
   line-height: 1;
   color: var(--text-muted);
   font-size: 11px;
+  -webkit-user-select: none;
   user-select: none;
-  cursor: pointer;
+}
+
+@media (hover: hover) {
+  button.diff-lineno:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
 }
 
 .diff-marker {
@@ -223,6 +243,7 @@
   justify-content: center;
   height: calc(var(--font-code-size) * var(--font-code-line-height));
   text-align: center;
+  -webkit-user-select: none;
   user-select: none;
   font-weight: 600;
 }
@@ -247,6 +268,14 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
+  min-height: calc(var(--font-code-size) * var(--font-code-line-height));
+  align-self: stretch;
+  cursor: text;
+}
+
+.diff-code::selection,
+.diff-code ::selection {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .diff-span-insert {
@@ -281,4 +310,6 @@
   background: var(--diff-move-bg);
   border: 1px solid color-mix(in srgb, var(--diff-move-text) 40%, transparent);
   border-radius: 999px;
+  -webkit-user-select: none;
+  user-select: none;
 }

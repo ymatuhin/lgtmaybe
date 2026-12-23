@@ -3,7 +3,6 @@ import AppIcon from "./AppIcon.vue";
 import {
   computed,
   nextTick,
-  onMounted,
   onUnmounted,
   ref,
   shallowRef,
@@ -33,6 +32,7 @@ import type {
   SplitRow,
   ViewMode,
 } from "../types/ipc";
+import { createDraftComment } from "../utils/createDraftComment";
 import { buildSplitRows } from "../utils/splitRows";
 import CommentThread from "./CommentThread.vue";
 
@@ -49,13 +49,12 @@ const emit = defineEmits<{
   saveComment: [comment: ReviewComment];
   deleteComment: [commentId: string];
   updateCommentsStatus: [commentIds: string[], status: CommentStatus];
-  explainSelection: [
-    startLine: number,
-    endLine: number,
-    snippet: string,
-  ];
-  copyLocation: [line: number];
-  openInEditor: [line: number];
+  askQuestion: [request: {
+    startLine: number;
+    endLine: number;
+    snippet: string;
+    question: string;
+  }];
 }>();
 
 type DiffSide = "before" | "after";
@@ -66,17 +65,29 @@ interface GapExpansionState {
   fullyExpanded: boolean;
 }
 
+type GapRow = {
+  kind: "gap";
+  id: string;
+  gap: CollapsedGap;
+  contextHeader?: string | null;
+  remaining: number;
+  allowDown: boolean;
+  allowUp: boolean;
+};
+
+type ImportCollapsedRow = {
+  kind: "import-collapsed";
+  id: string;
+  hunkIds: string[];
+  added: number;
+  deleted: number;
+  hiddenLines: number;
+  contextHeader?: string | null;
+};
+
 type DisplayRow =
-  | {
-      kind: "gap";
-      id: string;
-      gap: CollapsedGap;
-      contextHeader?: string | null;
-      remaining: number;
-      allowDown: boolean;
-      allowUp: boolean;
-    }
-  | { kind: "import-collapsed"; id: string; hunkId: string; lineCount: number }
+  | GapRow
+  | ImportCollapsedRow
   | { kind: "hunk-header"; id: string }
   | { kind: "unified-line"; id: string; line: DiffLine; tokenKey: string }
   | {
@@ -87,28 +98,92 @@ type DisplayRow =
       rightKey: string;
     }
   | {
-      kind: "selection-action";
-      id: string;
-      startLine: number;
-      endLine: number;
-      side: DiffSide;
-    }
-  | {
       kind: "inline-comments";
       id: string;
-      startLine: number;
-      endLine: number;
+      line: number;
       side: DiffSide;
       snippet: string;
       comments: ReviewComment[];
-      composerOpen: boolean;
     };
+
+function countChangedLines(lines: DiffLine[]): { added: number; deleted: number } {
+  let added = 0;
+  let deleted = 0;
+  for (const line of lines) {
+    if (line.kind === "context") continue;
+    if (line.newLineNumber != null) added += 1;
+    if (line.oldLineNumber != null) deleted += 1;
+  }
+  return { added, deleted };
+}
+
+function isGapLikeRow(row: DisplayRow | undefined): boolean {
+  return row?.kind === "gap" || row?.kind === "import-collapsed";
+}
+
+function mergeCollapsedImportRuns(rawRows: DisplayRow[]): DisplayRow[] {
+  const merged: DisplayRow[] = [];
+  let i = 0;
+  while (i < rawRows.length) {
+    if (!isGapLikeRow(rawRows[i])) {
+      merged.push(rawRows[i]);
+      i += 1;
+      continue;
+    }
+
+    let j = i;
+    const hunkIds: string[] = [];
+    let added = 0;
+    let deleted = 0;
+    let hiddenLines = 0;
+    let firstImportId = "";
+
+    while (j < rawRows.length && isGapLikeRow(rawRows[j])) {
+      const item = rawRows[j];
+      if (item.kind === "import-collapsed") {
+        if (!firstImportId) firstImportId = item.id;
+        hunkIds.push(...item.hunkIds);
+        added += item.added;
+        deleted += item.deleted;
+        hiddenLines += item.hiddenLines;
+      } else if (item.kind === "gap") {
+        hiddenLines += item.remaining;
+      }
+      j += 1;
+    }
+
+    if (hunkIds.length === 0) {
+      for (let k = i; k < j; k += 1) {
+        merged.push(rawRows[k]);
+      }
+    } else {
+      const last = rawRows[j - 1];
+      const row: ImportCollapsedRow = {
+        kind: "import-collapsed",
+        id: firstImportId,
+        hunkIds,
+        added,
+        deleted,
+        hiddenLines,
+      };
+      if (last.kind === "gap" && "contextHeader" in last) {
+        row.contextHeader = last.contextHeader;
+      }
+      merged.push(row);
+    }
+    i = j;
+  }
+  return merged;
+}
 
 const ROW_RENDER_STEP = 600;
 const CONTEXT_STEP = 20;
+const POPOVER_CLEARANCE = 180;
 
 const { m } = useI18n();
 const containerRef = ref<HTMLElement | null>(null);
+const surfaceRef = ref<HTMLElement | null>(null);
+const rowsFlowRef = ref<HTMLElement | null>(null);
 
 // Even a small horizontal delta can make the browser scroll the code
 // instead of passing a mostly vertical trackpad gesture to the feed.
@@ -135,6 +210,7 @@ function onDiffWheel(event: WheelEvent) {
 const splitContents = ref<HTMLElement[]>([]);
 
 function syncSplitScroll(event: Event) {
+  dismissSelectionPopover();
   if (props.viewMode !== "split") return;
   const surface = event.currentTarget as HTMLElement;
   const offset = -surface.scrollLeft;
@@ -156,24 +232,82 @@ const fullFileHighlightSettled = ref(false);
 const pulsedAnchor = ref<{ side: DiffSide; line: number } | null>(null);
 const visibleRowLimit = ref(ROW_RENDER_STEP);
 
-// Side-scoped line range selection & composer target
-const selectionSide = ref<DiffSide | null>(null);
-const selectionStart = ref<number | null>(null);
-const selectionEnd = ref<number | null>(null);
-const isDraggingSelection = ref(false);
-const composerTarget = ref<{
+interface CodeSelection {
   startLine: number;
   endLine: number;
   side: DiffSide;
   snippet: string;
-} | null>(null);
+}
 
-const endSelectionDrag = () => {
-  isDraggingSelection.value = false;
-};
+const selection = ref<CodeSelection | null>(null);
+const popover = ref<HTMLElement | null>(null);
+const input = ref<HTMLTextAreaElement | null>(null);
+const action = ref<"comment" | "question">("comment");
+const draft = ref("");
+let selectionTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingMouseUp: ((event: MouseEvent) => void) | null = null;
+let scrollDismissTarget: HTMLElement | null = null;
+let dismissOnScroll = false;
 
-onMounted(() => window.addEventListener("mouseup", endSelectionDrag));
-onUnmounted(() => window.removeEventListener("mouseup", endSelectionDrag));
+function clearSelectionTimer() {
+  if (selectionTimer != null) {
+    clearTimeout(selectionTimer);
+    selectionTimer = null;
+  }
+}
+
+function endCodeDrag() {
+  if (rowsFlowRef.value) {
+    delete rowsFlowRef.value.dataset.draggingCode;
+  }
+  if (pendingMouseUp) {
+    window.removeEventListener("mouseup", pendingMouseUp);
+    pendingMouseUp = null;
+  }
+  window.removeEventListener("blur", endCodeDrag);
+  window.removeEventListener("dragstart", endCodeDrag);
+}
+
+function dismissSelectionPopover() {
+  if (selection.value && dismissOnScroll) {
+    popover.value?.hidePopover?.();
+  }
+}
+
+function setScrollDismiss(active: boolean) {
+  dismissOnScroll = active;
+  if (scrollDismissTarget) {
+    scrollDismissTarget.removeEventListener("scroll", dismissSelectionPopover);
+    scrollDismissTarget = null;
+  }
+  if (!active) return;
+  const feed = containerRef.value?.closest<HTMLElement>(".diff-feed-scroll");
+  if (feed) {
+    scrollDismissTarget = feed;
+    feed.addEventListener("scroll", dismissSelectionPopover, { passive: true });
+  }
+}
+
+function clearSelectionLock() {
+  const flow = rowsFlowRef.value;
+  if (!flow) return;
+  delete flow.dataset.selectingSide;
+  delete flow.dataset.selectingCode;
+  delete flow.dataset.draggingCode;
+}
+
+function resetSelectionState() {
+  setScrollDismiss(false);
+  selection.value = null;
+  action.value = "comment";
+  draft.value = "";
+}
+
+onUnmounted(() => {
+  clearSelectionTimer();
+  endCodeDrag();
+  setScrollDismiss(false);
+});
 
 function anchorKey(side: DiffSide, line: number): string {
   return `${side}:${line}`;
@@ -208,14 +342,19 @@ watch(fileIdentity, () => {
   beforeFileTokens.value = null;
   afterFileTokens.value = null;
   fullFileHighlightSettled.value = false;
-  selectionSide.value = null;
-  selectionStart.value = null;
-  selectionEnd.value = null;
-  composerTarget.value = null;
+  clearSelectionTimer();
+  endCodeDrag();
+  clearSelectionLock();
+  resetSelectionState();
+  popover.value?.hidePopover?.();
   visibleRowLimit.value = ROW_RENDER_STEP;
 });
 
-const baseRows = computed<DisplayRow[]>(() => {
+watch(() => props.viewMode, () => {
+  clearSelectionLock();
+});
+
+const displayRows = computed<DisplayRow[]>(() => {
   const rows: DisplayRow[] = [];
 
   const maybePushInlineComments = (
@@ -226,21 +365,14 @@ const baseRows = computed<DisplayRow[]>(() => {
     if (lineNum == null) return;
     const key = anchorKey(side, lineNum);
     const existing = commentsByAnchor.value.get(key) ?? [];
-    const isComposingHere =
-      composerTarget.value != null &&
-      composerTarget.value.side === side &&
-      composerTarget.value.endLine === lineNum;
-
-    if (existing.length > 0 || isComposingHere) {
+    if (existing.length > 0) {
       rows.push({
         kind: "inline-comments",
         id: `cmt:${key}`,
-        startLine: isComposingHere ? composerTarget.value!.startLine : lineNum,
-        endLine: lineNum,
+        line: lineNum,
         side,
-        snippet: isComposingHere ? composerTarget.value!.snippet : text,
+        snippet: text,
         comments: existing,
-        composerOpen: isComposingHere,
       });
     }
   };
@@ -332,11 +464,14 @@ const baseRows = computed<DisplayRow[]>(() => {
       hunk.isImportBlock &&
       !expandedImportHunks.value.has(hunk.id)
     ) {
+      const { added, deleted } = countChangedLines(hunk.lines);
       rows.push({
         kind: "import-collapsed",
         id: `imp:${hunk.id}`,
-        hunkId: hunk.id,
-        lineCount: hunk.lines.length,
+        hunkIds: [hunk.id],
+        added,
+        deleted,
+        hiddenLines: hunk.newCount,
       });
       return;
     }
@@ -409,7 +544,7 @@ const baseRows = computed<DisplayRow[]>(() => {
     });
   }
 
-  return rows;
+  return mergeCollapsedImportRuns(rows);
 });
 
 function rowLineNumber(row: DisplayRow, side: DiffSide): number | null {
@@ -424,44 +559,6 @@ function rowLineNumber(row: DisplayRow, side: DiffSide): number | null {
   return null;
 }
 
-const displayRows = computed<DisplayRow[]>(() => {
-  const rows = baseRows.value;
-  if (
-    isDraggingSelection.value ||
-    selectionSide.value == null ||
-    selectionStart.value == null ||
-    selectionEnd.value == null
-  ) {
-    return rows;
-  }
-
-  const side = selectionSide.value;
-  const lo = Math.min(selectionStart.value, selectionEnd.value);
-  const hi = Math.max(selectionStart.value, selectionEnd.value);
-  if (
-    composerTarget.value != null &&
-    composerTarget.value.side === side &&
-    composerTarget.value.endLine === hi
-  ) {
-    return rows;
-  }
-
-  const insertAfterIdx = rows.findIndex((r) => rowLineNumber(r, side) === hi);
-
-  if (insertAfterIdx < 0) return rows;
-
-  const actionRow: DisplayRow = {
-    kind: "selection-action",
-    id: `sel:${side}:${lo}-${hi}`,
-    startLine: lo,
-    endLine: hi,
-    side,
-  };
-  const copy = rows.slice();
-  copy.splice(insertAfterIdx + 1, 0, actionRow);
-  return copy;
-});
-
 const renderedRows = computed(() =>
   displayRows.value.slice(0, visibleRowLimit.value),
 );
@@ -469,7 +566,16 @@ const renderedRows = computed(() =>
 // Keep the same grid row on both sides, including gaps and comment threads.
 const fullWidthRows = computed(() =>
   renderedRows.value.flatMap((row, index) =>
-    row.kind === "split-row" ? [] : [{ row, gridRow: index + 1 }],
+    row.kind === "split-row"
+      ? []
+      : [
+          {
+            row,
+            gridRow: index + 1,
+            followsGap:
+              isGapLikeRow(row) && isGapLikeRow(renderedRows.value[index - 1]),
+          },
+        ],
   ),
 );
 
@@ -495,7 +601,7 @@ const remainingRowCount = computed(() =>
 );
 
 const visibleHighlightLines = computed(() => {
-  const slice = baseRows.value.slice(0, visibleRowLimit.value);
+  const slice = displayRows.value.slice(0, visibleRowLimit.value);
   const keys: string[] = [];
   const texts: string[] = [];
   const seen = new Set<string>();
@@ -589,7 +695,7 @@ const visibleNeedsFallbackHighlight = computed(() => {
   const after = afterFileTokens.value;
   if (before && after) return false;
 
-  const slice = baseRows.value.slice(0, visibleRowLimit.value);
+  const slice = displayRows.value.slice(0, visibleRowLimit.value);
   const lineNeedsFallback = (line: DiffLine | null) => {
     if (!line) return false;
     if (line.newLineNumber != null) return !after;
@@ -803,8 +909,10 @@ async function expandGap(
   }
 }
 
-function expandImportHunk(hunkId: string) {
-  expandedImportHunks.value.add(hunkId);
+function expandImportHunks(hunkIds: string[]) {
+  for (const hunkId of hunkIds) {
+    expandedImportHunks.value.add(hunkId);
+  }
 }
 
 function lineClass(
@@ -820,16 +928,13 @@ function lineClass(
 
   if (
     lineNum != null &&
-    selectionSide.value === side &&
-    selectionStart.value != null &&
-    selectionEnd.value != null
+    selection.value?.side === side &&
+    lineNum >= selection.value.startLine &&
+    lineNum <= selection.value.endLine
   ) {
-    const lo = Math.min(selectionStart.value, selectionEnd.value);
-    const hi = Math.max(selectionStart.value, selectionEnd.value);
-    if (lineNum >= lo && lineNum <= hi) {
-      classes.push("diff-line-selected");
-    }
+    classes.push("diff-line-selected");
   }
+
   if (
     lineNum != null &&
     pulsedAnchor.value?.side === side &&
@@ -871,122 +976,220 @@ function unifiedLineClass(line: DiffLine): string {
   return Array.from(classes).join(" ");
 }
 
-function handleLineNumberMouseDown(
-  side: DiffSide,
-  lineNum: number | null,
-  event: MouseEvent,
+function nodeElement(node: Node) {
+  return node instanceof Element ? node : node.parentElement;
+}
+
+function codeCell(node: Node) {
+  return nodeElement(node)?.closest<HTMLElement>(".diff-code") ?? null;
+}
+
+const selectionLocationLabel = computed(() => {
+  if (!selection.value) return "";
+  const { startLine, endLine } = selection.value;
+  return startLine === endLine
+    ? m.value.commentThread.lineLocation(startLine)
+    : m.value.commentThread.linesLocation(startLine, endLine);
+});
+
+function openSelectionMenu(
+  target: CodeSelection,
+  x: number,
+  y: number,
+  placement: "above" | "below" = "below",
+  options?: { focusInput?: boolean },
 ) {
-  if (lineNum == null || event.button !== 0) return;
-  event.preventDefault();
-  if (
-    event.shiftKey &&
-    selectionSide.value === side &&
-    selectionStart.value != null
-  ) {
-    selectionEnd.value = lineNum;
-  } else {
-    selectionSide.value = side;
-    selectionStart.value = lineNum;
-    selectionEnd.value = lineNum;
-    isDraggingSelection.value = true;
+  clearSelectionTimer();
+  const menu = popover.value;
+  if (!menu) return;
+  selection.value = target;
+  action.value = "comment";
+  draft.value = "";
+  menu.dataset.placement = placement;
+  menu.style.setProperty("--x", `${x}px`);
+  menu.style.setProperty("--y", `${y}px`);
+  setScrollDismiss(!options?.focusInput);
+  menu.showPopover();
+  if (options?.focusInput) {
+    input.value?.focus();
   }
 }
 
-function handleLineNumberKeySelect(side: DiffSide, lineNum: number | null) {
-  if (lineNum == null) return;
-  selectionSide.value = side;
-  selectionStart.value = lineNum;
-  selectionEnd.value = lineNum;
+function openMenuFromTextSelection(x: number, y: number) {
+  const selected = window.getSelection();
+  if (!selected?.rangeCount || selected.isCollapsed) return;
+  const range = selected.getRangeAt(0);
+  const container = containerRef.value;
+  if (!container?.contains(range.commonAncestorContainer)) return;
+  if (nodeElement(range.startContainer)?.closest(".comment-thread")) return;
+
+  const first = codeCell(range.startContainer);
+  const last = codeCell(range.endContainer);
+  const fragment = range.cloneContents();
+  if (fragment.querySelectorAll(".diff-split-column").length > 1) return;
+  fragment.querySelectorAll(".move-arrow-pill").forEach((button) => button.remove());
+
+  let cells: HTMLElement[];
+  let snippet: string;
+  if (first && first === last) {
+    cells = [first];
+    snippet = fragment.textContent ?? "";
+  } else {
+    // Keep partial lines, excluding gutters, move links and inline threads.
+    cells = Array.from(fragment.querySelectorAll<HTMLElement>(".diff-code"));
+    if (
+      cells.length > 1 &&
+      last &&
+      range.endOffset === 0 &&
+      !cells[cells.length - 1].textContent
+    ) {
+      cells.pop();
+    }
+    snippet = cells.map((cell) => cell.textContent ?? "").join("\n");
+  }
+  const lastCell = cells[cells.length - 1];
+  if (!lastCell || !snippet.trim()) return;
+
+  // Anchor mixed unified selections on the last line's side.
+  const side: DiffSide = lastCell.dataset.after ? "after" : "before";
+  const startLine = Number(cells.find((cell) => cell.dataset[side])?.dataset[side]);
+  const endLine = Number(lastCell.dataset[side]);
+  if (!startLine || !endLine) return;
+
+  let menuX = x;
+  let menuY = y;
+  let placement: "above" | "below" = "below";
+  const rect = range.getBoundingClientRect();
+  if (rect.width > 0 || rect.height > 0) {
+    menuX = rect.left + rect.width / 2;
+    if (rect.top >= POPOVER_CLEARANCE) {
+      menuY = rect.top;
+      placement = "above";
+    } else if (rect.bottom <= window.innerHeight - POPOVER_CLEARANCE) {
+      menuY = rect.bottom;
+      placement = "below";
+    } else if (rect.top >= window.innerHeight - rect.bottom) {
+      menuY = rect.top;
+      placement = "above";
+    } else {
+      menuY = rect.bottom;
+      placement = "below";
+    }
+  }
+
+  openSelectionMenu({ startLine, endLine, side, snippet }, menuX, menuY, placement);
 }
 
-function handleLineNumberMouseEnter(side: DiffSide, lineNum: number | null) {
-  if (!isDraggingSelection.value || lineNum == null || selectionSide.value !== side) {
+function scheduleSelectionMenu(clientX: number, clientY: number) {
+  clearSelectionTimer();
+  // Wait for the browser's default mouseup action (e.g. collapsing selection when clicking on it).
+  selectionTimer = setTimeout(() => {
+    selectionTimer = null;
+    openMenuFromTextSelection(clientX, clientY);
+  }, 0);
+}
+
+function onSurfaceMouseDown(event: MouseEvent) {
+  if (event.button !== 0) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const flow = rowsFlowRef.value;
+  if (!target || target.closest(".comment-thread")) {
+    if (flow) delete flow.dataset.selectingCode;
     return;
   }
-  selectionEnd.value = lineNum;
-}
+  if (target.closest("button, a, input, textarea, select, .diff-gap-row, .diff-more-rows-bar")) {
+    return;
+  }
 
-function clearSelection() {
-  selectionSide.value = null;
-  selectionStart.value = null;
-  selectionEnd.value = null;
-}
+  endCodeDrag();
+  if (flow) {
+    flow.dataset.selectingCode = "";
+    flow.dataset.draggingCode = "";
+    const side = target.closest<HTMLElement>(".diff-split-column")?.dataset.side;
+    if (side === "before" || side === "after") {
+      flow.dataset.selectingSide = side;
+    }
+  }
 
-function openSelectionComment(side: DiffSide, startLine: number, endLine: number) {
-  composerTarget.value = {
-    startLine,
-    endLine,
-    side,
-    snippet: collectSnippet(side, startLine, endLine),
+  pendingMouseUp = (upEvent: MouseEvent) => {
+    endCodeDrag();
+    if (upEvent.button !== 0) return;
+    if (upEvent.target instanceof Node && surfaceRef.value?.contains(upEvent.target)) {
+      return;
+    }
+    scheduleSelectionMenu(upEvent.clientX, upEvent.clientY);
   };
+  window.addEventListener("mouseup", pendingMouseUp, { once: true });
+  window.addEventListener("blur", endCodeDrag, { once: true });
+  window.addEventListener("dragstart", endCodeDrag, { once: true });
 }
 
-function collectSnippet(
+function showSelection(event: MouseEvent) {
+  endCodeDrag();
+  if (
+    event.button !== 0 ||
+    (event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, select, .comment-thread, .diff-gap-row, .diff-more-rows-bar"))
+  ) {
+    return;
+  }
+  scheduleSelectionMenu(event.clientX, event.clientY);
+}
+
+function onMenuToggle(event: ToggleEvent) {
+  if (event.newState === "closed") {
+    resetSelectionState();
+  }
+}
+
+function setAction(kind: "comment" | "question") {
+  setScrollDismiss(false);
+  action.value = kind;
+  input.value?.focus();
+}
+
+function submitSelection() {
+  const body = draft.value.trim();
+  if (!selection.value || !body) return;
+  const { startLine, endLine, side, snippet } = selection.value;
+  if (action.value === "question") {
+    emit("askQuestion", { startLine, endLine, snippet, question: body });
+  } else {
+    emit("saveComment", createDraftComment({
+      filePath: props.detail.path, startLine, endLine, side, codeSnippet: snippet,
+    }, body));
+  }
+  window.getSelection()?.removeAllRanges();
+  resetSelectionState();
+  popover.value?.hidePopover?.();
+}
+
+function openLineMenu(
+  line: DiffLine,
+  event: MouseEvent,
   side: DiffSide,
-  startLine: number,
-  endLine: number,
-): string {
-  const lo = Math.min(startLine, endLine);
-  const hi = Math.max(startLine, endLine);
-  const byLine = new Map<number, string>();
-
-  const scanLines = (lines: DiffLine[]) => {
-    for (const line of lines) {
-      const n = side === "after" ? line.newLineNumber : line.oldLineNumber;
-      if (n != null && n >= lo && n <= hi) {
-        byLine.set(n, line.text);
-      }
-    }
-  };
-
-  for (const hunk of props.detail.hunks) {
-    const exp = hunk.gapBefore ? expandedGaps.value[hunk.gapBefore.id] : undefined;
-    if (exp) {
-      scanLines(exp.topLines);
-      scanLines(exp.bottomLines);
-    }
-    scanLines(hunk.lines);
-  }
-  const trailingExp = props.detail.trailingGap
-    ? expandedGaps.value[props.detail.trailingGap.id]
-    : undefined;
-  if (trailingExp) {
-    scanLines(trailingExp.topLines);
-    scanLines(trailingExp.bottomLines);
-  }
-
-  return Array.from(byLine.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([, text]) => text)
-    .join("\n");
-}
-
-function openLineComment(line: DiffLine, explicitSide?: DiffSide) {
-  const side: DiffSide =
-    explicitSide ?? (line.newLineNumber != null ? "after" : "before");
+) {
   const targetNum =
     side === "after" ? line.newLineNumber : line.oldLineNumber;
   if (targetNum == null) return;
 
-  let startLine = targetNum;
-  let endLine = targetNum;
-  if (
-    selectionSide.value === side &&
-    selectionStart.value != null &&
-    selectionEnd.value != null &&
-    targetNum >= Math.min(selectionStart.value, selectionEnd.value) &&
-    targetNum <= Math.max(selectionStart.value, selectionEnd.value)
-  ) {
-    startLine = Math.min(selectionStart.value, selectionEnd.value);
-    endLine = Math.max(selectionStart.value, selectionEnd.value);
-  }
-
-  composerTarget.value = {
-    startLine,
-    endLine,
-    side,
-    snippet: collectSnippet(side, startLine, endLine) || line.text,
-  };
+  const trigger =
+    event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+  const rect = trigger?.getBoundingClientRect();
+  const hasRect = Boolean(rect && (rect.width || rect.height));
+  const x = hasRect ? rect!.right : event.clientX;
+  const flipAbove =
+    hasRect &&
+    rect!.bottom > window.innerHeight - POPOVER_CLEARANCE &&
+    rect!.top >= POPOVER_CLEARANCE;
+  const y = hasRect ? (flipAbove ? rect!.top : rect!.bottom) : event.clientY;
+  openSelectionMenu(
+    { startLine: targetNum, endLine: targetNum, side, snippet: line.text },
+    x,
+    y,
+    flipAbove ? "above" : "below",
+    { focusInput: true },
+  );
 }
 
 function scrollToLine(
@@ -1050,20 +1253,9 @@ function jumpToMoveTarget(targetLine: number, direction: MoveDirection) {
 }
 
 function openCommentAtSelection(): boolean {
-  if (selectionSide.value != null && selectionStart.value != null) {
-    const side = selectionSide.value;
-    const start = Math.min(
-      selectionStart.value,
-      selectionEnd.value ?? selectionStart.value,
-    );
-    const end = Math.max(
-      selectionStart.value,
-      selectionEnd.value ?? selectionStart.value,
-    );
-    openSelectionComment(side, start, end);
-    return true;
-  }
-  return false;
+  if (!selection.value) return false;
+  setAction("comment");
+  return true;
 }
 
 defineExpose({ openCommentAtSelection, scrollToLine });
@@ -1077,15 +1269,19 @@ defineExpose({ openCommentAtSelection, scrollToLine });
 
     <div
       v-else
+      ref="surfaceRef"
       class="diff-surface"
       :class="{ 'is-nowrap': !wordWrap }"
+      @mousedown="onSurfaceMouseDown"
+      @mouseup="showSelection"
       @scroll="syncSplitScroll"
       @wheel="onDiffWheel"
     >
-      <div class="diff-rows-flow" :class="{ 'is-split': viewMode === 'split' }">
+      <div ref="rowsFlowRef" class="diff-rows-flow" :class="{ 'is-split': viewMode === 'split' }">
         <div
           v-for="{ side, cells } in splitColumns"
           :key="side"
+          :data-side="side"
           class="diff-split-column"
           :style="{ gridRow: `1 / span ${renderedRows.length}` }"
         >
@@ -1098,33 +1294,26 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               class="diff-split-cell"
               :class="line ? lineClass(line.kind, side, lineNumber) : 'diff-split-empty'"
             >
-              <span class="diff-gutter-action">
-                <button
-                  v-if="line"
-                  type="button"
-                  class="diff-add-comment-btn"
-                  :title="m.codeDiff.addCommentAria"
-                  :aria-label="m.codeDiff.addCommentAria"
-                  @click="openLineComment(line, side)"
-                >
-                  +
-                </button>
-              </span>
               <button
+                v-if="line && lineNumber != null"
                 type="button"
                 class="diff-lineno tabular"
-                :disabled="lineNumber == null"
-                @mousedown="handleLineNumberMouseDown(side, lineNumber, $event)"
-                @mouseenter="handleLineNumberMouseEnter(side, lineNumber)"
-                @keydown.enter.prevent="handleLineNumberKeySelect(side, lineNumber)"
-                @keydown.space.prevent="handleLineNumberKeySelect(side, lineNumber)"
+                :title="m.codeDiff.lineActionsTitle"
+                :aria-label="m.codeDiff.lineActionsAria(lineNumber)"
+                @click="openLineMenu(line, $event, side)"
               >
-                {{ lineNumber ?? "" }}
+                {{ lineNumber }}
               </button>
+              <span v-else class="diff-lineno tabular" />
               <span class="diff-marker" :class="line ? markerClass(line.kind) : ''">
                 {{ line ? markerChar(line.kind) : "" }}
               </span>
-              <span v-if="line" class="diff-code">
+              <span
+                v-if="line"
+                class="diff-code"
+                :data-before="side === 'before' ? lineNumber : null"
+                :data-after="side === 'after' ? lineNumber : null"
+              >
                 <span
                   v-for="(seg, sIdx) in renderedSegments.get(segmentKey) ?? []"
                   :key="sIdx"
@@ -1147,7 +1336,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
         </div>
 
         <div
-          v-for="{ row, gridRow } in fullWidthRows"
+          v-for="{ row, gridRow, followsGap } in fullWidthRows"
           :style="{ gridRow }"
           :key="row.id"
           :data-row-id="row.id"
@@ -1158,7 +1347,10 @@ defineExpose({ openCommentAtSelection, scrollToLine });
           <div
             v-else-if="row.kind === 'gap'"
             class="diff-gap-row"
-            :class="{ 'diff-hunk-header': 'contextHeader' in row }"
+            :class="{
+              'diff-hunk-header': 'contextHeader' in row,
+              'follows-gap': followsGap,
+            }"
           >
             <div class="gap-controls">
               <button
@@ -1200,16 +1392,32 @@ defineExpose({ openCommentAtSelection, scrollToLine });
             </span>
           </div>
 
-          <div v-else-if="row.kind === 'import-collapsed'" class="diff-gap-row">
-            <button
-              type="button"
-              class="gap-controls"
-              :title="m.codeDiff.expandImports"
-              :aria-label="m.codeDiff.expandImports + ' (' + row.lineCount + ')'"
-              @click="expandImportHunk(row.hunkId)"
-            >
-              <AppIcon name="expand" small />{{ m.codeDiff.importCount(row.lineCount) }}
-            </button>
+          <div
+            v-else-if="row.kind === 'import-collapsed'"
+            class="diff-gap-row diff-imports-row"
+            :class="{
+              'diff-hunk-header': 'contextHeader' in row,
+              'follows-gap': followsGap,
+            }"
+          >
+            <div class="gap-controls">
+              <button
+                type="button"
+                class="gap-imports-btn"
+                :title="m.codeDiff.expandImports"
+                :aria-label="m.codeDiff.expandImportsAria(row.added, row.deleted)"
+                @click="expandImportHunks(row.hunkIds)"
+              >
+                <AppIcon name="chevron" small />
+                <span>{{ m.codeDiff.importsLabel }}</span>
+                <span v-if="row.added > 0" class="stat-add tabular">+{{ row.added }}</span>
+                <span v-if="row.deleted > 0" class="stat-del tabular">−{{ row.deleted }}</span>
+                <span v-if="row.hiddenLines > 0" class="gap-imports-lines">· {{ m.codeDiff.lineCount(row.hiddenLines) }}</span>
+              </button>
+            </div>
+            <span v-if="row.contextHeader" class="hunk-context" :title="row.contextHeader">
+              {{ row.contextHeader }}
+            </span>
           </div>
 
           <!-- Unified code line -->
@@ -1218,59 +1426,36 @@ defineExpose({ openCommentAtSelection, scrollToLine });
             class="diff-row-unified"
             :class="unifiedLineClass(row.line)"
           >
-            <span class="diff-gutter-action">
-              <button
-                type="button"
-                class="diff-add-comment-btn"
-                :title="m.codeDiff.addLineCommentTitle"
-                :aria-label="m.codeDiff.addCommentAria"
-                @click="openLineComment(row.line)"
-              >
-                +
-              </button>
-            </span>
             <button
+              v-if="row.line.oldLineNumber != null"
               type="button"
               class="diff-lineno tabular"
-              :disabled="row.line.oldLineNumber == null"
-              @mousedown="
-                handleLineNumberMouseDown('before', row.line.oldLineNumber, $event)
-              "
-              @mouseenter="
-                handleLineNumberMouseEnter('before', row.line.oldLineNumber)
-              "
-              @keydown.enter.prevent="
-                handleLineNumberKeySelect('before', row.line.oldLineNumber)
-              "
-              @keydown.space.prevent="
-                handleLineNumberKeySelect('before', row.line.oldLineNumber)
-              "
+              :title="m.codeDiff.lineActionsTitle"
+              :aria-label="m.codeDiff.lineActionsAria(row.line.oldLineNumber)"
+              @click="openLineMenu(row.line, $event, 'before')"
             >
-              {{ row.line.oldLineNumber ?? "" }}
+              {{ row.line.oldLineNumber }}
             </button>
+            <span v-else class="diff-lineno tabular" />
             <button
+              v-if="row.line.newLineNumber != null"
               type="button"
               class="diff-lineno tabular"
-              :disabled="row.line.newLineNumber == null"
-              @mousedown="
-                handleLineNumberMouseDown('after', row.line.newLineNumber, $event)
-              "
-              @mouseenter="
-                handleLineNumberMouseEnter('after', row.line.newLineNumber)
-              "
-              @keydown.enter.prevent="
-                handleLineNumberKeySelect('after', row.line.newLineNumber)
-              "
-              @keydown.space.prevent="
-                handleLineNumberKeySelect('after', row.line.newLineNumber)
-              "
+              :title="m.codeDiff.lineActionsTitle"
+              :aria-label="m.codeDiff.lineActionsAria(row.line.newLineNumber)"
+              @click="openLineMenu(row.line, $event, 'after')"
             >
-              {{ row.line.newLineNumber ?? "" }}
+              {{ row.line.newLineNumber }}
             </button>
+            <span v-else class="diff-lineno tabular" />
             <span class="diff-marker" :class="markerClass(row.line.kind)">
               {{ markerChar(row.line.kind) }}
             </span>
-            <span class="diff-code">
+            <span
+              class="diff-code"
+              :data-before="row.line.oldLineNumber"
+              :data-after="row.line.newLineNumber"
+            >
               <span
                 v-for="(seg, sIdx) in renderedSegments.get(row.id) ?? []"
                 :key="sIdx"
@@ -1296,79 +1481,18 @@ defineExpose({ openCommentAtSelection, scrollToLine });
             </span>
           </div>
 
-          <!-- Contextual action bar after selecting a line or block -->
-          <div
-            v-else-if="row.kind === 'selection-action'"
-            class="selection-action-bar"
-          >
-            <span class="selection-label tabular">
-              {{
-                row.startLine === row.endLine
-                  ? m.codeDiff.selectedLine(row.startLine)
-                  : m.codeDiff.selectedLines(row.startLine, row.endLine)
-              }}
-            </span>
-            <button
-              type="button"
-              class="btn-primary selection-comment-btn"
-              @click="
-                openSelectionComment(row.side, row.startLine, row.endLine)
-              "
-            >
-              {{ m.codeDiff.addCommentBtn }}
-            </button>
-            <button
-              type="button"
-              class="btn-subtle selection-comment-btn"
-              @click="
-                emit(
-                  'explainSelection',
-                  row.startLine,
-                  row.endLine,
-                  collectSnippet(row.side, row.startLine, row.endLine),
-                )
-              "
-            >
-              {{ m.codeDiff.explainBtn }}
-            </button>
-            <button
-              type="button"
-              class="btn-subtle selection-comment-btn"
-              @click="emit('copyLocation', row.startLine)"
-            >
-              {{ m.codeDiff.copyPathLineBtn }}
-            </button>
-            <button
-              type="button"
-              class="btn-subtle selection-comment-btn"
-              @click="emit('openInEditor', row.startLine)"
-            >
-              {{ m.codeDiff.inEditorBtn }}
-            </button>
-            <button
-              type="button"
-              class="btn-subtle selection-clear-btn"
-              :aria-label="m.codeDiff.clearSelectionAria"
-              @click="clearSelection"
-            >
-              <AppIcon name="close" />
-            </button>
-          </div>
-
           <!-- Inline comment thread -->
           <CommentThread
             v-else-if="row.kind === 'inline-comments'"
             :comments="row.comments"
-            :composer-open="row.composerOpen"
             :file-path="detail.path"
-            :start-line="row.startLine"
-            :end-line="row.endLine"
+            :start-line="row.line"
+            :end-line="row.line"
             :side="row.side"
             :code-snippet="row.snippet"
             @save="emit('saveComment', $event)"
             @delete="emit('deleteComment', $event)"
             @set-status="(ids, st) => emit('updateCommentsStatus', ids, st)"
-            @close-composer="composerTarget = null"
           />
         </div>
 
@@ -1384,6 +1508,51 @@ defineExpose({ openCommentAtSelection, scrollToLine });
           </button>
         </div>
       </div>
+    </div>
+    <div
+      ref="popover"
+      popover="auto"
+      class="selection-menu"
+      @beforetoggle="onMenuToggle"
+      @focusin="setScrollDismiss(false)"
+    >
+      <form @submit.prevent="submitSelection">
+        <div class="selection-header">
+          <div
+            role="group"
+            :aria-label="m.codeDiff.selectionModeAria"
+            class="segmented"
+          >
+            <button
+              type="button"
+              :aria-pressed="action === 'comment'"
+              @click="setAction('comment')"
+            >
+              {{ m.codeDiff.commentMode }}
+            </button>
+            <button
+              type="button"
+              :aria-pressed="action === 'question'"
+              @click="setAction('question')"
+            >
+              {{ m.codeDiff.questionMode }}
+            </button>
+          </div>
+          <span class="selection-loc tabular">{{ selectionLocationLabel }}</span>
+        </div>
+        <textarea
+          ref="input"
+          v-model="draft"
+          rows="3"
+          :aria-label="action === 'comment' ? m.codeDiff.addCommentBtn : m.codeDiff.askQuestion"
+          :placeholder="action === 'comment' ? m.commentThread.composerPlaceholder : m.codeDiff.askQuestion"
+          @keydown.meta.enter.prevent="submitSelection"
+          @keydown.ctrl.enter.prevent="submitSelection"
+        />
+        <button type="submit" class="btn-primary" :disabled="!draft.trim()">
+          {{ action === 'comment' ? m.commentThread.addDraftBtn : m.codeDiff.sendQuestion }}
+        </button>
+      </form>
     </div>
   </div>
 </template>
@@ -1446,6 +1615,8 @@ defineExpose({ openCommentAtSelection, scrollToLine });
   background: transparent;
   font-family: var(--font-ui);
   font-size: 12px;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .diff-more-rows-bar .muted {
@@ -1462,40 +1633,53 @@ defineExpose({ openCommentAtSelection, scrollToLine });
   font-size: 13px;
 }
 
-.diff-lineno {
-  min-block-size: 0;
-  padding: 0 8px 0 0;
-  justify-content: flex-end;
-  border: none;
-  background: transparent;
+.selection-menu {
+  inset: var(--y) auto auto var(--x);
+  width: max-content;
+  margin: 0;
+  padding: 8px;
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  font-family: var(--font-ui);
+  translate:
+    clamp(8px - var(--x), -50%, 100vw - var(--x) - 100% - 8px)
+    clamp(8px - var(--y), 8px, 100vh - var(--y) - 100% - 8px);
 }
 
-.diff-lineno:disabled {
-  opacity: 1;
-  cursor: default;
+.selection-menu[data-placement="above"] {
+  translate:
+    clamp(8px - var(--x), -50%, 100vw - var(--x) - 100% - 8px)
+    clamp(8px - var(--y), calc(-100% - 8px), 100vh - var(--y) - 100% - 8px);
 }
 
-.selection-action-bar {
+.selection-menu form {
+  display: flex;
+  gap: 6px;
+  width: min(340px, calc(100vw - 32px));
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.selection-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 4px 12px 4px 56px;
-  background: var(--accent-soft);
-  border-top: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  font-family: var(--font-ui);
-  font-size: 12px;
+  width: 100%;
 }
 
-.selection-label {
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.selection-comment-btn,
-.selection-clear-btn {
+.selection-loc {
   font-size: 11px;
-  min-block-size: 22px;
-  padding: 1px 8px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.selection-menu textarea {
+  width: 100%;
+  resize: none;
 }
 </style>

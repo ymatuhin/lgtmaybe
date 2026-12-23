@@ -83,6 +83,7 @@ export interface FileExplanationState {
   startLine: number | null;
   endLine: number | null;
   snippet: string | null;
+  question: string | null;
   loading: boolean;
   result: AiExplainResult | null;
   error: string | null;
@@ -145,6 +146,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     effort: null,
     codexModel: null,
     codexEffort: null,
+    explainModel: null,
+    explainEffort: null,
+    codexExplainModel: null,
+    codexExplainEffort: null,
     includeFullDiff: false,
     autoRunOnLoad: false,
   },
@@ -1426,6 +1431,7 @@ export function useReviewWorkspace() {
       startLine?: number | null;
       endLine?: number | null;
       snippet?: string | null;
+      question?: string | null;
       forceRefresh?: boolean;
     },
   ) {
@@ -1436,13 +1442,27 @@ export function useReviewWorkspace() {
     const startLine = options?.startLine ?? null;
     const endLine = options?.endLine ?? null;
     const snippet = options?.snippet ?? null;
-    const rangeTag =
-      startLine != null
-        ? endLine != null && endLine !== startLine
-          ? `${startLine}-${endLine}`
-          : `${startLine}`
-        : "file";
-    const key = `${path}:${entry.contentHash}:${rangeTag}`;
+    const question = options?.question ?? null;
+    const ai = settings.value.aiCli;
+    const explainModel =
+      ai.preset === "codex"
+        ? (ai.codexExplainModel || ai.codexModel || null)
+        : (ai.explainModel || ai.model || null);
+    const explainEffort =
+      ai.preset === "codex"
+        ? (ai.codexExplainEffort || ai.codexEffort || null)
+        : (ai.explainEffort || ai.effort || null);
+    const key = JSON.stringify([
+      path,
+      entry.contentHash,
+      startLine,
+      endLine,
+      snippet,
+      question,
+      ai.preset,
+      explainModel,
+      explainEffort,
+    ]);
 
     const existing = explanationsByFile.value[path];
     if (
@@ -1476,6 +1496,7 @@ export function useReviewWorkspace() {
           startLine,
           endLine,
           snippet,
+          question,
           collapsed: false,
           ...patch,
         },
@@ -1496,6 +1517,7 @@ export function useReviewWorkspace() {
         startLine,
         endLine,
         snippet,
+        question,
         locale: getLocale(),
       });
       if (

@@ -9,6 +9,13 @@ function pluralEn(n: number, one: string, many: string): string {
   return Math.abs(n) === 1 ? one : many;
 }
 
+function formatLineDelta(added: number, deleted: number): string {
+  const parts: string[] = [];
+  if (added > 0) parts.push(`+${added}`);
+  if (deleted > 0) parts.push(`−${deleted}`);
+  return parts.join(" ");
+}
+
 export const enMessages: Messages = {
   common: {
     close: "Close",
@@ -253,19 +260,21 @@ export const enMessages: Messages = {
     expandAll: (count: number) => `Expand all (${count})`,
     lineCount: (count: number) =>
       `${count} ${pluralEn(count, "line", "lines")}`,
-    importCount: (count: number) => `Imports (${count})`,
+    importsLabel: "Imports",
     expandImports: "Expand imports",
-    addLineCommentTitle: "Add comment on this line",
-    addCommentAria: "Add comment",
+    expandImportsAria: (added: number, deleted: number) => {
+      const delta = formatLineDelta(added, deleted);
+      return delta ? `Expand imports (${delta})` : "Expand imports";
+    },
+    lineActionsTitle: "Comment or ask about this line",
+    lineActionsAria: (line: number) => `Line ${line}: comment or ask`,
+    selectionModeAria: "Comment or question",
+    commentMode: "Comment",
+    questionMode: "Question",
     jumpToLine: (line: number) => `Jump to line ${line}`,
-    selectedLine: (line: number) => `Line ${line} selected`,
-    selectedLines: (start: number, end: number) =>
-      `Lines ${start}–${end} selected`,
-    addCommentBtn: "+ Comment",
-    explainBtn: "Explain",
-    copyPathLineBtn: "Copy path:line",
-    inEditorBtn: "Open in editor",
-    clearSelectionAria: "Clear selection",
+    addCommentBtn: "Comment",
+    askQuestion: "Ask a question",
+    sendQuestion: "Send",
     shownRows: (rendered: number, total: number) =>
       `Showing ${rendered} of ${total} rows`,
     showMore: (count: number) => `Show ${count} more`,
@@ -531,6 +540,9 @@ export const enMessages: Messages = {
     aiEffortHigh: "High (deeper)",
     aiEffortXHigh: "XHigh (maximum)",
     aiCommandPrefix: (cmd: string) => `Command: ${cmd}`,
+    aiExplainSection: "Questions & explanations",
+    aiExplainModelInherit: "Same as main",
+    aiExplainEffortInherit: "Same as main",
     aiCustomCommandLabelBefore: "Command (optional placeholder",
     aiCustomCommandLabelAfter: ")",
     aiDeliveryLabelBefore: "Prompt delivery (when no",

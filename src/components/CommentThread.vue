@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 
+import { createDraftComment } from "../utils/createDraftComment";
 import { useI18n } from "../i18n";
 import type { CommentStatus, ReviewComment } from "../types/ipc";
 
@@ -41,19 +42,7 @@ watch(
 function submitNew() {
   const body = draftBody.value.trim();
   if (!body) return;
-  const now = Math.floor(Date.now() / 1000);
-  emit("save", {
-    id: crypto.randomUUID(),
-    filePath: props.filePath,
-    startLine: props.startLine,
-    endLine: props.endLine,
-    side: props.side,
-    codeSnippet: props.codeSnippet,
-    body,
-    status: "draft",
-    createdAt: now,
-    updatedAt: now,
-  });
+  emit("save", createDraftComment(props, body));
   draftBody.value = "";
   emit("closeComposer");
 }

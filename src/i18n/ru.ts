@@ -13,6 +13,13 @@ function pluralRu(n: number, one: string, few: string, many: string): string {
   return many;
 }
 
+function formatLineDelta(added: number, deleted: number): string {
+  const parts: string[] = [];
+  if (added > 0) parts.push(`+${added}`);
+  if (deleted > 0) parts.push(`−${deleted}`);
+  return parts.join(" ");
+}
+
 export const ruMessages = {
   common: {
     close: "Закрыть",
@@ -259,19 +266,21 @@ export const ruMessages = {
     expandAll: (count: number) => `Раскрыть всё (${count})`,
     lineCount: (count: number) =>
       `${count} ${pluralRu(count, "строка", "строки", "строк")}`,
-    importCount: (count: number) => `Импорты (${count})`,
+    importsLabel: "Импорты",
     expandImports: "Раскрыть импорты",
-    addLineCommentTitle: "Добавить комментарий к строке",
-    addCommentAria: "Добавить комментарий",
+    expandImportsAria: (added: number, deleted: number) => {
+      const delta = formatLineDelta(added, deleted);
+      return delta ? `Раскрыть импорты (${delta})` : "Раскрыть импорты";
+    },
+    lineActionsTitle: "Комментарий или вопрос по строке",
+    lineActionsAria: (line: number) => `Строка ${line}: комментарий или вопрос`,
+    selectionModeAria: "Комментарий или вопрос",
+    commentMode: "Комментарий",
+    questionMode: "Вопрос",
     jumpToLine: (line: number) => `Перейти к строке ${line}`,
-    selectedLine: (line: number) => `Выбрана строка ${line}`,
-    selectedLines: (start: number, end: number) =>
-      `Выбраны строки ${start}–${end}`,
-    addCommentBtn: "+ Комментарий",
-    explainBtn: "Объяснить",
-    copyPathLineBtn: "Копировать path:line",
-    inEditorBtn: "В редакторе",
-    clearSelectionAria: "Снять выделение",
+    addCommentBtn: "Оставить комментарий",
+    askQuestion: "Задать вопрос",
+    sendQuestion: "Отправить",
     shownRows: (rendered: number, total: number) =>
       `Показано ${rendered} из ${total} строк`,
     showMore: (count: number) => `Показать ещё ${count}`,
@@ -542,6 +551,9 @@ export const ruMessages = {
     aiEffortHigh: "High (глубже)",
     aiEffortXHigh: "XHigh (максимум)",
     aiCommandPrefix: (cmd: string) => `Команда: ${cmd}`,
+    aiExplainSection: "Вопросы и объяснения",
+    aiExplainModelInherit: "Как основная",
+    aiExplainEffortInherit: "Как основное",
     aiCustomCommandLabelBefore: "Команда (можно указать плейсхолдер",
     aiCustomCommandLabelAfter: ")",
     aiDeliveryLabelBefore: "Передача промпта (если нет",

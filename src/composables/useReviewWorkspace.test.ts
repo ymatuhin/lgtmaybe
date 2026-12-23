@@ -25,6 +25,7 @@ const apiMocks = vi.hoisted(() => ({
   loadImageDiff: vi.fn(),
   setFilesReviewed: vi.fn(),
   clearComments: vi.fn(),
+  runAiExplain: vi.fn(),
   runAiGrouping: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
@@ -48,6 +49,7 @@ vi.mock("../api/tauri", async (importOriginal) => {
     loadImageDiff: apiMocks.loadImageDiff,
     setFilesReviewed: apiMocks.setFilesReviewed,
     clearComments: apiMocks.clearComments,
+    runAiExplain: apiMocks.runAiExplain,
     runAiGrouping: apiMocks.runAiGrouping,
     listenRepoChanged: apiMocks.listenRepoChanged,
     listenDiffSummariesEnriched: apiMocks.listenDiffSummariesEnriched,
@@ -1387,6 +1389,82 @@ describe("useReviewWorkspace resetSettings", () => {
     expect(ws.settings.value.leftPanelOpen).toBe(false);
     expect(ws.isFileInPreview("icon.svg")).toBe(false);
     expect(ws.statusMessage.value).toBe("Failed to reset settings: disk full");
+    ws.dispose();
+  });
+
+  it("sends selection question in explainFileChange and separates cache keys by question", async () => {
+    apiMocks.openRepo.mockResolvedValueOnce([makeRepoContext("/repos/q"), null]);
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("h1", "uncommitted", [makeEntry("src/app.ts")]),
+    );
+    apiMocks.runAiExplain
+      .mockResolvedValueOnce({ explanation: "Answer 1", presetName: "Mock" })
+      .mockResolvedValueOnce({ explanation: "Answer 2", presetName: "Mock" })
+      .mockResolvedValueOnce({ explanation: "Answer 3", presetName: "Mock" });
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repos/q");
+
+    await ws.explainFileChange("src/app.ts", {
+      startLine: 2,
+      endLine: 2,
+      snippet: "foo()",
+      question: "Why foo?",
+    });
+    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(1);
+    expect(apiMocks.runAiExplain).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: "src/app.ts",
+        startLine: 2,
+        endLine: 2,
+        snippet: "foo()",
+        question: "Why foo?",
+      }),
+    );
+    expect(ws.explanationsByFile.value["src/app.ts"]?.question).toBe("Why foo?");
+    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 1");
+
+    // Repeating the same question uses the cached state
+    await ws.explainFileChange("src/app.ts", {
+      startLine: 2,
+      endLine: 2,
+      snippet: "foo()",
+      question: "Why foo?",
+    });
+    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(1);
+
+    // Asking a different question on the same line triggers a new request
+    await ws.explainFileChange("src/app.ts", {
+      startLine: 2,
+      endLine: 2,
+      snippet: "foo()",
+      question: "Is it safe?",
+    });
+    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(2);
+    expect(ws.explanationsByFile.value["src/app.ts"]?.question).toBe("Is it safe?");
+    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 2");
+
+    // Changing explain model in settings bypasses stale cache for the same question
+    apiMocks.saveSettings.mockImplementationOnce(async (next: AppSettings) => next);
+    await ws.updateSettings({
+      ...ws.settings.value,
+      aiCli: {
+        ...ws.settings.value.aiCli,
+        preset: "antigravity",
+        explainModel: "gemini-helium",
+        explainEffort: "low",
+      },
+    });
+    await ws.explainFileChange("src/app.ts", {
+      startLine: 2,
+      endLine: 2,
+      snippet: "foo()",
+      question: "Is it safe?",
+    });
+    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(3);
+    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 3");
+
     ws.dispose();
   });
 });

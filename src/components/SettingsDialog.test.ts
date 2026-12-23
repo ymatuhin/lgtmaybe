@@ -116,6 +116,66 @@ it("keeps Codex options separate and clears unsupported effort on model change",
   }
 });
 
+it("configures separate explain model and effort with inheritance and compatibility checks", async () => {
+  const settings = cloneSettings(DEFAULT_SETTINGS);
+  Object.assign(settings.aiCli, {
+    preset: "antigravity",
+    model: "gemini-4-neon",
+    effort: "xhigh",
+  });
+  const onSave = vi.fn();
+  const view = await mountSettingsDialog({ settings, onSave });
+  try {
+    await view.openTab("Этапы");
+    const [preset, , , explainModel, explainEffort] =
+      view.container.querySelectorAll("select");
+    async function select(field: HTMLSelectElement, value: string) {
+      field.value = value;
+      field.dispatchEvent(new Event("change"));
+      await nextTick();
+    }
+
+    // Inherits main Antigravity model and effort by default
+    expect(explainModel.value).toBe("");
+    expect(explainEffort.value).toBe("");
+    expect(view.container.textContent).toContain("gemini-4-neon-xhigh");
+
+    // Overriding model to carbon clamps inherited xhigh in preview
+    await select(explainModel, "gemini-4-carbon");
+    expect(view.container.textContent).toContain("gemini-4-carbon-high");
+    await select(explainEffort, "low");
+    expect(view.container.textContent).toContain("gemini-4-carbon-low");
+
+    // Codex stores explain overrides separately and drops incompatible efforts
+    await select(preset, "codex");
+    const [, mainCodexModel, mainCodexEffort, codexExplainModel, codexExplainEffort] =
+      view.container.querySelectorAll("select");
+    await select(mainCodexModel, "gpt-6.3-astra");
+    await select(mainCodexEffort, "persistent");
+    await select(codexExplainModel, "gpt-6-luna");
+    expect(view.container.textContent).toContain("codex exec --model gpt-6-luna -");
+    await select(codexExplainEffort, "low");
+    expect(view.container.textContent).toContain(
+      "codex exec --model gpt-6-luna --effort low -",
+    );
+
+    view.container.querySelector<HTMLButtonElement>(".btn-primary")!.click();
+    expect(onSave.mock.calls[0][0].aiCli).toMatchObject({
+      preset: "codex",
+      model: "gemini-4-neon",
+      effort: "xhigh",
+      explainModel: "gemini-4-carbon",
+      explainEffort: "low",
+      codexModel: "gpt-6.3-astra",
+      codexEffort: "persistent",
+      codexExplainModel: "gpt-6-luna",
+      codexExplainEffort: "low",
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
 describe("SettingsDialog auto-accept rules", () => {
   it("renders default rules collapsed initially and syncs individual toggle events", async () => {
     const view = await mountAutoAcceptSettingsDialog();

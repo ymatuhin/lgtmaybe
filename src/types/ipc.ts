@@ -315,6 +315,10 @@ export interface AiCliSettings {
   effort?: AiReasoningEffort | null;
   codexModel?: string | null;
   codexEffort?: AiReasoningEffort | "max" | "ultra" | "persistent" | null;
+  explainModel?: string | null;
+  explainEffort?: AiReasoningEffort | null;
+  codexExplainModel?: string | null;
+  codexExplainEffort?: AiReasoningEffort | "max" | "ultra" | "persistent" | null;
   includeFullDiff: boolean;
   autoRunOnLoad: boolean;
 }

@@ -1398,6 +1398,7 @@ onUnmounted(() => {
                       startLine: workspace.explanationsByFile.value[entry.path]?.startLine,
                       endLine: workspace.explanationsByFile.value[entry.path]?.endLine,
                       snippet: workspace.explanationsByFile.value[entry.path]?.snippet,
+                      question: workspace.explanationsByFile.value[entry.path]?.question,
                       forceRefresh: true,
                     })
                   "
@@ -1488,19 +1489,9 @@ onUnmounted(() => {
                   @update-comments-status="
                     (ids, st) => workspace.updateCommentsStatus(ids, st)
                   "
-                  @explain-selection="
-                    (startLine, endLine, snippet) =>
-                      workspace.explainFileChange(entry.path, {
-                        startLine,
-                        endLine,
-                        snippet,
-                      })
-                  "
-                  @copy-location="
-                    (line) => workspace.copyFileLocation(entry.path, line)
-                  "
-                  @open-in-editor="
-                    (line) => workspace.openFileInEditor(entry.path, line)
+                  @ask-question="
+                    workspace.explainFileChange(entry.path, $event);
+                    scrollToFile(entry.path, { expand: false });
                   "
                 />
 

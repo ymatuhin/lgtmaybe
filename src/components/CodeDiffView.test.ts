@@ -125,3 +125,378 @@ it("scrolls the feed when a vertical trackpad gesture drifts sideways", () => {
     app.unmount();
   }
 });
+
+const waitForSelectionMenu = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => nextTick());
+
+it.each(["unified", "split"] as const)("uses the selected text for questions and drafts in %s", async viewMode => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const onAskQuestion = vi.fn();
+  const onSaveComment = vi.fn();
+  const app = createApp(CodeDiffView, {
+    detail: exampleDetail(), viewMode, wordWrap: true, collapseImports: false,
+    comments: [], shikiTheme: "dark-plus", onAskQuestion, onSaveComment,
+  });
+  app.mount(container);
+  try {
+    const menu = container.querySelector<HTMLElement>("[popover]")!;
+    menu.showPopover = vi.fn();
+    menu.hidePopover = vi.fn();
+    const modeButtons = () => menu.querySelectorAll<HTMLButtonElement>(".segmented button");
+    const submitBtn = () => menu.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const textarea = menu.querySelector<HTMLTextAreaElement>("textarea")!;
+
+    const code = container.querySelector(".diff-code")!;
+    const text = code.querySelector("span")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 2);
+    range.setEnd(text, 5);
+    window.getSelection()!.addRange(range);
+    code.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await waitForSelectionMenu();
+    expect(menu.showPopover).toHaveBeenCalledTimes(1);
+    expect(modeButtons()[0].getAttribute("aria-pressed")).toBe("true");
+    expect(modeButtons()[1].getAttribute("aria-pressed")).toBe("false");
+    expect(submitBtn().disabled).toBe(true);
+    expect(document.activeElement).not.toBe(textarea);
+
+    textarea.value = " Why? ";
+    textarea.dispatchEvent(new Event("input"));
+    await nextTick();
+    if (viewMode === "unified") {
+      // Switching to question preserves already typed text
+      modeButtons()[1].click();
+      await nextTick();
+      expect(modeButtons()[1].getAttribute("aria-pressed")).toBe("true");
+      expect(textarea.value).toBe(" Why? ");
+    }
+    submitBtn().click();
+    if (viewMode === "split") {
+      expect(onSaveComment).toHaveBeenCalledWith(expect.objectContaining({
+        filePath: "example.txt", side: "after", startLine: 2, endLine: 2,
+        codeSnippet: "str", body: "Why?", status: "draft",
+      }));
+      expect(onAskQuestion).not.toHaveBeenCalled();
+    } else {
+      expect(onAskQuestion).toHaveBeenCalledWith({
+        startLine: 2, endLine: 2, snippet: "str", question: "Why?",
+      });
+      expect(onSaveComment).not.toHaveBeenCalled();
+    }
+    expect(menu.hidePopover).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".diff-add-comment-btn")).toBeNull();
+
+    // Clicking the line number opens the composer directly with comment selected by default and textarea focused
+    container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
+    await nextTick();
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+    expect(modeButtons()[0].getAttribute("aria-pressed")).toBe("true");
+    expect(modeButtons()[1].getAttribute("aria-pressed")).toBe("false");
+    expect(document.activeElement).toBe(textarea);
+    if (viewMode === "split") {
+      modeButtons()[1].click();
+      await nextTick();
+    }
+    textarea.value = "Line note";
+    textarea.dispatchEvent(new Event("input"));
+    await nextTick();
+    submitBtn().click();
+    if (viewMode === "split") {
+      expect(onAskQuestion).toHaveBeenCalledWith({
+        startLine: 2, endLine: 2, snippet: "  string", question: "Line note",
+      });
+    } else {
+      expect(onSaveComment).toHaveBeenCalledWith(expect.objectContaining({
+        filePath: "example.txt", side: "after", startLine: 2, endLine: 2,
+        codeSnippet: "  string", body: "Line note", status: "draft",
+      }));
+    }
+  } finally {
+    window.getSelection()!.removeAllRanges();
+    app.unmount();
+    container.remove();
+  }
+});
+
+it("strips move arrows, handles triple-click boundaries, and skips collapsed selections", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].lines = [
+    {
+      kind: "moved",
+      oldLineNumber: 1,
+      newLineNumber: null,
+      text: "moved line",
+      spans: [],
+      moveArrow: { moveId: 1, targetLine: 42, direction: "to" },
+    },
+    {
+      kind: "added",
+      oldLineNumber: null,
+      newLineNumber: 2,
+      text: "next line",
+      spans: [],
+      moveArrow: null,
+    },
+  ];
+  const container = document.body.appendChild(document.createElement("div"));
+  const onAskQuestion = vi.fn();
+  const app = createApp(CodeDiffView, {
+    detail, viewMode: "unified", wordWrap: true, collapseImports: false,
+    comments: [], shikiTheme: "dark-plus", onAskQuestion,
+  });
+  app.mount(container);
+  try {
+    const menu = container.querySelector<HTMLElement>("[popover]")!;
+    menu.showPopover = vi.fn();
+    menu.hidePopover = vi.fn();
+    const questionBtn = () => menu.querySelectorAll<HTMLButtonElement>(".segmented button")[1];
+    const submitBtn = () => menu.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const textarea = menu.querySelector<HTMLTextAreaElement>("textarea")!;
+    const rows = container.querySelectorAll(".diff-row-unified");
+    const firstCode = rows[0].querySelector(".diff-code")!;
+    const nextGutter = rows[1].querySelector(".diff-lineno")!;
+
+    // Single-line selection spanning across the move-arrow button strips its text
+    const singleRange = document.createRange();
+    singleRange.selectNodeContents(firstCode);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(singleRange);
+    firstCode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await waitForSelectionMenu();
+    expect(menu.showPopover).toHaveBeenCalledTimes(1);
+    questionBtn().click();
+    await nextTick();
+    textarea.value = "Moved?";
+    textarea.dispatchEvent(new Event("input"));
+    await nextTick();
+    submitBtn().click();
+    expect(onAskQuestion).toHaveBeenLastCalledWith({
+      startLine: 1, endLine: 1, snippet: "moved line", question: "Moved?",
+    });
+
+    // Triple-click-style range ending at offset 0 of the next row's gutter
+    const tripleRange = document.createRange();
+    tripleRange.setStart(firstCode, 0);
+    tripleRange.setEnd(nextGutter, 0);
+    sel.removeAllRanges();
+    sel.addRange(tripleRange);
+    firstCode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await waitForSelectionMenu();
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+    questionBtn().click();
+    await nextTick();
+    textarea.value = "Triple?";
+    textarea.dispatchEvent(new Event("input"));
+    await nextTick();
+    submitBtn().click();
+    expect(onAskQuestion).toHaveBeenLastCalledWith({
+      startLine: 1, endLine: 1, snippet: "moved line", question: "Triple?",
+    });
+
+    // Clicking on selected text collapses the selection right after mouseup, so menu stays closed
+    sel.removeAllRanges();
+    sel.addRange(singleRange);
+    firstCode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    sel.removeAllRanges();
+    await waitForSelectionMenu();
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+
+    // Mouseup on line-number button while selection is still active does not reopen the popover
+    sel.removeAllRanges();
+    sel.addRange(singleRange);
+    rows[1].querySelector("button.diff-lineno")!.dispatchEvent(
+      new MouseEvent("mouseup", { bubbles: true }),
+    );
+    await waitForSelectionMenu();
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+  } finally {
+    window.getSelection()!.removeAllRanges();
+    app.unmount();
+    container.remove();
+  }
+});
+
+it("locks split column selection, opens menu on window mouseup, positions by range, and dismisses action buttons on scroll", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].lines = [
+    { kind: "deleted", oldLineNumber: 1, newLineNumber: null, text: "old code", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 2, text: "new code", spans: [], moveArrow: null },
+  ];
+  const feed = document.body.appendChild(document.createElement("div"));
+  feed.className = "diff-feed-scroll";
+  const app = createApp(CodeDiffView, {
+    detail,
+    viewMode: "split",
+    wordWrap: true,
+    collapseImports: false,
+    comments: [{
+      id: "c1",
+      filePath: "example.txt",
+      startLine: 2,
+      endLine: 2,
+      side: "after",
+      codeSnippet: "new code",
+      body: "Existing comment",
+      status: "draft",
+      createdAt: 1,
+      updatedAt: 1,
+    }],
+    shikiTheme: "dark-plus",
+  });
+  app.mount(feed);
+  try {
+    const flow = feed.querySelector<HTMLElement>(".diff-rows-flow")!;
+    const [beforeCol, afterCol] = feed.querySelectorAll<HTMLElement>(".diff-split-column");
+    const beforeCode = beforeCol.querySelector<HTMLElement>(".diff-code")!;
+    const afterCode = afterCol.querySelector<HTMLElement>(".diff-code")!;
+    const commentBody = feed.querySelector<HTMLElement>(".comment-body")!;
+    const menu = feed.querySelector<HTMLElement>("[popover]")!;
+    menu.showPopover = vi.fn();
+    menu.hidePopover = vi.fn();
+
+    // Selecting in before column locks selection to before side and disables comment thread selection
+    beforeCode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(flow.dataset.selectingSide).toBe("before");
+    expect("selectingCode" in flow.dataset).toBe(true);
+    expect("draggingCode" in flow.dataset).toBe(true);
+
+    // Window blur or native dragstart releases the drag lock so overlays stay clickable
+    window.dispatchEvent(new Event("blur"));
+    expect("draggingCode" in flow.dataset).toBe(false);
+
+    beforeCode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect("draggingCode" in flow.dataset).toBe(true);
+    window.dispatchEvent(new Event("dragstart"));
+    expect("draggingCode" in flow.dataset).toBe(false);
+
+    // Selecting in comment thread unlocks comment selection
+    commentBody.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect("selectingCode" in flow.dataset).toBe(false);
+
+    // Dragging in after column and releasing mouse outside .diff-surface still opens the menu
+    afterCode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(flow.dataset.selectingSide).toBe("after");
+    expect("selectingCode" in flow.dataset).toBe(true);
+    expect("draggingCode" in flow.dataset).toBe(true);
+
+    const text = afterCode.querySelector("span")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 3);
+    range.getBoundingClientRect = () => ({
+      top: 220, bottom: 240, left: 200, right: 260, width: 60, height: 20,
+      x: 200, y: 220, toJSON: () => ({}),
+    });
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 900, clientY: 500 }));
+    expect("draggingCode" in flow.dataset).toBe(false);
+    await waitForSelectionMenu();
+
+    expect(menu.showPopover).toHaveBeenCalledTimes(1);
+    expect(menu.dataset.placement).toBe("above");
+    expect(menu.style.getPropertyValue("--x")).toBe("230px");
+    expect(menu.style.getPropertyValue("--y")).toBe("220px");
+    expect(afterCode.closest(".diff-split-cell")!.classList.contains("diff-line-selected")).toBe(true);
+    expect(beforeCode.closest(".diff-split-cell")!.classList.contains("diff-line-selected")).toBe(false);
+
+    // Scrolling the feed dismisses an untouched selection popover
+    feed.dispatchEvent(new Event("scroll"));
+    expect(menu.hidePopover).toHaveBeenCalledTimes(1);
+
+    // When near top of viewport, popover flips below; once composer is focused, scroll does not dismiss it
+    range.getBoundingClientRect = () => ({
+      top: 20, bottom: 40, left: 200, right: 260, width: 60, height: 20,
+      x: 200, y: 20, toJSON: () => ({}),
+    });
+    afterCode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    await waitForSelectionMenu();
+    expect(menu.dataset.placement).toBe("below");
+    expect(menu.style.getPropertyValue("--y")).toBe("40px");
+    expect(menu.querySelector(".selection-loc")?.textContent).toBeTruthy();
+
+    menu.querySelector("textarea")!.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    feed.dispatchEvent(new Event("scroll"));
+    expect(menu.hidePopover).toHaveBeenCalledTimes(1);
+  } finally {
+    window.getSelection()!.removeAllRanges();
+    app.unmount();
+    feed.remove();
+  }
+});
+
+it("merges adjacent gaps and collapsed imports into one row with a single expand button", async () => {
+  const detail = exampleDetail();
+  detail.hunks = [
+    {
+      id: "hunk-0",
+      header: "@@ -3,4 +3,3 @@",
+      oldStart: 3, oldCount: 4, newStart: 3, newCount: 3,
+      isImportBlock: true,
+      contextHeader: "<script setup lang=\"ts\">",
+      gapBefore: { id: "gap-before-0", oldStart: 1, oldEnd: 2, newStart: 1, newEnd: 2, lineCount: 2 },
+      lines: [
+        { kind: "context", oldLineNumber: 3, newLineNumber: 3, text: "import {", spans: [], moveArrow: null },
+        { kind: "deleted", oldLineNumber: 4, newLineNumber: null, text: "  onMounted,", spans: [], moveArrow: null },
+        { kind: "context", oldLineNumber: 5, newLineNumber: 4, text: "} from 'vue';", spans: [], moveArrow: null },
+      ],
+    },
+    {
+      id: "hunk-1",
+      header: "@@ -30,2 +29,3 @@",
+      oldStart: 30, oldCount: 2, newStart: 29, newCount: 3,
+      isImportBlock: true,
+      contextHeader: "<script setup lang=\"ts\">",
+      gapBefore: { id: "gap-before-1", oldStart: 7, oldEnd: 29, newStart: 6, newEnd: 28, lineCount: 23 },
+      lines: [
+        { kind: "context", oldLineNumber: 30, newLineNumber: 29, text: "} from '../types/ipc';", spans: [], moveArrow: null },
+        { kind: "added", oldLineNumber: null, newLineNumber: 30, text: "import { x } from './x';", spans: [], moveArrow: null },
+        { kind: "context", oldLineNumber: 31, newLineNumber: 31, text: "import { y } from './y';", spans: [], moveArrow: null },
+      ],
+    },
+    {
+      id: "hunk-2",
+      header: "@@ -42,1 +42,1 @@",
+      oldStart: 42, oldCount: 1, newStart: 42, newCount: 1,
+      isImportBlock: false,
+      contextHeader: "<script setup lang=\"ts\">",
+      gapBefore: { id: "gap-before-2", oldStart: 32, oldEnd: 41, newStart: 32, newEnd: 41, lineCount: 10 },
+      lines: [
+        { kind: "added", oldLineNumber: null, newLineNumber: 42, text: "const emit = defineEmits();", spans: [], moveArrow: null },
+      ],
+    },
+  ];
+
+  const container = document.createElement("div");
+  const app = createApp(() => h(CodeDiffView, {
+    detail, viewMode: "unified", wordWrap: true, collapseImports: true, comments: [], shikiTheme: "dark-plus",
+  }));
+  app.mount(container);
+  try {
+    const gapRows = container.querySelectorAll(".diff-gap-row");
+    expect(gapRows).toHaveLength(1);
+    expect(gapRows[0].classList.contains("diff-hunk-header")).toBe(true);
+    expect(gapRows[0].querySelectorAll("button")).toHaveLength(1);
+    expect(gapRows[0].querySelector(".stat-add")?.textContent).toBe("+1");
+    expect(gapRows[0].querySelector(".stat-del")?.textContent).toBe("−1");
+    expect(gapRows[0].querySelector(".gap-imports-lines")?.textContent).toContain("41");
+    expect(gapRows[0].querySelector(".hunk-context")?.textContent?.trim()).toBe("<script setup lang=\"ts\">");
+
+    // Clicking the single expand button expands both import hunks and restores all surrounding gaps
+    gapRows[0].querySelector<HTMLButtonElement>(".gap-imports-btn")!.click();
+    await nextTick();
+    expect(container.querySelector(".gap-imports-btn")).toBeNull();
+    expect(container.textContent).toContain("onMounted,");
+    expect(container.textContent).toContain("import { x } from './x';");
+    const restoredGapLabels = Array.from(
+      container.querySelectorAll(".diff-gap-row .gap-controls button:first-child"),
+      (btn) => btn.textContent?.trim(),
+    );
+    expect(restoredGapLabels).toEqual(["2", "23", "10"]);
+  } finally {
+    app.unmount();
+  }
+});

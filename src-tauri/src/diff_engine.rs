@@ -1263,8 +1263,12 @@ pub fn compute_file_diff(
             .and_then(|l| l.new_line_number)
             .map(|n| n.saturating_sub(1))
             .unwrap_or(new_start);
-        let context_header =
-            find_enclosing_definition(omnidiff_result.as_ref(), &after_lines, target_row);
+        let context_header = find_enclosing_definition(
+            omnidiff_result.as_ref(),
+            &after_lines,
+            &after_import_mask,
+            target_row,
+        );
 
         hunks.push(DiffHunk {
             id: format!("hunk-{hunk_idx}"),
@@ -1369,6 +1373,7 @@ const HEADING_PREFIXES: &[&str] = &[
 fn find_enclosing_definition(
     omnidiff: Option<&Diff>,
     after_lines: &[&str],
+    after_import_mask: &[bool],
     target_row: usize,
 ) -> Option<String> {
     if let Some(od) = omnidiff
@@ -1394,6 +1399,9 @@ fn find_enclosing_definition(
     }
     let start_idx = target_row.min(after_lines.len() - 1);
     for idx in (0..=start_idx).rev() {
+        if after_import_mask.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
         let trimmed = after_lines[idx].trim();
         if !trimmed.is_empty() && HEADING_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
             return Some(truncate_chars(trimmed, 72));
@@ -1862,6 +1870,29 @@ mod tests {
             1_048_576,
         );
         assert_eq!(md_detail.hunks[0].context_header.as_deref(), Some("# Intro"));
+
+        // Fallback on Vue skips `type ...` lines inside multiline imports
+        let vue_before = b"<script setup lang=\"ts\">\nimport {\n  foo,\n  type RenderedSegment,\n} from './mod';\nconst a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst emit = old();\n</script>\n";
+        let vue_after = b"<script setup lang=\"ts\">\nimport {\n  foo,\n  type RenderedSegment,\n} from './mod';\nconst a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst emit = next();\n</script>\n";
+        let vue_detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "src/Example.vue",
+            vue_before,
+            vue_after,
+            DiffEngineMode::Line,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(
+            vue_detail.hunks[0].context_header.as_deref(),
+            Some("<script setup lang=\"ts\">")
+        );
     }
 
     #[test]

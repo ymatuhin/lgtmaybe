@@ -228,6 +228,37 @@ fn resolve_antigravity_args(model: Option<&str>, effort: Option<&str>) -> (Vec<S
     (args, label)
 }
 
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn codex_effort_supported(model: Option<&str>, effort: &str) -> bool {
+    match effort {
+        "persistent" => model == Some("gpt-6.3-astra"),
+        "ultra" => !model.is_some_and(|m| m.ends_with("-luna")),
+        _ => true,
+    }
+}
+
+pub fn resolve_explain_cli_settings(settings: &AiCliSettings) -> AiCliSettings {
+    let mut effective = settings.clone();
+    effective.model = non_empty_trimmed(settings.explain_model.as_deref())
+        .or_else(|| non_empty_trimmed(settings.model.as_deref()))
+        .map(str::to_string);
+    effective.effort = non_empty_trimmed(settings.explain_effort.as_deref())
+        .or_else(|| non_empty_trimmed(settings.effort.as_deref()))
+        .map(str::to_string);
+
+    let codex_model = non_empty_trimmed(settings.codex_explain_model.as_deref())
+        .or_else(|| non_empty_trimmed(settings.codex_model.as_deref()));
+    let codex_effort = non_empty_trimmed(settings.codex_explain_effort.as_deref())
+        .or_else(|| non_empty_trimmed(settings.codex_effort.as_deref()))
+        .filter(|eff| codex_effort_supported(codex_model, eff));
+    effective.codex_model = codex_model.map(str::to_string);
+    effective.codex_effort = codex_effort.map(str::to_string);
+    effective
+}
+
 pub fn resolve_cli_invocation(settings: &AiCliSettings, prompt: &str) -> Result<(String, Vec<String>, Option<String>, String), String> {
     match settings.preset {
         AiCliPreset::Claude => Ok((
@@ -365,9 +396,11 @@ pub fn build_explain_prompt(
     diff_excerpt: &str,
     start_line: Option<usize>,
     end_line: Option<usize>,
+    question: Option<&str>,
     locale: UiLocale,
 ) -> String {
     let trimmed_diff = truncate_utf8_bytes(diff_excerpt, 24_000);
+    let question = question.map(str::trim).filter(|q| !q.is_empty());
     match locale {
         UiLocale::Ru => {
             let location = match (start_line, end_line) {
@@ -380,12 +413,19 @@ pub fn build_explain_prompt(
             } else {
                 ""
             };
+            let task = match question {
+                Some(q) => format!(
+                    "Кратко ответь на вопрос о выделенном фрагменте на русском языке в Markdown.\n{q}"
+                ),
+                None => "Кратко и по делу объясни на русском (в Markdown, 3–6 пунктов):\n\
+1. Что именно изменилось и зачем.\n\
+2. На какие потенциальные риски, баги или граничные случаи стоит обратить внимание."
+                    .to_string(),
+            };
             format!(
                 "Ты помогаешь разработчику быстро провести код-ревью.\n\
 Не вызывай инструменты и не читай файлы с диска — анализируй только приведённый ниже фрагмент.\n\
-Кратко и по делу объясни на русском (в Markdown, 3–6 пунктов):\n\
-1. Что именно изменилось и зачем.\n\
-2. На какие потенциальные риски, баги или граничные случаи стоит обратить внимание.\n\n\
+{task}\n\n\
 Цель: {location}\n\n\
 ```diff\n\
 {trimmed_diff}{truncated_note}\n\
@@ -403,12 +443,19 @@ pub fn build_explain_prompt(
             } else {
                 ""
             };
+            let task = match question {
+                Some(q) => format!(
+                    "Answer the question about the selected excerpt concisely in English using Markdown.\n{q}"
+                ),
+                None => "Explain concisely in English (in Markdown, 3–6 bullet points):\n\
+1. What changed and why.\n\
+2. Potential risks, bugs, or edge cases to watch out for."
+                    .to_string(),
+            };
             format!(
                 "You are helping a developer perform a fast code review.\n\
 Do not call tools or read files from disk — analyze only the snippet below.\n\
-Explain concisely in English (in Markdown, 3–6 bullet points):\n\
-1. What changed and why.\n\
-2. Potential risks, bugs, or edge cases to watch out for.\n\n\
+{task}\n\n\
 Target: {location}\n\n\
 ```diff\n\
 {trimmed_diff}{truncated_note}\n\
@@ -485,7 +532,8 @@ pub async fn run_ai_cli_explain(
     prompt: &str,
     repo_root: &Path,
 ) -> Result<AiExplainResult, String> {
-    let (stdout, preset_name) = run_ai_cli_raw(settings, prompt, repo_root).await?;
+    let effective = resolve_explain_cli_settings(settings);
+    let (stdout, preset_name) = run_ai_cli_raw(&effective, prompt, repo_root).await?;
     if stdout.is_empty() {
         return Err("AI CLI returned an empty explanation".to_string());
     }
@@ -640,12 +688,99 @@ mod tests {
     }
 
     #[test]
+    fn resolves_explain_overrides_and_inherits_main_settings() {
+        let mut settings = AiCliSettings {
+            preset: AiCliPreset::Antigravity,
+            model: Some("gemini-4-neon".into()),
+            effort: Some("xhigh".into()),
+            codex_model: Some("gpt-6.3-astra".into()),
+            codex_effort: Some("persistent".into()),
+            ..Default::default()
+        };
+
+        // Inherits main model and effort when explain overrides are unset
+        let (_, args, _, label) =
+            resolve_cli_invocation(&resolve_explain_cli_settings(&settings), "q").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-4-neon-xhigh", "-p", "q"]
+        );
+        assert_eq!(label, "Antigravity (gemini-4-neon-xhigh)");
+
+        // Overriding only model to carbon clamps inherited xhigh to high
+        settings.explain_model = Some("gemini-4-carbon".into());
+        let (_, args, _, _) =
+            resolve_cli_invocation(&resolve_explain_cli_settings(&settings), "q").unwrap();
+        assert_eq!(
+            args,
+            vec!["--disable-slash-commands", "--model", "gemini-4-carbon-high", "-p", "q"]
+        );
+
+        // Overriding effort applies to explain only; grouping still uses main settings
+        settings.explain_effort = Some("low".into());
+        let (_, explain_args, _, _) =
+            resolve_cli_invocation(&resolve_explain_cli_settings(&settings), "q").unwrap();
+        let (_, grouping_args, _, _) = resolve_cli_invocation(&settings, "g").unwrap();
+        assert_eq!(
+            explain_args,
+            vec!["--disable-slash-commands", "--model", "gemini-4-carbon-low", "-p", "q"]
+        );
+        assert_eq!(
+            grouping_args,
+            vec!["--disable-slash-commands", "--model", "gemini-4-neon-xhigh", "-p", "g"]
+        );
+
+        // Codex inherits main codex settings, drops incompatible inherited persistent on luna
+        settings.preset = AiCliPreset::Codex;
+        let (_, args, _, _) =
+            resolve_cli_invocation(&resolve_explain_cli_settings(&settings), "q").unwrap();
+        assert_eq!(args, vec!["exec", "--model", "gpt-6.3-astra", "--effort", "persistent", "-"]);
+
+        settings.codex_explain_model = Some("gpt-6-luna".into());
+        let (_, args, _, _) =
+            resolve_cli_invocation(&resolve_explain_cli_settings(&settings), "q").unwrap();
+        assert_eq!(args, vec!["exec", "--model", "gpt-6-luna", "-"]);
+
+        settings.codex_explain_effort = Some("low".into());
+        let (_, args, _, label) =
+            resolve_cli_invocation(&resolve_explain_cli_settings(&settings), "q").unwrap();
+        assert_eq!(args, vec!["exec", "--model", "gpt-6-luna", "--effort", "low", "-"]);
+        assert_eq!(label, "Codex (codex exec --model gpt-6-luna --effort low)");
+    }
+
+    #[test]
+    fn answers_the_question_instead_of_requesting_a_general_review() {
+        let prompt = build_explain_prompt(
+            "app.ts",
+            "+foo()",
+            Some(2),
+            Some(2),
+            Some("Why foo?"),
+            UiLocale::En,
+        );
+        assert!(prompt.contains("Why foo?"));
+        assert!(prompt.contains("+foo()"));
+        assert!(!prompt.contains("What changed and why"));
+
+        let blank_question = build_explain_prompt(
+            "app.ts",
+            "+foo()",
+            Some(2),
+            Some(2),
+            Some("   "),
+            UiLocale::En,
+        );
+        assert!(blank_question.contains("What changed and why"));
+    }
+
+    #[test]
     fn builds_explain_prompt_with_location_and_utf8_safe_truncation() {
         let prompt_ru = build_explain_prompt(
             "src/app.ts",
             "+const x = 1;\n",
             Some(10),
             Some(15),
+            None,
             UiLocale::Ru,
         );
         assert!(prompt_ru.contains("src/app.ts (строки 10–15)"));
@@ -656,16 +791,17 @@ mod tests {
             "+const x = 1;\n",
             Some(10),
             Some(15),
+            None,
             UiLocale::En,
         );
         assert!(prompt_en.contains("src/app.ts (lines 10–15)"));
         assert!(prompt_en.contains("Explain concisely in English"));
 
         let big = "Ж".repeat(20_000);
-        let truncated_ru = build_explain_prompt("src/big.ts", &big, None, None, UiLocale::Ru);
+        let truncated_ru = build_explain_prompt("src/big.ts", &big, None, None, None, UiLocale::Ru);
         assert!(truncated_ru.contains("усечён до 24 КБ"));
 
-        let truncated_en = build_explain_prompt("src/big.ts", &big, None, None, UiLocale::En);
+        let truncated_en = build_explain_prompt("src/big.ts", &big, None, None, None, UiLocale::En);
         assert!(truncated_en.contains("Diff truncated to 24 KB"));
     }
 }

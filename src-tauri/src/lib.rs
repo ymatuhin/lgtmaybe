@@ -1175,6 +1175,7 @@ async fn run_ai_explain(
     start_line: Option<usize>,
     end_line: Option<usize>,
     snippet: Option<String>,
+    question: Option<String>,
     locale: Option<UiLocale>,
 ) -> Result<AiExplainResult, String> {
     let settings = state.storage.load_settings();
@@ -1204,6 +1205,7 @@ async fn run_ai_explain(
             &excerpt,
             start_line,
             end_line,
+            question.as_deref(),
             effective_locale,
         ))
     })

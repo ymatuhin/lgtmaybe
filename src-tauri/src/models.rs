@@ -490,6 +490,14 @@ pub struct AiCliSettings {
     #[serde(default)]
     pub codex_effort: Option<String>,
     #[serde(default)]
+    pub explain_model: Option<String>,
+    #[serde(default)]
+    pub explain_effort: Option<String>,
+    #[serde(default)]
+    pub codex_explain_model: Option<String>,
+    #[serde(default)]
+    pub codex_explain_effort: Option<String>,
+    #[serde(default)]
     pub include_full_diff: bool,
     #[serde(default)]
     pub auto_run_on_load: bool,
@@ -505,6 +513,10 @@ impl Default for AiCliSettings {
             effort: None,
             codex_model: None,
             codex_effort: None,
+            explain_model: None,
+            explain_effort: None,
+            codex_explain_model: None,
+            codex_explain_effort: None,
             include_full_diff: false,
             auto_run_on_load: false,
         }

@@ -254,6 +254,10 @@ mod tests {
         settings.preview_by_file_type.insert("svg".into(), false);
         settings.ai_cli.model = Some("gemini-helium".into());
         settings.ai_cli.effort = Some("low".into());
+        settings.ai_cli.explain_model = Some("gemini-4-neon".into());
+        settings.ai_cli.explain_effort = Some("high".into());
+        settings.ai_cli.codex_explain_model = Some("gpt-6-luna".into());
+        settings.ai_cli.codex_explain_effort = Some("medium".into());
         settings.ai_cli.include_full_diff = true;
         settings.ai_cli.auto_run_on_load = true;
         storage.save_settings(&settings).unwrap();
@@ -271,6 +275,10 @@ mod tests {
         assert_eq!(reloaded.preview_by_file_type.get("svg"), Some(&false));
         assert_eq!(reloaded.ai_cli.model.as_deref(), Some("gemini-helium"));
         assert_eq!(reloaded.ai_cli.effort.as_deref(), Some("low"));
+        assert_eq!(reloaded.ai_cli.explain_model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(reloaded.ai_cli.explain_effort.as_deref(), Some("high"));
+        assert_eq!(reloaded.ai_cli.codex_explain_model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(reloaded.ai_cli.codex_explain_effort.as_deref(), Some("medium"));
         assert!(reloaded.ai_cli.include_full_diff);
         assert!(reloaded.ai_cli.auto_run_on_load);
 
@@ -335,6 +343,10 @@ mod tests {
         assert_eq!(loaded.editor.preset, crate::models::EditorPreset::Cursor);
         assert!(loaded.ai_cli.model.is_none());
         assert!(loaded.ai_cli.effort.is_none());
+        assert!(loaded.ai_cli.explain_model.is_none());
+        assert!(loaded.ai_cli.explain_effort.is_none());
+        assert!(loaded.ai_cli.codex_explain_model.is_none());
+        assert!(loaded.ai_cli.codex_explain_effort.is_none());
         assert!(!loaded.ai_cli.include_full_diff);
         assert!(!loaded.ai_cli.auto_run_on_load);
         assert_eq!(

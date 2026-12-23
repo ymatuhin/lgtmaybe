@@ -245,6 +245,7 @@ export async function runAiExplain(params: {
   startLine?: number | null;
   endLine?: number | null;
   snippet?: string | null;
+  question?: string | null;
   locale?: UiLocale;
 }): Promise<AiExplainResult> {
   return invoke<AiExplainResult>("run_ai_explain", {
@@ -254,6 +255,7 @@ export async function runAiExplain(params: {
     startLine: params.startLine ?? null,
     endLine: params.endLine ?? null,
     snippet: params.snippet ?? null,
+    question: params.question ?? null,
     locale: params.locale ?? null,
   });
 }
