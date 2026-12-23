@@ -73,6 +73,7 @@ describe("mergeSyntaxAndDiffSpans", () => {
   it("checks supported syntax languages and cache lookups", () => {
     expect(isSupportedSyntaxLanguage("vue")).toBe(true);
     expect(isSupportedSyntaxLanguage("typescript")).toBe(true);
+    expect(isSupportedSyntaxLanguage("liquid")).toBe(true);
     expect(isSupportedSyntaxLanguage("text")).toBe(false);
     expect(getCachedHighlightLines("missing-key", "vue", "one-dark-pro")).toBeNull();
   });

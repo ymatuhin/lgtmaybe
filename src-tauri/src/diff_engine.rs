@@ -159,6 +159,7 @@ pub struct CachedSummary {
     pub is_minified: bool,
     pub before_line_count: usize,
     pub after_line_count: usize,
+    pub change_badge: Option<crate::models::ChangeBadge>,
     pub mechanical: Option<MechanicalSummary>,
     pub changed_definitions: Vec<ChangedDefinitionSummary>,
     pub is_ast_settled: bool,
@@ -434,37 +435,121 @@ pub fn byte_col_to_utf16(line: &str, byte_col: usize) -> usize {
 }
 
 pub fn detect_language_slug(path: &str) -> String {
-    let ext = Path::new(path)
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "dockerfile" => return "docker".into(),
+        name if name.starts_with("dockerfile.") => return "docker".into(),
+        "makefile" => return "make".into(),
+        "cmakelists.txt" => return "cmake".into(),
+        "justfile" | ".justfile" => return "just".into(),
+        "codeowners" => return "codeowners".into(),
+        "nginx.conf" => return "nginx".into(),
+        ".envrc" | ".bashrc" | ".zshrc" => return "bash".into(),
+        ".env" => return "dotenv".into(),
+        name if name.starts_with(".env.") => return "dotenv".into(),
+        name if name.ends_with(".blade.php") => return "blade".into(),
+        _ => {}
+    }
+
+    let ext = Path::new(&name)
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
+        .unwrap_or_default();
+    match ext {
         "ts" | "mts" | "cts" => "typescript",
         "tsx" => "tsx",
         "js" | "mjs" | "cjs" => "javascript",
         "jsx" => "jsx",
         "vue" => "vue",
+        "svelte" => "svelte",
+        "astro" => "astro",
         "rs" => "rust",
         "py" => "python",
         "go" => "go",
         "java" => "java",
         "kt" | "kts" => "kotlin",
         "swift" => "swift",
+        "lua" => "lua",
+        "dart" => "dart",
+        "scala" => "scala",
+        "ex" | "exs" => "elixir",
+        "zig" => "zig",
+        "hs" => "haskell",
+        "clj" | "cljs" | "cljc" => "clojure",
+        "erl" | "hrl" => "erlang",
+        "fs" | "fsx" | "fsi" => "fsharp",
+        "groovy" => "groovy",
+        "r" => "r",
+        "jl" => "julia",
+        "pl" | "pm" => "perl",
+        "m" => "objective-c",
+        "mm" => "objective-cpp",
+        "sol" => "solidity",
+        "gd" => "gdscript",
+        "glsl" => "glsl",
+        "wgsl" => "wgsl",
         "c" | "h" => "c",
         "cc" | "cpp" | "cxx" | "hpp" => "cpp",
         "cs" => "csharp",
-        "rb" => "ruby",
+        "rb" | "gemspec" | "rake" => "ruby",
         "php" => "php",
         "html" | "htm" => "html",
+        "liquid" => "liquid",
+        "pug" => "pug",
+        "twig" => "twig",
+        "hbs" => "handlebars",
+        "jinja" | "j2" => "jinja",
+        "haml" => "haml",
+        "erb" => "erb",
+        "razor" | "cshtml" => "razor",
         "css" => "css",
         "scss" => "scss",
+        "less" => "less",
+        "sass" => "sass",
+        "styl" => "stylus",
+        "pcss" => "postcss",
         "json" => "json",
+        "jsonc" => "jsonc",
+        "json5" => "json5",
+        "jsonl" => "jsonl",
+        "csv" => "csv",
+        "tsv" => "tsv",
+        "ini" => "ini",
+        "hcl" => "hcl",
+        "nix" => "nix",
+        "bicep" => "bicep",
+        "hjson" => "hjson",
+        "jsonnet" => "jsonnet",
+        "cmake" => "cmake",
+        "http" | "rest" => "http",
+        "log" => "log",
+        "env" => "dotenv",
         "yaml" | "yml" => "yaml",
         "toml" => "toml",
         "md" | "markdown" => "markdown",
+        "mdx" => "mdx",
+        "mermaid" | "mmd" => "mermaid",
+        "adoc" | "asciidoc" => "asciidoc",
+        "rst" => "rst",
+        "tex" => "latex",
+        "typ" => "typst",
+        "po" | "pot" => "po",
         "sh" | "bash" | "zsh" => "bash",
+        "fish" => "fish",
+        "ps1" | "psm1" | "psd1" => "powershell",
+        "bat" | "cmd" => "bat",
+        "nu" => "nushell",
+        "awk" => "awk",
         "sql" => "sql",
+        "graphql" | "gql" => "graphql",
+        "prisma" => "prisma",
+        "proto" => "proto",
+        "tf" | "tfvars" => "terraform",
+        "diff" | "patch" => "diff",
         "xml" | "svg" => "xml",
         _ => "text",
     }
@@ -501,6 +586,7 @@ fn analyze_file_summary_fast(
             is_minified: false,
             before_line_count: 0,
             after_line_count: 0,
+            change_badge: None,
             mechanical: if status == FileStatus::Renamed && before == after {
                 Some(MechanicalSummary::pure_file_rename(old_path.unwrap_or(path), path))
             } else {
@@ -559,6 +645,7 @@ fn analyze_file_summary_fast(
         is_minified: minified,
         before_line_count,
         after_line_count,
+        change_badge: None,
         mechanical,
         changed_definitions: Vec::new(),
         is_ast_settled,
@@ -577,6 +664,7 @@ fn enrich_summary_with_omnidiff(
     let mech = classify_mechanical(status, old_path, path, before_text, after_text, diff);
     let defs = extract_changed_definitions(diff);
     CachedSummary {
+        change_badge: crate::change_badge::classify_change(path, before_text, after_text, diff),
         mechanical: mech,
         changed_definitions: defs,
         is_ast_settled: true,
@@ -1506,6 +1594,39 @@ pub fn load_context_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_syntax_by_filename_and_extension() {
+        for (path, expected) in [
+            ("deploy/Dockerfile", "docker"),
+            ("deploy/Dockerfile.dev", "docker"),
+            ("DockerfileBackup", "text"),
+            ("src/CMakeLists.txt", "cmake"),
+            (".github/CODEOWNERS", "codeowners"),
+            ("Justfile", "just"),
+            ("etc/nginx.conf", "nginx"),
+            ("views/page.blade.php", "blade"),
+            ("blade.php", "php"),
+            (".envrc", "bash"),
+            (".bashrc", "bash"),
+            (".zshrc", "bash"),
+            ("dev.tfvars", "terraform"),
+            ("app.gemspec", "ruby"),
+            ("tasks/build.rake", "ruby"),
+            ("analysis.R", "r"),
+            ("Makefile", "make"),
+            ("app/.env", "dotenv"),
+            (".env.local", "dotenv"),
+            ("config.env", "dotenv"),
+            (".environment", "text"),
+            ("query.GQL", "graphql"),
+            ("template.j2", "jinja"),
+            ("fix.patch", "diff"),
+            ("script.exs", "elixir"),
+        ] {
+            assert_eq!(detect_language_slug(path), expected, "{path}");
+        }
+    }
 
     #[test]
     fn catch_omnidiff_panic_turns_panic_into_none() {

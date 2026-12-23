@@ -86,6 +86,13 @@ export interface ChangedDefinitionSummary {
 
 export type ReviewStatus = "unreviewed" | "reviewed" | "updated";
 
+export type ChangeBadge =
+  | "stylesOnly"
+  | "templateOnly"
+  | "movesOnly"
+  | "versionsOnly"
+  | "newDependency";
+
 export interface DiffFileEntry {
   path: string;
   oldPath: string | null;
@@ -101,6 +108,7 @@ export interface DiffFileEntry {
   beforeLineCount: number;
   afterLineCount: number;
   contentHash: string;
+  changeBadge?: ChangeBadge | null;
   mechanical: MechanicalSummary | null;
   autoAccepted: boolean;
   autoAcceptRuleName: string | null;
@@ -275,6 +283,7 @@ export interface DiffEntriesResponse {
 export interface EntryAstSummaryUpdate {
   path: string;
   contentHash: string;
+  changeBadge?: ChangeBadge | null;
   mechanical: MechanicalSummary | null;
   changedDefinitions: ChangedDefinitionSummary[];
 }
@@ -304,6 +313,8 @@ export interface AiCliSettings {
   delivery: PromptDelivery;
   model?: string | null;
   effort?: AiReasoningEffort | null;
+  codexModel?: string | null;
+  codexEffort?: AiReasoningEffort | "max" | "ultra" | "persistent" | null;
   includeFullDiff: boolean;
   autoRunOnLoad: boolean;
 }

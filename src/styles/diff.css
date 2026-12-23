@@ -9,14 +9,36 @@
 
 .diff-surface.is-nowrap {
   overflow-x: auto;
+  container-type: inline-size;
 }
 
 .diff-surface.is-nowrap .diff-row-unified {
   min-width: max-content;
 }
 
-.diff-surface.is-nowrap .diff-split-cell {
-  overflow-x: auto;
+.diff-surface.is-nowrap .diff-split-column {
+  position: sticky;
+  left: 0;
+  grid-column: 1;
+  grid-template-columns: minmax(max-content, 1fr);
+  /* Let both columns contribute their full text width to the scroll range. */
+  width: min(100%, 50cqw);
+  overflow: clip;
+}
+
+.diff-surface.is-nowrap .diff-split-column:nth-child(2) {
+  translate: 50cqw;
+}
+
+.diff-split-content {
+  display: contents;
+}
+
+.diff-surface.is-nowrap .diff-split-content {
+  display: grid;
+  grid-row: 1 / -1;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .diff-surface.is-nowrap .diff-code {
@@ -79,10 +101,12 @@
   padding-right: 12px;
 }
 
-.diff-row-split {
+.diff-split-column {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  min-height: calc(var(--font-code-size) * var(--font-code-line-height));
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
 
 .diff-split-cell {
@@ -94,8 +118,22 @@
   padding-right: 8px;
 }
 
-.diff-split-cell:first-child {
-  border-right: 1px solid var(--border-subtle);
+.diff-split-column:first-child {
+  grid-column: 1;
+}
+
+.diff-split-column:first-child::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.diff-split-column:nth-child(2) {
+  grid-column: 2;
 }
 
 .diff-split-empty {

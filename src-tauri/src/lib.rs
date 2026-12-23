@@ -1,5 +1,7 @@
 pub mod ai_grouping;
 pub mod auto_accept;
+mod change_badge;
+mod cli;
 pub mod classifier;
 pub mod diff_engine;
 pub mod git;
@@ -292,7 +294,33 @@ fn settings_menu_label(locale: UiLocale) -> &'static str {
     }
 }
 
-fn update_settings_menu_label(app: &AppHandle, locale: UiLocale) {
+#[cfg(target_os = "macos")]
+fn update_about_menu_item(
+    app: &AppHandle,
+    submenu: &tauri::menu::Submenu<tauri::Wry>,
+    locale: UiLocale,
+) -> tauri::Result<()> {
+    let description = match locale {
+        UiLocale::Ru => "Проверяйте правки ИИ-агента в Git и собирайте замечания в один промпт.",
+        UiLocale::En => {
+            "Review Git changes made by AI agents and turn your comments into a single prompt."
+        }
+    };
+    let package = app.package_info();
+    let metadata = tauri::menu::AboutMetadata {
+        name: Some(package.name.clone()),
+        version: Some(package.version.to_string()),
+        credits: Some(description.into()),
+        ..Default::default()
+    };
+    let about = PredefinedMenuItem::about(app, None, Some(metadata))?;
+    // Tauri places About first in the macOS application menu.
+    submenu.insert(&about, 0)?;
+    submenu.remove_at(1)?;
+    Ok(())
+}
+
+fn update_menu_locale(app: &AppHandle, locale: UiLocale) {
     let Some(menu) = app.menu() else {
         return;
     };
@@ -304,6 +332,8 @@ fn update_settings_menu_label(app: &AppHandle, locale: UiLocale) {
             && let Some(MenuItemKind::MenuItem(item)) = submenu.get(MENU_OPEN_SETTINGS_ID)
         {
             let _ = item.set_text(settings_menu_label(locale));
+            #[cfg(target_os = "macos")]
+            let _ = update_about_menu_item(app, &submenu, locale);
             break;
         }
     }
@@ -311,7 +341,7 @@ fn update_settings_menu_label(app: &AppHandle, locale: UiLocale) {
 
 #[tauri::command]
 fn sync_app_locale(app: AppHandle, locale: UiLocale) {
-    update_settings_menu_label(&app, locale);
+    update_menu_locale(&app, locale);
 }
 
 #[tauri::command]
@@ -344,7 +374,7 @@ fn save_settings(
     state.storage.save_settings(&settings)?;
     apply_zoom_to_all_windows(&app, settings.ui_zoom_percent);
     if settings.language != LanguagePreference::System {
-        update_settings_menu_label(&app, resolve_backend_locale(settings.language));
+        update_menu_locale(&app, resolve_backend_locale(settings.language));
     }
     Ok(settings)
 }
@@ -537,6 +567,7 @@ async fn load_diff_entries(
                     before_line_count: summary.before_line_count,
                     after_line_count: summary.after_line_count,
                     content_hash: after_hash,
+                    change_badge: summary.change_badge,
                     mechanical: summary.mechanical.clone(),
                     auto_accepted: resolved.auto_accepted,
                     auto_accept_rule_id: accepted_rule.map(|rule| rule.id.clone()),
@@ -677,10 +708,14 @@ async fn load_diff_entries(
                             line_limit,
                             byte_limit,
                         );
-                        if summary.mechanical.is_some() || !summary.changed_definitions.is_empty() {
+                        if summary.change_badge.is_some()
+                            || summary.mechanical.is_some()
+                            || !summary.changed_definitions.is_empty()
+                        {
                             Some(EntryAstSummaryUpdate {
                                 path: raw.path.clone(),
                                 content_hash: after_hash,
+                                change_badge: summary.change_badge,
                                 mechanical: summary.mechanical.clone(),
                                 changed_definitions: summary.changed_definitions.clone(),
                             })
@@ -1312,7 +1347,7 @@ fn open_in_editor(
     let settings = state.storage.load_settings();
     let (program, args) = resolve_editor_invocation(&settings.editor, &abs_str, line)?;
 
-    std::process::Command::new(&program)
+    cli::command(&program)
         .args(&args)
         .current_dir(&repo_path)
         .spawn()
@@ -1462,7 +1497,7 @@ pub fn run() {
             let storage = Arc::new(Storage::new(data_dir).map_err(std::io::Error::other)?);
             let initial_settings = storage.load_settings();
             apply_zoom_to_all_windows(app.handle(), initial_settings.ui_zoom_percent);
-            update_settings_menu_label(
+            update_menu_locale(
                 app.handle(),
                 resolve_backend_locale(initial_settings.language),
             );
@@ -1543,6 +1578,7 @@ mod tests {
             before_line_count: 1,
             after_line_count: 2,
             content_hash: "h".to_string(),
+            change_badge: None,
             mechanical: None,
             auto_accepted: false,
             auto_accept_rule_name: None,

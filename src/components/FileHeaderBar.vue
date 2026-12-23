@@ -8,10 +8,12 @@ import {
 } from "../i18n";
 import type { DiffFileEntry, MechanicalCategory } from "../types/ipc";
 import { resolveFileIconUrl, type IconThemeMode } from "../utils/fileIcons";
+import { changeBadges, type ReplacementGroup } from "../utils/changeBadges";
 import { formatBytes } from "../utils/format";
 
 const props = defineProps<{
   entry: DiffFileEntry;
+  replacement?: ReplacementGroup;
   canShowSinceLastReview: boolean;
   isShowingSinceLastReview: boolean;
   commentCount: number;
@@ -29,6 +31,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   toggleReviewed: [];
+  acceptReplacement: [paths: string[]];
   toggleFileComments: [];
   toggleSinceLastReview: [];
   toggleCollapse: [];
@@ -118,8 +121,22 @@ function onHeaderClick(event: MouseEvent) {
         <span v-if="pathParts.dir" class="file-dir">{{ pathParts.dir }}</span>
       </span>
 
+      <span v-for="badge in changeBadges(entry)" :key="badge" class="badge">
+        {{ m.fileHeader.changeBadges[badge] }}
+      </span>
+
+      <button
+        v-if="replacement"
+        type="button"
+        class="badge badge-mechanical accept-replacement"
+        :title="replacement.title"
+        @click.stop="emit('acceptReplacement', replacement.paths)"
+      >
+        <span class="mono">{{ replacement.label }}</span>
+        {{ m.fileHeader.acceptReplacement(replacement.paths.length) }}
+      </button>
       <span
-        v-if="entry.mechanical"
+        v-else-if="entry.mechanical"
         class="badge badge-mechanical"
         :title="mechanicalHeadline"
       >
@@ -351,6 +368,18 @@ function onHeaderClick(event: MouseEvent) {
   gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
+}
+
+.accept-replacement {
+  cursor: pointer;
+}
+
+.accept-replacement:hover {
+  border-color: currentColor;
+}
+
+.accept-replacement span {
+  overflow-wrap: anywhere;
 }
 
 .file-header-right {

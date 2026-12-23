@@ -150,6 +150,16 @@ pub struct ChangedDefinitionSummary {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ChangeBadge {
+    StylesOnly,
+    TemplateOnly,
+    MovesOnly,
+    VersionsOnly,
+    NewDependency,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ReviewStatus {
     Unreviewed,
     Reviewed,
@@ -173,6 +183,7 @@ pub struct DiffFileEntry {
     pub before_line_count: usize,
     pub after_line_count: usize,
     pub content_hash: String,
+    pub change_badge: Option<ChangeBadge>,
     pub mechanical: Option<MechanicalSummary>,
     pub auto_accepted: bool,
     pub auto_accept_rule_id: Option<String>,
@@ -421,6 +432,7 @@ pub struct DiffEntriesResponse {
 pub struct EntryAstSummaryUpdate {
     pub path: String,
     pub content_hash: String,
+    pub change_badge: Option<ChangeBadge>,
     pub mechanical: Option<MechanicalSummary>,
     pub changed_definitions: Vec<ChangedDefinitionSummary>,
 }
@@ -474,6 +486,10 @@ pub struct AiCliSettings {
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
+    pub codex_model: Option<String>,
+    #[serde(default)]
+    pub codex_effort: Option<String>,
+    #[serde(default)]
     pub include_full_diff: bool,
     #[serde(default)]
     pub auto_run_on_load: bool,
@@ -487,6 +503,8 @@ impl Default for AiCliSettings {
             delivery: PromptDelivery::Stdin,
             model: None,
             effort: None,
+            codex_model: None,
+            codex_effort: None,
             include_full_diff: false,
             auto_run_on_load: false,
         }
@@ -644,7 +662,7 @@ pub struct AppSettings {
     pub word_wrap: bool,
     #[serde(default = "default_true")]
     pub left_panel_open: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub right_panel_open: bool,
     #[serde(default = "default_left_panel_width_px")]
     pub left_panel_width_px: u16,
@@ -701,7 +719,7 @@ impl Default for AppSettings {
             collapse_imports: false,
             word_wrap: true,
             left_panel_open: true,
-            right_panel_open: true,
+            right_panel_open: false,
             left_panel_width_px: DEFAULT_LEFT_PANEL_WIDTH_PX,
             right_panel_width_px: DEFAULT_RIGHT_PANEL_WIDTH_PX,
             preview_by_file_type: BTreeMap::new(),

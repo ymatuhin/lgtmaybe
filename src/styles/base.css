@@ -2,6 +2,21 @@
 *::before,
 *::after {
   box-sizing: border-box;
+  corner-shape: squircle;
+}
+
+/* Keep circles and pills round. */
+.spinner,
+.badge,
+.filter-help-btn,
+.stage-num,
+.filter-chip,
+.count-chip,
+.segment-chip,
+.stage-filter-pill,
+.symbol-pill,
+.move-arrow-pill {
+  corner-shape: round;
 }
 
 * {

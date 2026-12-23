@@ -11,94 +11,8 @@ pub struct CompiledAutoAcceptRule {
 }
 
 pub fn default_auto_accept_rules() -> Vec<AutoAcceptRule> {
-    vec![
-        AutoAcceptRule {
-            id: "default-lock-files".into(),
-            name: "Lock files".into(),
-            enabled: true,
-            glob_pattern: Some(
-                "{*.lock,package-lock.json,pnpm-lock.yaml,bun.lockb,go.sum,Package.resolved}".into(),
-            ),
-            mechanical_categories: vec![],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-generated-files".into(),
-            name: "Generated files".into(),
-            enabled: true,
-            glob_pattern: Some(
-                "{*.generated.*,*.gen.*,*.pb.go,*_pb2.py,*.min.js,*.min.css,**/dist/**}".into(),
-            ),
-            mechanical_categories: vec![],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-snapshots".into(),
-            name: "Snapshots".into(),
-            enabled: true,
-            glob_pattern: Some("{*.snap,**/__snapshots__/**}".into()),
-            mechanical_categories: vec![],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-tests".into(),
-            name: "Tests".into(),
-            enabled: true,
-            glob_pattern: Some("{*.test.*,*.spec.*,*_test.*,test_*.*,**/__tests__/**}".into()),
-            mechanical_categories: vec![],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-stories".into(),
-            name: "Stories".into(),
-            enabled: true,
-            glob_pattern: Some("{*.stories.*,*.story.*}".into()),
-            mechanical_categories: vec![],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-mocks".into(),
-            name: "Mocks".into(),
-            enabled: true,
-            glob_pattern: Some(
-                "{*.mock.*,*.mocks.*,*_mock.*,mock_*.*,mock.*,mocks.*,**/__mocks__/**,**/mocks/**,**/mock/**}".into(),
-            ),
-            mechanical_categories: vec![],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-pure-rename".into(),
-            name: "Pure file rename".into(),
-            enabled: true,
-            glob_pattern: None,
-            mechanical_categories: vec![MechanicalCategory::PureFileRename],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-formatting-only".into(),
-            name: "Formatting only".into(),
-            enabled: true,
-            glob_pattern: None,
-            mechanical_categories: vec![MechanicalCategory::FormattingOnly],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-imports-only".into(),
-            name: "Imports only".into(),
-            enabled: true,
-            glob_pattern: None,
-            mechanical_categories: vec![MechanicalCategory::ImportsOnly],
-            max_changed_lines: None,
-        },
-        AutoAcceptRule {
-            id: "default-comments-only".into(),
-            name: "Comments only".into(),
-            enabled: true,
-            glob_pattern: None,
-            mechanical_categories: vec![MechanicalCategory::CommentsOnly],
-            max_changed_lines: None,
-        },
-    ]
+    serde_json::from_str(include_str!("../../src/defaultAutoAcceptRules.json"))
+        .expect("invalid default auto-accept rules")
 }
 
 pub fn rules_need_mechanical_classification(rules: &[AutoAcceptRule]) -> bool {
@@ -341,7 +255,22 @@ mod tests {
     #[test]
     fn default_rules_match_expected_files_and_ignore_regular_code() {
         let rules = default_auto_accept_rules();
-        assert_eq!(rules.len(), 10);
+        assert_eq!(rules.len(), 15);
+        assert_eq!(compile_auto_accept_rules(&rules).len(), 10);
+        for (path, name) in [
+            ("dist/app.js.map", "Generated files"),
+            ("api.generated.d.ts", "Generated files"),
+            ("tsconfig.tsbuildinfo", "Generated files"),
+            ("fixtures/input.json", "Snapshots, mocks and fixtures"),
+            (".changeset/new.md", "Changelog"),
+            ("src/generated/prisma/client.ts", "Generated files"),
+            ("proto/api.pb.h", "Generated files"),
+        ] {
+            assert_eq!(match_auto_accept_rule(&rules, path, None, 10).as_deref(), Some(name));
+        }
+        for path in ["docs/api.md", "locales/en.json", "theme.scss", "logo.svg"] {
+            assert_eq!(match_auto_accept_rule(&rules, path, None, 10), None);
+        }
 
         assert_eq!(
             match_auto_accept_rule(&rules, "Cargo.lock", None, 200),
@@ -385,15 +314,15 @@ mod tests {
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "Button.test.ts.snap", None, 20),
-            Some("Snapshots".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "__snapshots__/card.txt", None, 20),
-            Some("Snapshots".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/ui/__snapshots__/card.txt", None, 20),
-            Some("Snapshots".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/SettingsDialog.test.ts", None, 40),
@@ -429,51 +358,51 @@ mod tests {
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/client.mock.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/client.mocks.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/auth/service_mock.go", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/auth/mock_service.go", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/mock.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/components/Button/mocks.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "__mocks__/axios.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/api/__mocks__/client.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "mocks/user.json", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/mocks/handlers.ts", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "mock/server.go", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "internal/mock/store.go", None, 20),
-            Some("Mocks".to_string())
+            Some("Snapshots, mocks and fixtures".to_string())
         );
         assert_eq!(
             match_auto_accept_rule(&rules, "src/moved.ts", Some(MechanicalCategory::PureFileRename), 0),

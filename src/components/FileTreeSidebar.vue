@@ -94,10 +94,7 @@ const filterOptions = computed(() => {
     );
   if (narrowing.length === 0) return [];
   const allOption = { value: "all" as const, count: total };
-  const [first, ...rest] = narrowing;
-  return first.value === "unreviewed"
-    ? [first, allOption, ...rest]
-    : [allOption, ...narrowing];
+  return [allOption, ...narrowing];
 });
 
 const stageReviewedCount = computed(() =>

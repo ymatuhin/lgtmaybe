@@ -1,3 +1,4 @@
+import defaultRules from "../defaultAutoAcceptRules.json";
 import { computed, markRaw, ref, shallowRef } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
@@ -104,91 +105,12 @@ export function createDefaultAutoAcceptRules(
   locale: UiLocale = "en",
 ): AutoAcceptRule[] {
   const names = getMessages(locale).defaultRules;
-  return [
-    {
-      id: "default-lock-files",
-      name: names["default-lock-files"],
-      enabled: true,
-      globPattern:
-        "{*.lock,package-lock.json,pnpm-lock.yaml,bun.lockb,go.sum,Package.resolved}",
-      mechanicalCategories: [],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-generated-files",
-      name: names["default-generated-files"],
-      enabled: true,
-      globPattern:
-        "{*.generated.*,*.gen.*,*.pb.go,*_pb2.py,*.min.js,*.min.css,**/dist/**}",
-      mechanicalCategories: [],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-snapshots",
-      name: names["default-snapshots"],
-      enabled: true,
-      globPattern: "{*.snap,**/__snapshots__/**}",
-      mechanicalCategories: [],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-tests",
-      name: names["default-tests"],
-      enabled: true,
-      globPattern: "{*.test.*,*.spec.*,*_test.*,test_*.*,**/__tests__/**}",
-      mechanicalCategories: [],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-stories",
-      name: names["default-stories"],
-      enabled: true,
-      globPattern: "{*.stories.*,*.story.*}",
-      mechanicalCategories: [],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-mocks",
-      name: names["default-mocks"],
-      enabled: true,
-      globPattern:
-        "{*.mock.*,*.mocks.*,*_mock.*,mock_*.*,mock.*,mocks.*,**/__mocks__/**,**/mocks/**,**/mock/**}",
-      mechanicalCategories: [],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-pure-rename",
-      name: names["default-pure-rename"],
-      enabled: true,
-      globPattern: null,
-      mechanicalCategories: ["pureFileRename"],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-formatting-only",
-      name: names["default-formatting-only"],
-      enabled: true,
-      globPattern: null,
-      mechanicalCategories: ["formattingOnly"],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-imports-only",
-      name: names["default-imports-only"],
-      enabled: true,
-      globPattern: null,
-      mechanicalCategories: ["importsOnly"],
-      maxChangedLines: null,
-    },
-    {
-      id: "default-comments-only",
-      name: names["default-comments-only"],
-      enabled: true,
-      globPattern: null,
-      mechanicalCategories: ["commentsOnly"],
-      maxChangedLines: null,
-    },
-  ];
+  return defaultRules.map((rule) => ({
+    ...rule,
+    name: names[rule.id] ?? rule.name,
+    mechanicalCategories: [...rule.mechanicalCategories] as AutoAcceptRule["mechanicalCategories"],
+    maxChangedLines: null,
+  }));
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -208,7 +130,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   collapseImports: false,
   wordWrap: true,
   leftPanelOpen: true,
-  rightPanelOpen: true,
+  rightPanelOpen: false,
   leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
   rightPanelWidthPx: PANEL_WIDTH_BOUNDS.right.default,
   previewByFileType: {},
@@ -221,6 +143,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     delivery: "stdin",
     model: null,
     effort: null,
+    codexModel: null,
+    codexEffort: null,
     includeFullDiff: false,
     autoRunOnLoad: false,
   },
@@ -328,7 +252,7 @@ export function useReviewWorkspace() {
   const explanationsByFile = shallowRef<Record<string, FileExplanationState>>({});
 
   // Sidebar filter toggles & right panel UI state
-  const fileFilter = ref<FileFilter>("unreviewed");
+  const fileFilter = ref<FileFilter>("all");
   const searchQuery = ref("");
   const rightPanelTab = ref<RightPanelTab>("ai");
   const selectedStageId = ref<string | null>(null);
@@ -674,6 +598,7 @@ export function useReviewWorkspace() {
           anyChanged = true;
           return {
             ...entry,
+            changeBadge: upd.changeBadge,
             mechanical: upd.mechanical,
             changedDefinitions: upd.changedDefinitions,
           };

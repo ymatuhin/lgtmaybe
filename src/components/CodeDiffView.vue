@@ -109,6 +109,43 @@ const CONTEXT_STEP = 20;
 
 const { m } = useI18n();
 const containerRef = ref<HTMLElement | null>(null);
+
+// Even a small horizontal delta can make the browser scroll the code
+// instead of passing a mostly vertical trackpad gesture to the feed.
+function onDiffWheel(event: WheelEvent) {
+  if (
+    props.wordWrap ||
+    !event.cancelable ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+    !event.deltaX ||
+    Math.abs(event.deltaY) <= Math.abs(event.deltaX) ||
+    (event.target as Element).closest(".comment-thread")
+  ) return;
+
+  const surface = event.currentTarget as HTMLElement;
+  const feed = surface.closest<HTMLElement>(".diff-feed-scroll");
+  if (!feed || surface.scrollWidth <= surface.clientWidth) return;
+
+  event.preventDefault();
+  feed.scrollTop += event.deltaY;
+}
+
+const splitContents = ref<HTMLElement[]>([]);
+
+function syncSplitScroll(event: Event) {
+  if (props.viewMode !== "split") return;
+  const surface = event.currentTarget as HTMLElement;
+  const offset = -surface.scrollLeft;
+  const width = surface.scrollWidth - surface.clientWidth / 2;
+  for (const content of splitContents.value) {
+    // Extend row backgrounds on the shorter side without changing intrinsic sizing.
+    content.style.width = `max(100%, ${width}px)`;
+    content.style.translate = `${offset}px`;
+  }
+}
+
 const expandedGaps = shallowRef<Record<string, GapExpansionState>>({});
 const inFlightGapIds = ref(new Set<string>());
 const expandedImportHunks = ref(new Set<string>());
@@ -428,6 +465,30 @@ const displayRows = computed<DisplayRow[]>(() => {
 const renderedRows = computed(() =>
   displayRows.value.slice(0, visibleRowLimit.value),
 );
+
+// Keep the same grid row on both sides, including gaps and comment threads.
+const fullWidthRows = computed(() =>
+  renderedRows.value.flatMap((row, index) =>
+    row.kind === "split-row" ? [] : [{ row, gridRow: index + 1 }],
+  ),
+);
+
+const splitColumns = computed(() => {
+  if (props.viewMode !== "split") return [];
+  return (["before", "after"] as const).map((side) => ({
+    side,
+    cells: renderedRows.value.flatMap((row, index) => {
+      if (row.kind !== "split-row") return [];
+      return [{
+        id: row.id,
+        gridRow: index + 1,
+        line: side === "before" ? row.row.left : row.row.right,
+        lineNumber: rowLineNumber(row, side),
+        segmentKey: `${row.id}:${side === "before" ? "L" : "R"}`,
+      }];
+    }),
+  }));
+});
 
 const remainingRowCount = computed(() =>
   Math.max(0, displayRows.value.length - visibleRowLimit.value),
@@ -1014,10 +1075,80 @@ defineExpose({ openCommentAtSelection, scrollToLine });
       {{ m.codeDiff.noVisibleDiff }}
     </div>
 
-    <div v-else class="diff-surface" :class="{ 'is-nowrap': !wordWrap }">
-      <div class="diff-rows-flow">
+    <div
+      v-else
+      class="diff-surface"
+      :class="{ 'is-nowrap': !wordWrap }"
+      @scroll="syncSplitScroll"
+      @wheel="onDiffWheel"
+    >
+      <div class="diff-rows-flow" :class="{ 'is-split': viewMode === 'split' }">
         <div
-          v-for="row in renderedRows"
+          v-for="{ side, cells } in splitColumns"
+          :key="side"
+          class="diff-split-column"
+          :style="{ gridRow: `1 / span ${renderedRows.length}` }"
+        >
+          <div ref="splitContents" class="diff-split-content">
+            <div
+              v-for="{ id, gridRow, line, lineNumber, segmentKey } in cells"
+              :key="id"
+              :data-row-id="id"
+              :style="{ gridRow }"
+              class="diff-split-cell"
+              :class="line ? lineClass(line.kind, side, lineNumber) : 'diff-split-empty'"
+            >
+              <span class="diff-gutter-action">
+                <button
+                  v-if="line"
+                  type="button"
+                  class="diff-add-comment-btn"
+                  :title="m.codeDiff.addCommentAria"
+                  :aria-label="m.codeDiff.addCommentAria"
+                  @click="openLineComment(line, side)"
+                >
+                  +
+                </button>
+              </span>
+              <button
+                type="button"
+                class="diff-lineno tabular"
+                :disabled="lineNumber == null"
+                @mousedown="handleLineNumberMouseDown(side, lineNumber, $event)"
+                @mouseenter="handleLineNumberMouseEnter(side, lineNumber)"
+                @keydown.enter.prevent="handleLineNumberKeySelect(side, lineNumber)"
+                @keydown.space.prevent="handleLineNumberKeySelect(side, lineNumber)"
+              >
+                {{ lineNumber ?? "" }}
+              </button>
+              <span class="diff-marker" :class="line ? markerClass(line.kind) : ''">
+                {{ line ? markerChar(line.kind) : "" }}
+              </span>
+              <span v-if="line" class="diff-code">
+                <span
+                  v-for="(seg, sIdx) in renderedSegments.get(segmentKey) ?? []"
+                  :key="sIdx"
+                  :style="seg.color ? { color: seg.color } : undefined"
+                  :class="seg.operation ? `diff-span-${seg.operation}` : undefined"
+                >{{ seg.text }}</span>
+                <button
+                  v-if="line.moveArrow"
+                  type="button"
+                  class="move-arrow-pill"
+                  :title="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
+                  :aria-label="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
+                  @click="jumpToMoveTarget(line.moveArrow.targetLine, side === 'before' ? 'to' : 'from')"
+                >
+                  {{ side === "before" ? "→" : "←" }} {{ line.moveArrow.targetLine }}
+                </button>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-for="{ row, gridRow } in fullWidthRows"
+          :style="{ gridRow }"
           :key="row.id"
           :data-row-id="row.id"
           class="diff-flow-row"
@@ -1165,181 +1296,6 @@ defineExpose({ openCommentAtSelection, scrollToLine });
             </span>
           </div>
 
-          <!-- Split side-by-side row -->
-          <div v-else-if="row.kind === 'split-row'" class="diff-row-split">
-            <!-- Left (before) -->
-            <div
-              class="diff-split-cell"
-              :class="
-                row.row.left
-                  ? lineClass(
-                      row.row.left.kind,
-                      'before',
-                      row.row.left.oldLineNumber,
-                    )
-                  : 'diff-split-empty'
-              "
-            >
-              <span class="diff-gutter-action">
-                <button
-                  v-if="row.row.left"
-                  type="button"
-                  class="diff-add-comment-btn"
-                  :title="m.codeDiff.addCommentAria"
-                  :aria-label="m.codeDiff.addCommentAria"
-                  @click="openLineComment(row.row.left, 'before')"
-                >
-                  +
-                </button>
-              </span>
-              <button
-                type="button"
-                class="diff-lineno tabular"
-                :disabled="row.row.left?.oldLineNumber == null"
-                @mousedown="
-                  handleLineNumberMouseDown(
-                    'before',
-                    row.row.left?.oldLineNumber ?? null,
-                    $event,
-                  )
-                "
-                @mouseenter="
-                  handleLineNumberMouseEnter(
-                    'before',
-                    row.row.left?.oldLineNumber ?? null,
-                  )
-                "
-                @keydown.enter.prevent="
-                  handleLineNumberKeySelect(
-                    'before',
-                    row.row.left?.oldLineNumber ?? null,
-                  )
-                "
-                @keydown.space.prevent="
-                  handleLineNumberKeySelect(
-                    'before',
-                    row.row.left?.oldLineNumber ?? null,
-                  )
-                "
-              >
-                {{ row.row.left?.oldLineNumber ?? "" }}
-              </button>
-              <span
-                class="diff-marker"
-                :class="row.row.left ? markerClass(row.row.left.kind) : ''"
-              >
-                {{ row.row.left ? markerChar(row.row.left.kind) : "" }}
-              </span>
-              <span v-if="row.row.left" class="diff-code">
-                <span
-                  v-for="(seg, sIdx) in renderedSegments.get(`${row.id}:L`) ?? []"
-                  :key="sIdx"
-                  :style="seg.color ? { color: seg.color } : undefined"
-                  :class="
-                    seg.operation ? `diff-span-${seg.operation}` : undefined
-                  "
-                >{{ seg.text }}</span>
-                <button
-                  v-if="row.row.left.moveArrow"
-                  type="button"
-                  class="move-arrow-pill"
-                  :title="m.codeDiff.jumpToLine(row.row.left.moveArrow.targetLine)"
-                  :aria-label="m.codeDiff.jumpToLine(row.row.left.moveArrow.targetLine)"
-                  @click="jumpToMoveTarget(row.row.left.moveArrow.targetLine, 'to')"
-                >
-                  → {{ row.row.left.moveArrow.targetLine }}
-                </button>
-              </span>
-            </div>
-
-            <!-- Right (after) -->
-            <div
-              class="diff-split-cell"
-              :class="
-                row.row.right
-                  ? lineClass(
-                      row.row.right.kind,
-                      'after',
-                      row.row.right.newLineNumber,
-                    )
-                  : 'diff-split-empty'
-              "
-            >
-              <span class="diff-gutter-action">
-                <button
-                  v-if="row.row.right"
-                  type="button"
-                  class="diff-add-comment-btn"
-                  :title="m.codeDiff.addCommentAria"
-                  :aria-label="m.codeDiff.addCommentAria"
-                  @click="openLineComment(row.row.right, 'after')"
-                >
-                  +
-                </button>
-              </span>
-              <button
-                type="button"
-                class="diff-lineno tabular"
-                :disabled="row.row.right?.newLineNumber == null"
-                @mousedown="
-                  handleLineNumberMouseDown(
-                    'after',
-                    row.row.right?.newLineNumber ?? null,
-                    $event,
-                  )
-                "
-                @mouseenter="
-                  handleLineNumberMouseEnter(
-                    'after',
-                    row.row.right?.newLineNumber ?? null,
-                  )
-                "
-                @keydown.enter.prevent="
-                  handleLineNumberKeySelect(
-                    'after',
-                    row.row.right?.newLineNumber ?? null,
-                  )
-                "
-                @keydown.space.prevent="
-                  handleLineNumberKeySelect(
-                    'after',
-                    row.row.right?.newLineNumber ?? null,
-                  )
-                "
-              >
-                {{ row.row.right?.newLineNumber ?? "" }}
-              </button>
-              <span
-                class="diff-marker"
-                :class="row.row.right ? markerClass(row.row.right.kind) : ''"
-              >
-                {{ row.row.right ? markerChar(row.row.right.kind) : "" }}
-              </span>
-              <span v-if="row.row.right" class="diff-code">
-                <span
-                  v-for="(seg, sIdx) in renderedSegments.get(`${row.id}:R`) ?? []"
-                  :key="sIdx"
-                  :style="seg.color ? { color: seg.color } : undefined"
-                  :class="
-                    seg.operation ? `diff-span-${seg.operation}` : undefined
-                  "
-                >{{ seg.text }}</span>
-                <button
-                  v-if="row.row.right.moveArrow"
-                  type="button"
-                  class="move-arrow-pill"
-                  :title="m.codeDiff.jumpToLine(row.row.right.moveArrow.targetLine)"
-                  :aria-label="m.codeDiff.jumpToLine(row.row.right.moveArrow.targetLine)"
-                  @click="
-                    jumpToMoveTarget(row.row.right.moveArrow.targetLine, 'from')
-                  "
-                >
-                  ← {{ row.row.right.moveArrow.targetLine }}
-                </button>
-              </span>
-            </div>
-          </div>
-
           <!-- Contextual action bar after selecting a line or block -->
           <div
             v-else-if="row.kind === 'selection-action'"
@@ -1443,6 +1399,36 @@ defineExpose({ openCommentAtSelection, scrollToLine });
   flex-wrap: wrap;
   justify-content: center;
   width: 100%;
+}
+
+.diff-rows-flow.is-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Both sides size the same track. The second half of the viewport
+   reserves space for the after column. */
+.is-nowrap .diff-rows-flow.is-split {
+  width: max-content;
+  min-width: 100%;
+  grid-template-columns: 1fr 50cqw;
+  padding-bottom: 12px;
+}
+
+.is-nowrap .is-split > .diff-flow-row,
+.is-nowrap .is-split > .diff-more-rows-bar {
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+}
+
+.diff-flow-row,
+.diff-more-rows-bar {
+  grid-column: 1 / -1;
+}
+
+.is-split > .diff-flow-row {
+  z-index: 1;
 }
 
 .diff-flow-row {

@@ -46,3 +46,11 @@
 
   accent-color: var(--accent);
 }
+
+@supports (corner-shape: squircle) {
+  :root {
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 20px;
+  }
+}

@@ -236,12 +236,20 @@ pub fn resolve_cli_invocation(settings: &AiCliSettings, prompt: &str) -> Result<
             Some(prompt.to_string()),
             "Claude (claude -p)".to_string(),
         )),
-        AiCliPreset::Codex => Ok((
-            "codex".to_string(),
-            vec!["exec".to_string(), "-".to_string()],
-            Some(prompt.to_string()),
-            "Codex (codex exec)".to_string(),
-        )),
+        AiCliPreset::Codex => {
+            let mut args = vec!["exec".to_string()];
+            for (flag, value) in [
+                ("--model", settings.codex_model.as_deref()),
+                ("--effort", settings.codex_effort.as_deref()),
+            ] {
+                if let Some(value) = value.map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend([flag.to_string(), value.to_string()]);
+                }
+            }
+            let label = format!("Codex (codex {})", args.join(" "));
+            args.push("-".to_string());
+            Ok(("codex".to_string(), args, Some(prompt.to_string()), label))
+        }
         AiCliPreset::Antigravity => {
             let (mut args, label) =
                 resolve_antigravity_args(settings.model.as_deref(), settings.effort.as_deref());
@@ -417,7 +425,7 @@ async fn run_ai_cli_raw(
 ) -> Result<(String, String), String> {
     let (program, args, stdin_payload, preset_name) = resolve_cli_invocation(settings, prompt)?;
 
-    let mut cmd = Command::new(&program);
+    let mut cmd = Command::from(crate::cli::command(&program));
     cmd.args(&args)
         .current_dir(repo_root)
         .kill_on_drop(true)
@@ -551,6 +559,26 @@ mod tests {
         assert_eq!(prog, "agy");
         assert_eq!(args, vec!["--disable-slash-commands", "-p", "hello"]);
         assert!(stdin.is_none());
+    }
+
+    #[test]
+    fn resolves_codex_options_independently_of_antigravity() {
+        let mut settings = AiCliSettings {
+            preset: AiCliPreset::Codex,
+            model: Some("gemini-helium".into()),
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        let (_, args, _, _) = resolve_cli_invocation(&settings, "hello").unwrap();
+        assert_eq!(args, vec!["exec", "-"]);
+        settings.codex_effort = Some("high".into());
+        let (_, args, _, _) = resolve_cli_invocation(&settings, "hello").unwrap();
+        assert_eq!(args, vec!["exec", "--effort", "high", "-"]);
+        settings.codex_model = Some("gpt-6.3-astra".into());
+        let (_, args, stdin, label) = resolve_cli_invocation(&settings, "hello").unwrap();
+        assert_eq!(args, vec!["exec", "--model", "gpt-6.3-astra", "--effort", "high", "-"]);
+        assert_eq!(stdin.as_deref(), Some("hello"));
+        assert_eq!(label, "Codex (codex exec --model gpt-6.3-astra --effort high)");
     }
 
     #[test]

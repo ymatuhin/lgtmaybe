@@ -39,6 +39,7 @@ import type {
   DiffSearchMatch,
   ReviewComment,
 } from "./types/ipc";
+import { groupReplacements } from "./utils/changeBadges";
 import { buildCompressedFileTree, flattenTreeEntries } from "./utils/fileTree";
 import { pickDefaultBaseRef } from "./utils/gitRefs";
 
@@ -125,8 +126,11 @@ const treeData = computed(() =>
   }),
 );
 
+const filteredEntries = computed(() => flattenTreeEntries(treeData.value.mainTree));
+const replacements = computed(() => groupReplacements(filteredEntries.value));
+
 const feedEntries = computed<DiffFileEntry[]>(() => {
-  const ordered = flattenTreeEntries(treeData.value.mainTree);
+  const ordered = filteredEntries.value;
   if (pinnedFeedPaths.value.size === 0) {
     return ordered;
   }
@@ -1331,6 +1335,8 @@ onUnmounted(() => {
               }"
             >
               <FileHeaderBar
+                :replacement="replacements.get(entry.path)"
+                @accept-replacement="handleSetPathsReviewed($event, true)"
                 :entry="entry"
                 :can-show-since-last-review="canShowSinceLastReviewFor(entry.path)"
                 :is-showing-since-last-review="isShowingSinceLastReviewFor(entry.path)"

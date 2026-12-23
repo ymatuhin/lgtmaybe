@@ -73,6 +73,49 @@ function getRuleDetails(container: HTMLElement): HTMLDetailsElement[] {
   );
 }
 
+it("keeps Codex options separate and clears unsupported effort on model change", async () => {
+  const settings = cloneSettings(DEFAULT_SETTINGS);
+  Object.assign(settings.aiCli, {
+    preset: "antigravity",
+    model: "gemini-4-carbon",
+    effort: "low",
+  });
+  const onSave = vi.fn();
+  const view = await mountSettingsDialog({ settings, onSave });
+  try {
+    await view.openTab("Этапы");
+    const [preset, model, effort] = view.container.querySelectorAll("select");
+    async function select(field: HTMLSelectElement, value: string) {
+      field.value = value;
+      field.dispatchEvent(new Event("change"));
+      await nextTick();
+    }
+    await select(preset, "codex");
+    expect(view.container.textContent).toContain("codex exec -");
+    await select(model, "gpt-6.3-astra");
+    await select(effort, "persistent");
+    expect(view.container.textContent).toContain(
+      "codex exec --model gpt-6.3-astra --effort persistent -",
+    );
+    await select(model, "gpt-6-luna");
+    expect(effort.value).toBe("");
+    await select(effort, "xhigh");
+    await select(preset, "antigravity");
+    expect(model.value).toBe("gemini-4-carbon");
+    expect(effort.value).toBe("low");
+    await select(preset, "codex");
+    view.container.querySelector<HTMLButtonElement>(".btn-primary")!.click();
+    expect(onSave.mock.calls[0][0].aiCli).toMatchObject({
+      ...settings.aiCli,
+      preset: "codex",
+      codexModel: "gpt-6-luna",
+      codexEffort: "xhigh",
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
 describe("SettingsDialog auto-accept rules", () => {
   it("renders default rules collapsed initially and syncs individual toggle events", async () => {
     const view = await mountAutoAcceptSettingsDialog();

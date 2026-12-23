@@ -1,0 +1,119 @@
+[
+  {
+    "id": "default-lock-files",
+    "name": "Lock files",
+    "enabled": true,
+    "globPattern": "{*.lock,package-lock.json,pnpm-lock.yaml,bun.lockb,go.sum,Package.resolved}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-generated-files",
+    "name": "Generated files",
+    "enabled": true,
+    "globPattern": "{*.generated.*,*.gen.*,*.pb.go,*_pb2.py,*.min.js,*.min.css,**/dist/**,**/generated/prisma/**,**/__generated__/**,*.pb.cc,*.pb.h,*.pb.ts,*_pb.js,*_pb.d.ts,*_pb2_grpc.py,*.js.map,*.css.map,*.mjs.map,*.cjs.map,*.g.d.ts,auto-imports.d.ts,components.d.ts,*.tsbuildinfo,*.buildinfo}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-test-data",
+    "name": "Snapshots, mocks and fixtures",
+    "enabled": true,
+    "globPattern": "{*.snap,**/__snapshots__/**,*.mock.*,*.mocks.*,*_mock.*,mock_*.*,mock.*,mocks.*,**/__mocks__/**,**/mocks/**,**/mock/**,**/__fixtures__/**,**/fixtures/**}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-tests",
+    "name": "Tests",
+    "enabled": true,
+    "globPattern": "{*.test.*,*.spec.*,*_test.*,test_*.*,**/__tests__/**}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-stories",
+    "name": "Stories",
+    "enabled": true,
+    "globPattern": "{*.stories.*,*.story.*}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-pure-rename",
+    "name": "Pure file rename",
+    "enabled": true,
+    "globPattern": null,
+    "mechanicalCategories": [
+      "pureFileRename"
+    ]
+  },
+  {
+    "id": "default-formatting-only",
+    "name": "Formatting only",
+    "enabled": true,
+    "globPattern": null,
+    "mechanicalCategories": [
+      "formattingOnly"
+    ]
+  },
+  {
+    "id": "default-imports-only",
+    "name": "Imports only",
+    "enabled": true,
+    "globPattern": null,
+    "mechanicalCategories": [
+      "importsOnly"
+    ]
+  },
+  {
+    "id": "default-comments-only",
+    "name": "Comments only",
+    "enabled": true,
+    "globPattern": null,
+    "mechanicalCategories": [
+      "commentsOnly"
+    ]
+  },
+  {
+    "id": "default-changelog",
+    "name": "Changelog",
+    "enabled": true,
+    "globPattern": "{CHANGELOG.md,**/.changeset/*.md}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-documentation",
+    "name": "Documentation",
+    "enabled": false,
+    "globPattern": "{*.md,*.mdx,*.rst,**/docs/**}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-translations",
+    "name": "Translations",
+    "enabled": false,
+    "globPattern": "{**/locales/**,*.po,*.pot}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-assets",
+    "name": "Styles, images and fonts",
+    "enabled": false,
+    "globPattern": "{*.svg,*.png,*.webp,*.jpg,*.jpeg,*.gif,*.avif,*.ico,*.woff,*.woff2,*.ttf,*.otf,*.css,*.scss,*.sass,*.less}",
+    "mechanicalCategories": []
+  },
+  {
+    "id": "default-types-only",
+    "name": "Types only",
+    "enabled": false,
+    "globPattern": null,
+    "mechanicalCategories": [
+      "typesOnly"
+    ]
+  },
+  {
+    "id": "default-symbol-rename",
+    "name": "Symbol rename",
+    "enabled": false,
+    "globPattern": null,
+    "mechanicalCategories": [
+      "symbolRename"
+    ]
+  }
+]

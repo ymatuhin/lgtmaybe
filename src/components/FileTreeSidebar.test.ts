@@ -95,7 +95,7 @@ describe("FileTreeSidebar", () => {
     }
   });
 
-  it("renders only narrowing filter segments with unreviewed first, keeps the active one and emits updates", async () => {
+  it("renders only narrowing filter segments with all first, keeps the active one and emits updates", async () => {
     const onUpdateFileFilter = vi.fn();
     const fileFilter = ref<"all" | "unreviewed" | "updated" | "commented">(
       "unreviewed",
@@ -140,16 +140,16 @@ describe("FileTreeSidebar", () => {
 
     try {
       expect(segmentTexts()).toEqual([
-        "Непросмотренные 2",
         "Все 3",
+        "Непросмотренные 2",
         "Обновлённые 1",
       ]);
 
       const buttons = container.querySelectorAll<HTMLButtonElement>(
         ".filter-segments button",
       );
-      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
-      buttons[1].click();
+      expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
+      buttons[0].click();
       expect(onUpdateFileFilter).toHaveBeenCalledWith("all");
 
       fileFilter.value = "commented";

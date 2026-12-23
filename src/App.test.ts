@@ -24,6 +24,7 @@ const apiMocks = vi.hoisted(() => ({
   loadDiffEntries: vi.fn(),
   loadFileDiff: vi.fn(),
   setFileReviewed: vi.fn(),
+  setFilesReviewed: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
 }));
@@ -50,6 +51,7 @@ vi.mock("./api/tauri", async (importOriginal) => {
     loadDiffEntries: apiMocks.loadDiffEntries,
     loadFileDiff: apiMocks.loadFileDiff,
     setFileReviewed: apiMocks.setFileReviewed,
+    setFilesReviewed: apiMocks.setFilesReviewed,
     listenRepoChanged: apiMocks.listenRepoChanged,
     listenDiffSummariesEnriched: apiMocks.listenDiffSummariesEnriched,
     isMacOsTauri: vi.fn(() => macOsTauri),
@@ -254,6 +256,38 @@ describe("App mount", () => {
     vi.clearAllMocks();
   });
 
+  it("accepts only matching pending replacements and shows change badges", async () => {
+    apiMocks.setFilesReviewed.mockResolvedValue(makeSession());
+    const replacement = {
+      category: "identifierReplace" as const,
+      oldSymbol: "useFoo", newSymbol: "useBar", occurrences: 1,
+      headline: "", details: null, importsAdded: null, importsRemoved: null,
+    };
+    const { container, unmount } = await mountAppWithFiles([
+      { ...makeEntry("a.ts"), mechanical: replacement },
+      { ...makeEntry("b.ts"), mechanical: { ...replacement, category: "symbolRename" } },
+      { ...makeEntry("c.ts", "reviewed"), mechanical: replacement },
+      { ...makeEntry("d.ts"), mechanical: { ...replacement, newSymbol: "useBaz" } },
+      { ...makeEntry("App.vue"), changeBadge: "templateOnly" },
+      { ...makeEntry("migrations/1.sql"), additions: 0 },
+    ]);
+    try {
+      const button = sectionFor(container, "a.ts")!.querySelector<HTMLButtonElement>(".accept-replacement")!;
+      expect(button.textContent).toContain("useFoo → useBar");
+      expect(button.textContent).toContain("Принять в 2 файлах");
+      expect(sectionFor(container, "App.vue")!.textContent).toContain("только шаблон");
+      expect(sectionFor(container, "migrations/1.sql")!.textContent).toContain("миграция");
+      expect(sectionFor(container, "migrations/1.sql")!.textContent).toContain("только удаление");
+      button.click();
+      await vi.waitFor(() => {
+        expect(apiMocks.setFilesReviewed).toHaveBeenCalledWith("/repo", expect.anything(), ["a.ts", "b.ts"], true);
+        expect(container.querySelector(".accept-replacement")).toBeNull();
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it("mounts without settings button in header and opens settings on menubar event", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -378,7 +412,6 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("a.ts");
 
       pressKey("v");
@@ -424,7 +457,6 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("a.ts");
 
       pressKey("v");
@@ -443,7 +475,8 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      await selectFilterSegment(container, "Все");
+      pressKey("j");
+      await nextTick();
       expect(activeFilePath(container)).toBe("b.ts");
 
       pressKey("v");
@@ -467,9 +500,6 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      await selectFilterSegment(container, "Все");
-      pressKey("k");
-      await nextTick();
       expect(activeFilePath(container)).toBe("a.ts");
       expect(
         sectionFor(container, "a.ts")?.classList.contains("is-collapsed-file"),
@@ -494,7 +524,7 @@ describe("App keyboard shortcut v", () => {
     }
   });
 
-  it("enables the unreviewed filter by default as the first segment and advances when marking the middle file", async () => {
+  it("defaults to All on the left and advances after marking a file in To do", async () => {
     const { container, unmount } = await mountAppWithFiles([
       makeEntry("a.ts", "reviewed"),
       makeEntry("b.ts"),
@@ -506,12 +536,15 @@ describe("App keyboard shortcut v", () => {
         container.querySelectorAll<HTMLButtonElement>(".filter-segments button"),
       );
       expect(segments[0]?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-        "Непросмотренные 2",
+        "Все 3",
       );
       expect(segments[0]?.getAttribute("aria-pressed")).toBe("true");
       expect(segments[1]?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-        "Все 3",
+        "Непросмотренные 2",
       );
+      expect(sectionFor(container, "a.ts")).not.toBeNull();
+
+      await selectFilterSegment(container, "Непросмотренные");
       expect(sectionFor(container, "a.ts")).toBeNull();
       expect(activeFilePath(container)).toBe("b.ts");
 
@@ -532,7 +565,6 @@ describe("App keyboard shortcut v", () => {
     ]);
 
     try {
-      await selectFilterSegment(container, "Все");
       expect(activeFilePath(container)).toBe("a.ts");
       const toggle = sectionFor(container, "a.ts")?.querySelector<HTMLButtonElement>(
         ".reviewed-toggle",
@@ -636,7 +668,6 @@ describe("App sidebar persistence", () => {
       ...DEFAULT_SETTINGS,
       language: "ru",
       leftPanelOpen: true,
-      rightPanelOpen: false,
       leftPanelWidthPx: 360,
       rightPanelWidthPx: 410,
     });

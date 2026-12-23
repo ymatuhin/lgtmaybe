@@ -133,12 +133,16 @@ function switchMode(kind: CompareSource["kind"]) {
   }
 }
 
-function onSelectCommit(event: Event) {
-  const sha = (event.target as HTMLSelectElement).value;
-  if (sha) {
-    emit("changeSource", { kind: "commit", sha });
-  }
-}
+const commitItems = computed(() => props.commits.map(commit => ({
+  label: `${commit.shortSha} · ${commit.summary}`,
+  detail: `${commit.author} · ${commit.relativeDate}`,
+  current: commit.sha === selectedCommitSha.value,
+  select: () => emit("changeSource", { kind: "commit", sha: commit.sha }),
+})));
+
+const commitLabel = computed(() =>
+  commitItems.value.find(item => item.current)?.label ?? selectedCommitSha.value,
+);
 
 // Текущее значение может отсутствовать в списке веток (например, SHA из сессии),
 // поэтому добавляем его отдельной опцией, чтобы select его показал.
@@ -289,17 +293,17 @@ const branchItems = computed(() => {
         </button>
       </div>
 
-      <select
+      <HeaderPicker
         v-if="modeKind === 'commit'"
-        :aria-label="m.header.selectCommitAria"
-        class="header-select commit-select"
-        :value="selectedCommitSha"
-        @change="onSelectCommit"
+        class="commit-select"
+        :label="m.header.selectCommitAria"
+        :value="commitLabel"
+        :placeholder="m.header.searchCommits"
+        :items="commitItems"
+        :disabled="Boolean(loadingLabel)"
       >
-        <option v-for="c in commits" :key="c.sha" :value="c.sha">
-          {{ c.shortSha }} · {{ c.summary }} ({{ c.relativeDate }})
-        </option>
-      </select>
+        <AppIcon name="commit" small />
+      </HeaderPicker>
 
       <div v-if="modeKind === 'range'" class="range-form">
         <label class="range-field">
@@ -420,8 +424,15 @@ const branchItems = computed(() => {
   max-width: 240px;
 }
 
-.commit-select {
+.header-center .commit-select {
+  display: flex;
+  align-self: stretch;
   max-width: 300px;
+}
+
+.commit-select :deep(.menu) {
+  left: auto;
+  right: 0;
 }
 
 .header-left {

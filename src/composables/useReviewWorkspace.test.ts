@@ -1188,6 +1188,10 @@ describe("useReviewWorkspace sidebar layout persistence", () => {
   beforeEach(setupWorkspaceTestEnv);
 
   it("persists sidebar widths and visibility across repo switches and restarts", async () => {
+    apiMocks.getSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      rightPanelOpen: true,
+    });
     let lastSaved: AppSettings | null = null;
     apiMocks.saveSettings.mockImplementation(async (next: AppSettings) => {
       lastSaved = { ...next };

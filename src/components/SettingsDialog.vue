@@ -12,7 +12,7 @@ import { resolveAutoAcceptRuleName, useI18n } from "../i18n";
 import { ICON_PACKS } from "../utils/fileIcons";
 import { COLOR_SCHEMES } from "../themes/schemes";
 import type {
-  AiReasoningEffort,
+  AiCliSettings,
   AppSettings,
   AutoAcceptRule,
   MechanicalCategory,
@@ -127,7 +127,23 @@ function describeRule(rule: AutoAcceptRule): {
   };
 }
 
-const antigravityModels = computed<Array<{ value: string; label: string }>>(() => [
+const isCodex = computed(() => draft.value.aiCli.preset === "codex");
+const codexModels = [
+  { value: "gpt-6.3-astra", label: "GPT-6.3-Astra" },
+  { value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
+  { value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
+  { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+  { value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
+  { value: "gpt-6-astra", label: "GPT-6-Astra" },
+  { value: "gpt-6-sol", label: "GPT-6-Sol" },
+  { value: "gpt-6-luna", label: "GPT-6-Luna" },
+  { value: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
+];
+
+const aiModels = computed(() => isCodex.value ? [
+  { value: "", label: m.value.settings.aiCodexModelDefault },
+  ...codexModels,
+] : [
   { value: "", label: m.value.settings.aiModelDefault },
   { value: "gemini-helium", label: "Gemini Helium" },
   { value: "gemini-4-hydrogen", label: "Gemini Hydrogen" },
@@ -135,15 +151,26 @@ const antigravityModels = computed<Array<{ value: string; label: string }>>(() =
   { value: "gemini-4-neon", label: "Gemini Neon" },
 ]);
 
-const antigravityEfforts = computed<
-  Array<{ value: "" | AiReasoningEffort; label: string }>
->(() => [
-  { value: "", label: m.value.settings.aiEffortDefault },
-  { value: "low", label: m.value.settings.aiEffortLow },
-  { value: "medium", label: m.value.settings.aiEffortMedium },
-  { value: "high", label: m.value.settings.aiEffortHigh },
-  { value: "xhigh", label: m.value.settings.aiEffortXHigh },
-]);
+const aiEfforts = computed(() => {
+  const labels = m.value.settings;
+  const options = [
+    { value: "", label: labels.aiEffortDefault },
+    { value: "low", label: labels.aiEffortLow },
+    { value: "medium", label: labels.aiEffortMedium },
+    { value: "high", label: labels.aiEffortHigh },
+    { value: "xhigh", label: isCodex.value ? "XHigh" : labels.aiEffortXHigh },
+  ];
+  if (isCodex.value) {
+    options.push({ value: "max", label: "Max" });
+    if (!aiModel.value.endsWith("-luna")) {
+      options.push({ value: "ultra", label: "Ultra" });
+    }
+    if (aiModel.value === "gpt-6.3-astra") {
+      options.push({ value: "persistent", label: "Persistent" });
+    }
+  }
+  return options;
+});
 
 const ANTIGRAVITY_MODEL_FAMILIES = new Set([
   "gemini-helium",
@@ -152,9 +179,16 @@ const ANTIGRAVITY_MODEL_FAMILIES = new Set([
   "gemini-4-neon",
 ]);
 
-const antigravityModel = computed({
-  get: () => draft.value.aiCli.model ?? "",
+const aiModel = computed({
+  get: () => draft.value.aiCli[isCodex.value ? "codexModel" : "model"] ?? "",
   set: (value: string) => {
+    if (isCodex.value) {
+      draft.value.aiCli.codexModel = value || null;
+      if (!aiEfforts.value.some((option) => option.value === aiEffort.value)) {
+        draft.value.aiCli.codexEffort = null;
+      }
+      return;
+    }
     draft.value.aiCli.model = value || null;
     if (value === "gemini-4-carbon" && draft.value.aiCli.effort === "xhigh") {
       draft.value.aiCli.effort = "high";
@@ -162,16 +196,26 @@ const antigravityModel = computed({
   },
 });
 
-const antigravityEffort = computed({
-  get: () => draft.value.aiCli.effort ?? "",
+const aiEffort = computed({
+  get: () => draft.value.aiCli[isCodex.value ? "codexEffort" : "effort"] ?? "",
   set: (value: string) => {
-    draft.value.aiCli.effort = (value || null) as AiReasoningEffort | null;
+    if (isCodex.value) {
+      draft.value.aiCli.codexEffort = (value || null) as AiCliSettings["codexEffort"];
+    } else {
+      draft.value.aiCli.effort = (value || null) as AiCliSettings["effort"];
+    }
   },
 });
 
-const antigravityCommandPreview = computed(() => {
-  const model = antigravityModel.value.trim();
-  const effort = antigravityEffort.value.trim();
+const aiCommandPreview = computed(() => {
+  const model = aiModel.value.trim();
+  const effort = aiEffort.value.trim();
+  if (isCodex.value) {
+    const parts = ["codex", "exec"];
+    if (model) parts.push("--model", model);
+    if (effort) parts.push("--effort", effort);
+    return [...parts, "-"].join(" ");
+  }
   const parts = ["agy", "--disable-slash-commands"];
 
   if (model && ANTIGRAVITY_MODEL_FAMILIES.has(model)) {
@@ -682,13 +726,13 @@ async function handleInstallCli() {
           </select>
         </label>
 
-        <template v-if="draft.aiCli.preset === 'antigravity'">
+        <template v-if="isCodex || draft.aiCli.preset === 'antigravity'">
           <div class="field-row">
             <label class="field">
               <span>{{ m.settings.aiModelLabel }}</span>
-              <select v-model="antigravityModel">
+              <select v-model="aiModel">
                 <option
-                  v-for="item in antigravityModels"
+                  v-for="item in aiModels"
                   :key="item.value || 'default'"
                   :value="item.value"
                 >
@@ -699,13 +743,13 @@ async function handleInstallCli() {
 
             <label class="field">
               <span>{{ m.settings.aiEffortLabel }}</span>
-              <select v-model="antigravityEffort">
+              <select v-model="aiEffort">
                 <option
-                  v-for="e in antigravityEfforts"
+                  v-for="e in aiEfforts"
                   :key="e.value || 'default'"
                   :value="e.value"
                   :disabled="
-                    antigravityModel === 'gemini-4-carbon' && e.value === 'xhigh'
+                    aiModel === 'gemini-4-carbon' && e.value === 'xhigh'
                   "
                 >
                   {{ e.label }}
@@ -714,7 +758,7 @@ async function handleInstallCli() {
             </label>
           </div>
 
-          <p class="muted mono">{{ m.settings.aiCommandPrefix(antigravityCommandPreview) }}</p>
+          <p class="muted mono">{{ m.settings.aiCommandPrefix(aiCommandPreview) }}</p>
         </template>
 
         <template v-if="draft.aiCli.preset === 'custom'">
@@ -1063,15 +1107,12 @@ async function handleInstallCli() {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex: 0 1 auto;
+  overflow-wrap: anywhere;
 }
 
 .rule-brief {
-  margin-left: auto;
+  flex: 1 1 0;
+  text-align: end;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1119,6 +1160,7 @@ async function handleInstallCli() {
 }
 
 .rule-summary {
+  overflow-wrap: anywhere;
   margin: 2px 0 0;
   padding-top: 6px;
   border-top: 1px dashed var(--border-subtle);

@@ -245,7 +245,7 @@ mod tests {
         settings.ignore_whitespace = true;
         settings.collapse_imports = true;
         settings.left_panel_open = false;
-        settings.right_panel_open = false;
+        settings.right_panel_open = true;
         settings.left_panel_width_px = 360;
         settings.right_panel_width_px = 420;
         settings
@@ -264,7 +264,7 @@ mod tests {
         assert!(reloaded.ignore_whitespace);
         assert!(reloaded.collapse_imports);
         assert!(!reloaded.left_panel_open);
-        assert!(!reloaded.right_panel_open);
+        assert!(reloaded.right_panel_open);
         assert_eq!(reloaded.left_panel_width_px, 360);
         assert_eq!(reloaded.right_panel_width_px, 420);
         assert_eq!(reloaded.preview_by_file_type.get("markdown"), Some(&true));
@@ -322,7 +322,7 @@ mod tests {
         assert!(!loaded.collapse_imports);
         assert!(loaded.word_wrap);
         assert!(loaded.left_panel_open);
-        assert!(loaded.right_panel_open);
+        assert!(!loaded.right_panel_open);
         assert_eq!(
             loaded.left_panel_width_px,
             crate::models::DEFAULT_LEFT_PANEL_WIDTH_PX
