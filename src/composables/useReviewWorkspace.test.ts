@@ -1319,6 +1319,7 @@ describe("useReviewWorkspace resetSettings", () => {
         preset: "antigravity",
         customCommand: "my-cli",
         delivery: "arg",
+        language: "ru",
         model: "gemini-helium",
         effort: "high",
         includeFullDiff: true,
@@ -1464,6 +1465,81 @@ describe("useReviewWorkspace resetSettings", () => {
     });
     expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(3);
     expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 3");
+
+    ws.dispose();
+  });
+
+  it("uses separate AI language for stages and explain, defaulting to app language and invalidating explain cache", async () => {
+    apiMocks.openRepo.mockResolvedValueOnce([makeRepoContext("/repos/lang"), null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("h-lang", "uncommitted", [makeEntry("src/app.ts")]),
+    );
+    apiMocks.runAiGrouping.mockResolvedValue({
+      generatedAt: 100,
+      presetName: "Claude",
+      scopeKey: "uncommitted:head123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Stage",
+          description: "",
+          order: 1,
+          files: [{ path: "src/app.ts", note: null, symbol: null }],
+        },
+      ],
+    });
+    apiMocks.runAiExplain
+      .mockResolvedValueOnce({ explanation: "EN answer", presetName: "Mock" })
+      .mockResolvedValueOnce({ explanation: "RU answer", presetName: "Mock" });
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repos/lang");
+
+    // Default aiCli.language is "app", so both AI calls inherit app locale ("en")
+    await ws.triggerAiGrouping();
+    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
+      "/repos/lang",
+      { kind: "uncommitted" },
+      [expect.objectContaining({ path: "src/app.ts" })],
+      false,
+      "en",
+    );
+
+    await ws.explainFileChange("src/app.ts");
+    expect(apiMocks.runAiExplain).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: "src/app.ts", locale: "en" }),
+    );
+
+    // Override AI language to "ru" while keeping app language "en"
+    apiMocks.saveSettings.mockImplementationOnce(async (next: AppSettings) => next);
+    await ws.updateSettings({
+      ...ws.settings.value,
+      language: "en",
+      aiCli: {
+        ...ws.settings.value.aiCli,
+        language: "ru",
+      },
+    });
+
+    await ws.triggerAiGrouping();
+    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
+      "/repos/lang",
+      { kind: "uncommitted" },
+      [expect.objectContaining({ path: "src/app.ts" })],
+      false,
+      "ru",
+    );
+
+    // Cache key includes AI locale, so same explain request re-runs in "ru"
+    await ws.explainFileChange("src/app.ts");
+    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(2);
+    expect(apiMocks.runAiExplain).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: "src/app.ts", locale: "ru" }),
+    );
+    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe(
+      "RU answer",
+    );
 
     ws.dispose();
   });

@@ -311,6 +311,7 @@ export interface AiCliSettings {
   preset: AiCliPreset;
   customCommand: string;
   delivery: PromptDelivery;
+  language: AiLanguagePreference;
   model?: string | null;
   effort?: AiReasoningEffort | null;
   codexModel?: string | null;
@@ -354,6 +355,7 @@ export interface EditorSettings {
 
 export type UiLocale = "ru" | "en";
 export type LanguagePreference = "system" | UiLocale;
+export type AiLanguagePreference = "app" | UiLocale;
 export type ThemeMode = "system" | "light" | "dark";
 export type ViewMode = "unified" | "split";
 

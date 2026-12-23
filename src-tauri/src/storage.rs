@@ -252,6 +252,7 @@ mod tests {
             .preview_by_file_type
             .insert("markdown".into(), true);
         settings.preview_by_file_type.insert("svg".into(), false);
+        settings.ai_cli.language = crate::models::AiLanguagePreference::Ru;
         settings.ai_cli.model = Some("gemini-helium".into());
         settings.ai_cli.effort = Some("low".into());
         settings.ai_cli.explain_model = Some("gemini-4-neon".into());
@@ -273,6 +274,10 @@ mod tests {
         assert_eq!(reloaded.right_panel_width_px, 420);
         assert_eq!(reloaded.preview_by_file_type.get("markdown"), Some(&true));
         assert_eq!(reloaded.preview_by_file_type.get("svg"), Some(&false));
+        assert_eq!(
+            reloaded.ai_cli.language,
+            crate::models::AiLanguagePreference::Ru
+        );
         assert_eq!(reloaded.ai_cli.model.as_deref(), Some("gemini-helium"));
         assert_eq!(reloaded.ai_cli.effort.as_deref(), Some("low"));
         assert_eq!(reloaded.ai_cli.explain_model.as_deref(), Some("gemini-4-neon"));
@@ -341,6 +346,10 @@ mod tests {
         );
         assert!(loaded.preview_by_file_type.is_empty());
         assert_eq!(loaded.editor.preset, crate::models::EditorPreset::Cursor);
+        assert_eq!(
+            loaded.ai_cli.language,
+            crate::models::AiLanguagePreference::App
+        );
         assert!(loaded.ai_cli.model.is_none());
         assert!(loaded.ai_cli.effort.is_none());
         assert!(loaded.ai_cli.explain_model.is_none());

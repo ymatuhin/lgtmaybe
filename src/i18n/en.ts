@@ -530,6 +530,8 @@ export const enMessages: Messages = {
     } as Record<MechanicalCategory, { label: string; description: string }>,
     aiPresetLabel: "CLI preset",
     aiPresetCustom: "Custom CLI command",
+    aiLanguageLabel: "AI response language",
+    aiLanguageApp: "Same as app",
     aiModelLabel: "Model",
     aiCodexModelDefault: "Default (from Codex)",
     aiModelDefault: "Default (from agy)",

@@ -482,6 +482,8 @@ pub struct AiCliSettings {
     pub custom_command: String,
     pub delivery: PromptDelivery,
     #[serde(default)]
+    pub language: AiLanguagePreference,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
@@ -509,6 +511,7 @@ impl Default for AiCliSettings {
             preset: AiCliPreset::Claude,
             custom_command: "claude -p".to_string(),
             delivery: PromptDelivery::Stdin,
+            language: AiLanguagePreference::App,
             model: None,
             effort: None,
             codex_model: None,
@@ -536,6 +539,15 @@ pub enum UiLocale {
 pub enum LanguagePreference {
     #[default]
     System,
+    Ru,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AiLanguagePreference {
+    #[default]
+    App,
     Ru,
     En,
 }

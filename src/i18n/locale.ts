@@ -1,4 +1,8 @@
-import type { LanguagePreference, UiLocale } from "../types/ipc";
+import type {
+  AiLanguagePreference,
+  LanguagePreference,
+  UiLocale,
+} from "../types/ipc";
 
 // Cyrillic-script and post-Soviet / Russian-adjacent primary language subtags
 const RUSSIAN_LIKE_PRIMARY_LANGS = new Set([
@@ -85,4 +89,14 @@ export function resolveLocale(
     return preference;
   }
   return detectSystemLocale(languages);
+}
+
+export function resolveAiLocale(
+  preference: AiLanguagePreference | null | undefined,
+  appLocale: UiLocale,
+): UiLocale {
+  if (preference === "ru" || preference === "en") {
+    return preference;
+  }
+  return appLocale;
 }

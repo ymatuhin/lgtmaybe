@@ -541,6 +541,8 @@ export const ruMessages = {
     } as Record<MechanicalCategory, { label: string; description: string }>,
     aiPresetLabel: "Пресет CLI",
     aiPresetCustom: "Произвольная CLI-команда",
+    aiLanguageLabel: "Язык ответов ИИ",
+    aiLanguageApp: "Как в приложении",
     aiModelLabel: "Модель",
     aiCodexModelDefault: "По умолчанию (из Codex)",
     aiModelDefault: "По умолчанию (из agy)",

@@ -34,6 +34,7 @@ const { locale, m } = useI18n();
 function cloneSettings(value: AppSettings): AppSettings {
   const cloned = JSON.parse(JSON.stringify(value)) as AppSettings;
   cloned.language = cloned.language ?? "system";
+  cloned.aiCli.language = cloned.aiCli.language ?? "app";
   cloned.autoAcceptRules = cloned.autoAcceptRules.map((rule) => ({
     ...rule,
     name: resolveAutoAcceptRuleName(rule, locale.value),
@@ -823,15 +824,26 @@ async function handleInstallCli() {
 
       <!-- AI CLI Settings (FR-21) -->
       <section v-else-if="activeTab === 'ai'" class="form-grid">
-        <label class="field">
-          <span>{{ m.settings.aiPresetLabel }}</span>
-          <select v-model="draft.aiCli.preset">
-            <option value="claude">Claude (claude -p)</option>
-            <option value="codex">Codex / GPT (codex exec)</option>
-            <option value="antigravity">Antigravity (agy -p)</option>
-            <option value="custom">{{ m.settings.aiPresetCustom }}</option>
-          </select>
-        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>{{ m.settings.aiPresetLabel }}</span>
+            <select v-model="draft.aiCli.preset">
+              <option value="claude">Claude (claude -p)</option>
+              <option value="codex">Codex / GPT (codex exec)</option>
+              <option value="antigravity">Antigravity (agy -p)</option>
+              <option value="custom">{{ m.settings.aiPresetCustom }}</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>{{ m.settings.aiLanguageLabel }}</span>
+            <select v-model="draft.aiCli.language">
+              <option value="app">{{ m.settings.aiLanguageApp }}</option>
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+        </div>
 
         <template v-if="isCodex || draft.aiCli.preset === 'antigravity'">
           <div class="field-row">

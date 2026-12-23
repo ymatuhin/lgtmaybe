@@ -37,6 +37,7 @@ import {
   getMessages,
   messages,
   refreshSystemLocale,
+  resolveAiLocale,
   setLanguagePreference,
 } from "../i18n";
 import { resolveScheme } from "../themes/schemes";
@@ -142,6 +143,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     preset: "claude",
     customCommand: "claude -p",
     delivery: "stdin",
+    language: "app",
     model: null,
     effort: null,
     codexModel: null,
@@ -211,6 +213,7 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     aiCli: {
       ...DEFAULT_SETTINGS.aiCli,
       ...(raw.aiCli ?? {}),
+      language: raw.aiCli?.language ?? DEFAULT_SETTINGS.aiCli.language,
     },
     editor: {
       ...DEFAULT_SETTINGS.editor,
@@ -1444,6 +1447,7 @@ export function useReviewWorkspace() {
     const snippet = options?.snippet ?? null;
     const question = options?.question ?? null;
     const ai = settings.value.aiCli;
+    const aiLocale = resolveAiLocale(ai.language, getLocale());
     const explainModel =
       ai.preset === "codex"
         ? (ai.codexExplainModel || ai.codexModel || null)
@@ -1462,6 +1466,7 @@ export function useReviewWorkspace() {
       ai.preset,
       explainModel,
       explainEffort,
+      aiLocale,
     ]);
 
     const existing = explanationsByFile.value[path];
@@ -1518,7 +1523,7 @@ export function useReviewWorkspace() {
         endLine,
         snippet,
         question,
-        locale: getLocale(),
+        locale: aiLocale,
       });
       if (
         currentWorkspaceTarget.value !== reqTargetKey ||
@@ -1723,6 +1728,7 @@ export function useReviewWorkspace() {
     const reqEpoch = sessionResetEpochs.get(reqTargetKey) ?? 0;
     const reqEntries = entries.value;
     const includeFullDiff = settings.value.aiCli.includeFullDiff;
+    const aiLocale = resolveAiLocale(settings.value.aiCli.language, getLocale());
 
     const nextInFlight = new Set(inFlightAiTargets.value);
     nextInFlight.add(reqTargetKey);
@@ -1740,7 +1746,7 @@ export function useReviewWorkspace() {
         reqSource,
         reqEntries,
         includeFullDiff,
-        getLocale(),
+        aiLocale,
       );
       const isSameEpoch = (sessionResetEpochs.get(reqTargetKey) ?? 0) === reqEpoch;
       if (

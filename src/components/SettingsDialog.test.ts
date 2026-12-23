@@ -84,7 +84,7 @@ it("keeps Codex options separate and clears unsupported effort on model change",
   const view = await mountSettingsDialog({ settings, onSave });
   try {
     await view.openTab("Этапы");
-    const [preset, model, effort] = view.container.querySelectorAll("select");
+    const [preset, , model, effort] = view.container.querySelectorAll("select");
     async function select(field: HTMLSelectElement, value: string) {
       field.value = value;
       field.dispatchEvent(new Event("change"));
@@ -127,7 +127,7 @@ it("configures separate explain model and effort with inheritance and compatibil
   const view = await mountSettingsDialog({ settings, onSave });
   try {
     await view.openTab("Этапы");
-    const [preset, , , explainModel, explainEffort] =
+    const [preset, , , , explainModel, explainEffort] =
       view.container.querySelectorAll("select");
     async function select(field: HTMLSelectElement, value: string) {
       field.value = value;
@@ -148,7 +148,7 @@ it("configures separate explain model and effort with inheritance and compatibil
 
     // Codex stores explain overrides separately and drops incompatible efforts
     await select(preset, "codex");
-    const [, mainCodexModel, mainCodexEffort, codexExplainModel, codexExplainEffort] =
+    const [, , mainCodexModel, mainCodexEffort, codexExplainModel, codexExplainEffort] =
       view.container.querySelectorAll("select");
     await select(mainCodexModel, "gpt-6.3-astra");
     await select(mainCodexEffort, "persistent");
@@ -171,6 +171,35 @@ it("configures separate explain model and effort with inheritance and compatibil
       codexExplainModel: "gpt-6-luna",
       codexExplainEffort: "low",
     });
+  } finally {
+    view.unmount();
+  }
+});
+
+it("configures AI response language separately from app language with app default", async () => {
+  const settings = cloneSettings(DEFAULT_SETTINGS);
+  settings.language = "ru";
+  const onSave = vi.fn();
+  const view = await mountSettingsDialog({ settings, onSave });
+  try {
+    await view.openTab("Этапы");
+    const [, aiLanguage] = view.container.querySelectorAll("select");
+    expect(aiLanguage.value).toBe("app");
+    expect(Array.from(aiLanguage.options).map((o) => o.value)).toEqual([
+      "app",
+      "ru",
+      "en",
+    ]);
+
+    aiLanguage.value = "en";
+    aiLanguage.dispatchEvent(new Event("change"));
+    await nextTick();
+
+    view.container.querySelector<HTMLButtonElement>(".btn-primary")!.click();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const saved = onSave.mock.calls[0][0] as AppSettings;
+    expect(saved.language).toBe("ru");
+    expect(saved.aiCli.language).toBe("en");
   } finally {
     view.unmount();
   }

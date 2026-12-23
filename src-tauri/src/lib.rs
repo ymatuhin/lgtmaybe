@@ -39,12 +39,12 @@ use crate::git::{
 };
 use crate::images::build_image_diff;
 use crate::models::{
-    AiExplainResult, AiGroupingResult, AppSettings, CliInstallResult, CommentStatus, CommitEntry,
-    CompareSource, ContextExpansion, DiffEngineMode, DiffEntriesResponse, DiffFileEntry,
-    DiffSearchResponse, DiffSummariesEnrichedPayload, EditorPreset, EditorSettings,
-    EntryAstSummaryUpdate, FileDiffDetail, GitRefEntry, ImageDiffDetail, LanguagePreference,
-    LaunchTarget, RecentRepo, RepoContext, ReviewComment, ReviewSession, ReviewedFileRecord,
-    UiLocale, clamp_ui_zoom_percent,
+    AiExplainResult, AiGroupingResult, AiLanguagePreference, AppSettings, CliInstallResult,
+    CommentStatus, CommitEntry, CompareSource, ContextExpansion, DiffEngineMode,
+    DiffEntriesResponse, DiffFileEntry, DiffSearchResponse, DiffSummariesEnrichedPayload,
+    EditorPreset, EditorSettings, EntryAstSummaryUpdate, FileDiffDetail, GitRefEntry,
+    ImageDiffDetail, LanguagePreference, LaunchTarget, RecentRepo, RepoContext, ReviewComment,
+    ReviewSession, ReviewedFileRecord, UiLocale, clamp_ui_zoom_percent,
 };
 use crate::storage::{Storage, now_unix_secs, repo_exists, sha256_hex};
 use crate::watcher::RepoWatcherManager;
@@ -284,6 +284,20 @@ fn resolve_backend_locale(pref: LanguagePreference) -> UiLocale {
         LanguagePreference::Ru => UiLocale::Ru,
         LanguagePreference::En => UiLocale::En,
         LanguagePreference::System => detect_env_locale(),
+    }
+}
+
+fn resolve_ai_locale(
+    ai_pref: AiLanguagePreference,
+    fallback_locale: Option<UiLocale>,
+    app_pref: LanguagePreference,
+) -> UiLocale {
+    match ai_pref {
+        AiLanguagePreference::Ru => UiLocale::Ru,
+        AiLanguagePreference::En => UiLocale::En,
+        AiLanguagePreference::App => {
+            fallback_locale.unwrap_or_else(|| resolve_backend_locale(app_pref))
+        }
     }
 }
 
@@ -1067,7 +1081,7 @@ async fn run_ai_grouping(
         .unwrap_or(0);
     let entry_paths: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
     let settings = state.storage.load_settings();
-    let effective_locale = locale.unwrap_or_else(|| resolve_backend_locale(settings.language));
+    let effective_locale = resolve_ai_locale(settings.ai_cli.language, locale, settings.language);
     let diff_cache = state.diff_cache.clone();
     let root = PathBuf::from(&repo_path);
     let source_clone = source.clone();
@@ -1179,7 +1193,7 @@ async fn run_ai_explain(
     locale: Option<UiLocale>,
 ) -> Result<AiExplainResult, String> {
     let settings = state.storage.load_settings();
-    let effective_locale = locale.unwrap_or_else(|| resolve_backend_locale(settings.language));
+    let effective_locale = resolve_ai_locale(settings.ai_cli.language, locale, settings.language);
     let diff_cache = state.diff_cache.clone();
     let root = PathBuf::from(&repo_path);
     let root_for_read = root.clone();
@@ -1728,5 +1742,29 @@ mod tests {
         assert_eq!(manual_before, prev_bytes);
         assert!(manual_can_show);
         assert!(manual_used);
+    }
+
+    #[test]
+    fn resolves_ai_locale_with_app_fallback_and_explicit_override() {
+        assert_eq!(
+            resolve_ai_locale(AiLanguagePreference::App, Some(UiLocale::Ru), LanguagePreference::En),
+            UiLocale::Ru
+        );
+        assert_eq!(
+            resolve_ai_locale(AiLanguagePreference::App, None, LanguagePreference::Ru),
+            UiLocale::Ru
+        );
+        assert_eq!(
+            resolve_ai_locale(AiLanguagePreference::App, None, LanguagePreference::En),
+            UiLocale::En
+        );
+        assert_eq!(
+            resolve_ai_locale(AiLanguagePreference::En, Some(UiLocale::Ru), LanguagePreference::Ru),
+            UiLocale::En
+        );
+        assert_eq!(
+            resolve_ai_locale(AiLanguagePreference::Ru, Some(UiLocale::En), LanguagePreference::En),
+            UiLocale::Ru
+        );
     }
 }
