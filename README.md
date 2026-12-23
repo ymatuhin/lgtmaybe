@@ -1,119 +1,121 @@
 # lgtmaybe
 
-Локальное десктопное приложение для код-ревью изменений в Git — в первую очередь после работы ИИ-агентов. Убирает визуальный шум, показывает изменения на уровне синтаксиса, сохраняет прогресс ревью между итерациями и собирает замечания в готовый промпт.
+**English** | [Русский](README.ru.md)
 
-Построено на **Tauri 2** (Rust + Vue 3 + TypeScript). Код и сессии ревью хранятся локально; репозиторий открывается в режиме только чтения (без `stage`, `discard` и `commit`).
+A local desktop app for reviewing Git changes — built primarily for reviewing AI agent output. Cuts visual noise, highlights syntax-level changes, preserves review progress across iterations, and compiles feedback into a ready-to-paste prompt.
 
-## Скриншоты
+Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions stay local; repositories open in read-only mode (no `stage`, `discard`, or `commit`).
 
-### Незакоммиченные изменения, режим «Две колонки» и панель этапов (тёмная тема)
+## Screenshots
 
-![Незакоммиченные изменения в режиме «Две колонки», тёмная тема](docs/screenshots/review-split-dark.png)
+### Uncommitted changes, Split view, and Stages panel (dark theme)
 
-### Просмотр коммита в режиме «Одна колонка» (светлая тема)
+![Uncommitted changes in Split view, dark theme](docs/screenshots/review-split-dark.png)
 
-![Просмотр коммита в режиме «Одна колонка», светлая тема](docs/screenshots/review-unified-light.png)
+### Viewing a commit in Unified mode (light theme)
 
-### Сравнение диапазона коммитов `base..head`
+![Viewing a commit in Unified mode, light theme](docs/screenshots/review-unified-light.png)
 
-![Сравнение диапазона коммитов в режиме «Две колонки»](docs/screenshots/review-compare-dark.png)
+### Comparing a commit range `base..head`
 
-## Возможности
+![Comparing a commit range in Split view](docs/screenshots/review-compare-dark.png)
 
-- **Источники сравнения Git:**
-  - `Uncommitted` — незакоммиченные изменения рабочей копии (staged, unstaged и untracked).
-  - `History` — просмотр отдельных коммитов локальной истории.
-  - `Compare` — сравнение двух ссылок (`base..head`: ветки, теги, коммиты).
-  - Переключение между недавними репозиториями и `git worktree`, автоматическое обновление диффа при изменении файлов (live reload).
-- **Структурный и построчный дифф:**
-  - Встроенный AST-движок [`omnidiff`](https://crates.io/crates/omnidiff) на базе Tree-sitter: точечное выделение изменённых узлов синтаксиса и маркеры перемещённых блоков внутри файла.
-  - Построчный режим с подсветкой слов и автоматическим откатом для неподдерживаемых языков.
-  - Отображение в одну (`Unified`) или две колонки (`Split`), перенос строк, раскрытие скрытого контекста, подсветка синтаксиса (Shiki).
-  - Фильтры антишума: скрытие пробелов/форматирования и сворачивание блоков импортов.
-  - Обработка переименований (`git -M`), свёрнутый режим для больших/минифицированных файлов и карточка метаданных для бинарных файлов.
-- **Классификация механических правок и автоприёмка:**
-  - Автоматические бейджи и компактные сводки для категорий: чистый перенос файла, только форматирование, только импорты, только комментарии, только типы, переименование символа, замена идентификатора.
-  - Глобальные правила автоприёмки по glob-паттерну, виду механической правки и максимальному числу изменённых строк — подходящие файлы выносятся в отдельную свёрнутую секцию дерева.
-- **Прогресс ревью между итерациями:**
-  - При отметке файла как «Просмотрено» сохраняется снимок его версии. После новых правок неизменённые файлы остаются просмотренными, а изменившиеся получают пометку обновления и переключатель «Изменения с последнего просмотра».
-  - Состояние ревью, комментарии и ИИ-этапы сохраняются локально по репозиторию и цели сравнения.
-- **Превью изображений и Markdown:**
-  - Сравнение изображений (PNG, JPEG, WebP, GIF, SVG и др.) в режимах `Side-by-side` и `Наложение` (onion skin) с отображением разрешения, формата и изменения размера.
-  - Превью Markdown-файлов (`Стало` и `Было / Стало`).
-- **Комментарии и экспорт промпта:**
-  - Комментарии к строке, диапазону строк или файлу целиком со статусами `Черновик` и `Отправлен`.
-  - Сборка черновиков в структурированный Markdown-промпт (путь, строки, фрагмент кода, текст замечания) с копированием в буфер обмена.
-- **ИИ-группировка и объяснение через локальный CLI:**
-  - Разбиение диффа на смысловые этапы ревью (`Этапы (ИИ)`) и объяснение изменений по файлу.
-  - Встроенные пресеты: Claude (`claude -p`), Codex (`codex exec`), Antigravity (`agy -p`) или произвольная CLI-команда. Внешние вызовы выполняются только через выбранный локальный CLI.
-- **Навигация и окружение:**
-  - Дерево файлов со схлопыванием одиночных вложенных каталогов, поиск по файлам и изменённым символам (`/` или `⌘P`), поиск по тексту диффа (`⌘F`).
-  - Открытие файла на нужной строке во внешнем редакторе (Cursor, VS Code, Zed, WebStorm или своя команда).
-  - Встроенные светлые и тёмные темы (с поддержкой системной), настройка шрифта кода и масштаба интерфейса (`75%–200%`).
+## Features
 
-## Установка (macOS)
+- **Git comparison sources:**
+  - `Uncommitted` — uncommitted working tree changes (staged, unstaged, and untracked).
+  - `History` — inspect individual commits from local history.
+  - `Compare` — compare two refs (`base..head`: branches, tags, commits).
+  - Switch between recent repositories and `git worktree`, with automatic diff refresh when files change (live reload).
+- **Structural and line-based diffs:**
+  - Built-in Tree-sitter AST engine [`omnidiff`](https://crates.io/crates/omnidiff): fine-grained highlighting of changed syntax nodes and markers for moved blocks within a file.
+  - Line-based mode with word-level highlighting and automatic fallback for unsupported languages.
+  - `Unified` and `Split` view modes, word wrap, expandable hidden context, and syntax highlighting (Shiki).
+  - Noise filters: hide whitespace/formatting and collapse import blocks.
+  - Rename detection (`git -M`), collapsed mode for large/minified files, and metadata cards for binary files.
+- **Mechanical edit classification and auto-accept:**
+  - Automatic badges and compact summaries for: pure file rename, formatting only, imports only, comments only, types only, symbol rename, and identifier replace.
+  - Global auto-accept rules by glob pattern, mechanical edit kind, and max changed lines — matching files are grouped into a separate collapsed section in the file tree.
+- **Persistent review progress across iterations:**
+  - Marking a file as "Reviewed" saves a snapshot of its version. After new edits, unchanged files stay reviewed, while modified ones get an `Updated` badge and a "Since review" toggle.
+  - Review state, comments, and AI stages are stored locally per repository and comparison target.
+- **Image and Markdown previews:**
+  - Image comparison (PNG, JPEG, WebP, GIF, SVG, etc.) in `Side-by-side` and `Overlay` (onion skin) modes showing resolution, format, and size change.
+  - Markdown preview (`After` and `Before / After`).
+- **Comments and prompt export:**
+  - Comments on a line, line range, or whole file with `Draft` and `Sent` statuses.
+  - Compiles drafts into a structured Markdown prompt (path, lines, code snippet, comment text) and copies it to the clipboard.
+- **AI grouping and explanations via local CLI:**
+  - Splits a diff into logical review stages (`Stages (AI)`) and explains changes per file.
+  - Built-in presets: Claude (`claude -p`), Codex (`codex exec`), Antigravity (`agy -p`), or a custom CLI command. External calls run only through the selected local CLI.
+- **Navigation and environment:**
+  - File tree with single-child folder compaction, quick search for files and changed symbols (`/` or `⌘P`), and diff text search (`⌘F`).
+  - Open a file at the target line in an external editor (Cursor, VS Code, Zed, WebStorm, or a custom command).
+  - Built-in light and dark themes (with system theme support), configurable code font, and UI scale (`75%–200%`).
 
-Готовые сборки (универсальный `.dmg` для Apple Silicon и Intel) публикуются в [GitHub Releases](https://github.com/ymatuhin/lgtmaybe/releases/latest).
+## Installation (macOS)
 
-1. Скачайте `.dmg` из последнего релиза, откройте его и перетащите `lgtmaybe.app` в папку **Applications**.
-2. Сборки пока не подписаны сертификатом Apple Developer, поэтому при первом запуске macOS может заблокировать приложение (Gatekeeper). Снимите карантин командой в терминале:
+Prebuilt binaries (universal `.dmg` for Apple Silicon and Intel) are published on [GitHub Releases](https://github.com/ymatuhin/lgtmaybe/releases/latest).
+
+1. Download the `.dmg` from the latest release, open it, and drag `lgtmaybe.app` into **Applications**.
+2. Builds are not yet signed with an Apple Developer certificate, so macOS Gatekeeper may block the app on first launch. Remove the quarantine attribute in the terminal:
    ```bash
    xattr -cr /Applications/lgtmaybe.app
    ```
-3. Откройте `lgtmaybe` как обычно.
+3. Open `lgtmaybe` as usual.
 
-## Запуск из терминала (CLI)
+## Launching from the terminal (CLI)
 
 ```bash
 lgtmaybe [path] [ref]
 ```
 
-- `path` — путь к репозиторию (по умолчанию текущая директория).
-- `ref` — опциональная цель сравнения (ветка, коммит или диапазон `base..head`).
+- `path` — path to the repository (defaults to the current directory).
+- `ref` — optional comparison target (branch, commit, or `base..head` range).
 
-Установить команду `lgtmaybe` в `~/.local/bin/lgtmaybe` можно из окна настроек приложения (`⌘,` → вкладка CLI) или использовать скрипт [bin/lgtmaybe](bin/lgtmaybe).
+You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app settings (`⌘,` → Files & CLI tab) or use the [bin/lgtmaybe](bin/lgtmaybe) script directly.
 
-## Горячие клавиши
+## Keyboard shortcuts
 
-| Клавиша | Действие |
+| Key | Action |
 | --- | --- |
-| `j` / `↓` | Следующий файл |
-| `k` / `↑` | Предыдущий файл |
-| `]` / `[` | Следующий / предыдущий ханк |
-| `n` | Следующий непросмотренный файл |
-| `v` | Переключить «Просмотрено» и перейти к следующему файлу |
-| `c` | Добавить комментарий к выделенной строке или файлу |
-| `s` | Переключить «Одна колонка» / «Две колонки» |
-| `/` или `⌘P` (`Ctrl+P`) | Быстрый поиск файла или символа |
-| `⌘F` (`Ctrl+F`) | Поиск по тексту диффа |
-| `⌘,` (`Ctrl+,`) | Открыть настройки |
-| `⌘+` / `⌘−` / `⌘0` | Масштаб интерфейса (увеличить / уменьшить / 100%) |
-| `?` | Справка по горячим клавишам |
+| `j` / `↓` | Next file |
+| `k` / `↑` | Previous file |
+| `]` / `[` | Next / previous hunk |
+| `n` | Next unreviewed file |
+| `v` | Toggle Reviewed and jump to next file |
+| `c` | Add comment to selected line(s) or file |
+| `s` | Toggle Unified / Split view |
+| `/` or `⌘P` (`Ctrl+P`) | Quick jump to file or symbol |
+| `⌘F` (`Ctrl+F`) | Search diff text |
+| `⌘,` (`Ctrl+,`) | Open settings |
+| `⌘+` / `⌘−` / `⌘0` | UI scale (zoom in / out / 100%) |
+| `?` | Keyboard shortcuts help |
 
-## Сборка из исходников
+## Building from source
 
-### Требования
+### Prerequisites
 
-- Node.js и `pnpm`
+- Node.js and `pnpm`
 - Rust `1.92+` (edition 2024)
-- Системные зависимости [Tauri 2](https://v2.tauri.app/start/prerequisites/) (на macOS — Xcode Command Line Tools)
+- [Tauri 2](https://v2.tauri.app/start/prerequisites/) system prerequisites (Xcode Command Line Tools on macOS)
 
-### Команды
+### Commands
 
 ```bash
-# Установка зависимостей фронтенда
+# Install frontend dependencies
 pnpm install
 
-# Запуск в режиме разработки
+# Run in development mode
 pnpm tauri dev
 
-# Релизная сборка приложения (.app / .dmg на macOS)
+# Build release bundle (.app / .dmg on macOS)
 pnpm tauri build
 ```
 
-На macOS готовый бандл создаётся в `src-tauri/target/release/bundle/macos/lgtmaybe.app`.
+On macOS, the release bundle is created at `src-tauri/target/release/bundle/macos/lgtmaybe.app`.
 
-### Проверки и тесты
+### Checks and tests
 
 ```bash
 pnpm typecheck
@@ -121,12 +123,12 @@ pnpm test
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-### Выпуск релиза
+### Releasing
 
-1. Обновите версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml` (и обновите `src-tauri/Cargo.lock` через `cargo check --manifest-path src-tauri/Cargo.toml`).
-2. Закоммитьте изменения, создайте тег `vX.Y.Z` и запушьте его в репозиторий — workflow [.github/workflows/release.yml](.github/workflows/release.yml) соберёт универсальный `.dmg` для macOS и опубликует релиз на GitHub.
+1. Bump the version in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (and update `src-tauri/Cargo.lock` via `cargo check --manifest-path src-tauri/Cargo.toml`).
+2. Commit the changes, create a `vX.Y.Z` tag, and push it — the [.github/workflows/release.yml](.github/workflows/release.yml) workflow will build a universal macOS `.dmg` and publish the release on GitHub.
 
-## Документация и лицензия
+## Documentation and license
 
-- Функциональные требования v1: [docs/requirements.md](docs/requirements.md)
-- Лицензия: [AGPL-3.0-only](LICENSE)
+- Functional requirements v1 (in Russian): [docs/requirements.md](docs/requirements.md)
+- License: [AGPL-3.0-only](LICENSE)
