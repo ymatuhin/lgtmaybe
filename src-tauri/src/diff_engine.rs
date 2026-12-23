@@ -971,8 +971,12 @@ pub fn compute_file_diff(
         Preset::Extended
     };
 
+    let is_whole_file_change = before_lines.is_empty() || after_lines.is_empty();
+
     let (before_spans, before_arrows, after_spans, after_arrows) =
-        if let (Some(od), DiffEngineMode::Structural) = (&omnidiff_result, engine_used) {
+        if let (Some(od), DiffEngineMode::Structural) = (&omnidiff_result, engine_used)
+            && !is_whole_file_change
+        {
             let (bs, ba) = build_omnidiff_line_maps(od, Side::Before, preset, &before_lines);
             let (as_, aa) = build_omnidiff_line_maps(od, Side::After, preset, &after_lines);
             (bs, ba, as_, aa)
@@ -1035,7 +1039,8 @@ pub fn compute_file_diff(
                         let text = before_lines.get(old_i).copied().unwrap_or("");
                         let spans = before_spans.get(&old_i).cloned().unwrap_or_default();
                         let arrow = before_arrows.get(&old_i).cloned();
-                        if engine_used == DiffEngineMode::Structural
+                        if !is_whole_file_change
+                            && engine_used == DiffEngineMode::Structural
                             && ignore_whitespace
                             && spans.is_empty()
                             && arrow.is_none()
@@ -1071,7 +1076,8 @@ pub fn compute_file_diff(
                         let text = after_lines.get(new_i).copied().unwrap_or("");
                         let spans = after_spans.get(&new_i).cloned().unwrap_or_default();
                         let arrow = after_arrows.get(&new_i).cloned();
-                        if engine_used == DiffEngineMode::Structural
+                        if !is_whole_file_change
+                            && engine_used == DiffEngineMode::Structural
                             && ignore_whitespace
                             && spans.is_empty()
                             && arrow.is_none()
@@ -1919,5 +1925,78 @@ mod tests {
         assert_eq!(truncated.matches.len(), 1);
         assert_eq!(truncated.total_matches, 2);
         assert!(truncated.truncated);
+    }
+
+    #[test]
+    fn omits_inline_spans_for_whole_file_additions_and_deletions() {
+        let cache = DiffCache::default();
+        let content = b"import { a } from './a';\n\nexport const x = 1;\n";
+
+        for ignore_whitespace in [false, true] {
+            let added = compute_file_diff(
+                &cache,
+                FileStatus::Added,
+                None,
+                "src/new.ts",
+                b"",
+                content,
+                DiffEngineMode::Structural,
+                ignore_whitespace,
+                false,
+                false,
+                false,
+                5_000,
+                1_048_576,
+            );
+            assert_eq!(added.hunks.len(), 1);
+            assert_eq!(added.hunks[0].lines.len(), 3);
+            assert!(added.hunks[0]
+                .lines
+                .iter()
+                .all(|l| l.kind == DiffLineKind::Added && l.spans.is_empty()));
+
+            let deleted = compute_file_diff(
+                &cache,
+                FileStatus::Deleted,
+                None,
+                "src/old.ts",
+                content,
+                b"",
+                DiffEngineMode::Structural,
+                ignore_whitespace,
+                false,
+                false,
+                false,
+                5_000,
+                1_048_576,
+            );
+            assert_eq!(deleted.hunks.len(), 1);
+            assert_eq!(deleted.hunks[0].lines.len(), 3);
+            assert!(deleted.hunks[0]
+                .lines
+                .iter()
+                .all(|l| l.kind == DiffLineKind::Deleted && l.spans.is_empty()));
+        }
+
+        // An added file diffed against a previous review snapshot still keeps inline spans
+        let since_review = compute_file_diff(
+            &cache,
+            FileStatus::Added,
+            None,
+            "src/new.ts",
+            b"export const x = 1;\n",
+            b"export const x = 2;\n",
+            DiffEngineMode::Structural,
+            false,
+            false,
+            true,
+            true,
+            5_000,
+            1_048_576,
+        );
+        assert!(since_review.hunks[0]
+            .lines
+            .iter()
+            .any(|l| !l.spans.is_empty()));
     }
 }
