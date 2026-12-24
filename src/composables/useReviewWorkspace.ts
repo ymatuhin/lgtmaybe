@@ -45,6 +45,7 @@ import type {
   FileDiffDetail,
   GitRefEntry,
   ImageDiffDetail,
+  MarkdownPreviewMode,
   RecentRepo,
   RepoContext,
   ReviewContext,
@@ -125,6 +126,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
   rightPanelWidthPx: PANEL_WIDTH_BOUNDS.right.default,
   previewByFileType: {},
+  markdownPreviewMode: "after",
   largeFileLineLimit: 5000,
   largeFileByteLimit: 1048576,
   autoAcceptRules: createDefaultAutoAcceptRules(),
@@ -182,6 +184,7 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     leftPanelWidthPx: clampPanelWidthPx("left", raw.leftPanelWidthPx),
     rightPanelWidthPx: clampPanelWidthPx("right", raw.rightPanelWidthPx),
     previewByFileType: { ...(raw.previewByFileType ?? {}) },
+    markdownPreviewMode: raw.markdownPreviewMode === "split" ? "split" : "after",
     editor: {
       ...DEFAULT_SETTINGS.editor,
       ...(raw.editor ?? {}),
@@ -1300,6 +1303,11 @@ export function useReviewWorkspace() {
     patchSettings({ viewMode: mode });
   }
 
+  function setMarkdownPreviewMode(mode: MarkdownPreviewMode) {
+    if (settings.value.markdownPreviewMode === mode) return;
+    patchSettings({ markdownPreviewMode: mode });
+  }
+
   async function setUiZoom(nextPercent: number) {
     const clamped = Math.min(200, Math.max(75, Math.round(nextPercent)));
     if (settings.value.uiZoomPercent === clamped) return;
@@ -1577,6 +1585,7 @@ export function useReviewWorkspace() {
     updateSettings,
     resetSettings,
     setViewMode,
+    setMarkdownPreviewMode,
     setUiZoom,
     stepUiZoom,
     toggleIgnoreWhitespace,

@@ -316,6 +316,7 @@ export type UiLocale = "ru" | "en";
 export type LanguagePreference = "system" | UiLocale;
 export type ThemeMode = "system" | "light" | "dark";
 export type ViewMode = "unified" | "split";
+export type MarkdownPreviewMode = "after" | "split";
 
 export interface AppSettings {
   language: LanguagePreference;
@@ -337,6 +338,7 @@ export interface AppSettings {
   leftPanelWidthPx: number;
   rightPanelWidthPx: number;
   previewByFileType: Record<string, boolean>;
+  markdownPreviewMode: MarkdownPreviewMode;
   largeFileLineLimit: number;
   largeFileByteLimit: number;
   autoAcceptRules: AutoAcceptRule[];

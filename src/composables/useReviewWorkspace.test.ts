@@ -1105,6 +1105,33 @@ describe("useReviewWorkspace preview preference by file type", () => {
     expect(ws2.isFileInPreview("diagram.svg")).toBe(false);
     ws2.dispose();
   });
+
+  it("persists markdown preview mode across reloads and skips redundant saves", async () => {
+    const ws = useReviewWorkspace();
+    await ws.init();
+
+    expect(ws.settings.value.markdownPreviewMode).toBe("after");
+
+    apiMocks.saveSettings.mockClear();
+    ws.setMarkdownPreviewMode("after");
+    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+    ws.setMarkdownPreviewMode("split");
+    expect(ws.settings.value.markdownPreviewMode).toBe("split");
+    expect(apiMocks.saveSettings).toHaveBeenCalledTimes(1);
+    expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ markdownPreviewMode: "split" }),
+    );
+
+    const savedSettings = ws.settings.value;
+    ws.dispose();
+
+    apiMocks.getSettings.mockResolvedValueOnce(savedSettings);
+    const ws2 = useReviewWorkspace();
+    await ws2.init();
+    expect(ws2.settings.value.markdownPreviewMode).toBe("split");
+    ws2.dispose();
+  });
 });
 
 describe("useReviewWorkspace diff engine setting", () => {
@@ -1340,6 +1367,7 @@ describe("useReviewWorkspace resetSettings", () => {
       leftPanelWidthPx: 420,
       rightPanelWidthPx: 460,
       previewByFileType: { markdown: true, svg: false },
+      markdownPreviewMode: "split",
       largeFileLineLimit: 12000,
       largeFileByteLimit: 2000000,
       autoAcceptRules: [],

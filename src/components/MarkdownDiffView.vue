@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 
 import { loadFileLines } from "../api/tauri";
 import { useI18n } from "../i18n";
-import type { FileDiffDetail } from "../types/ipc";
+import type { FileDiffDetail, MarkdownPreviewMode } from "../types/ipc";
 import {
   safeRenderMarkdownDiff,
   type MarkdownDiffRenderResult,
@@ -15,11 +15,15 @@ import {
 
 const props = defineProps<{
   detail: FileDiffDetail;
+  previewMode: MarkdownPreviewMode;
   shikiTheme?: string;
 }>();
 
+const emit = defineEmits<{
+  changePreviewMode: [mode: MarkdownPreviewMode];
+}>();
+
 const { locale, m } = useI18n();
-const previewMode = ref<"after" | "split">("after");
 const beforeText = ref<string | null>(null);
 const afterText = ref<string | null>(null);
 const isLoading = ref(false);
@@ -31,6 +35,9 @@ let diffRenderResult: MarkdownDiffRenderResult | null = null;
 const hasBothSides = computed(
   () =>
     (beforeText.value?.length ?? 0) > 0 && (afterText.value?.length ?? 0) > 0,
+);
+const effectivePreviewMode = computed<MarkdownPreviewMode>(() =>
+  hasBothSides.value ? props.previewMode : "after",
 );
 
 watch(
@@ -55,9 +62,6 @@ watch(
       if (cancelled) return;
       beforeText.value = beforeLines ? beforeLines.join("\n") : null;
       afterText.value = afterLines ? afterLines.join("\n") : null;
-      if (!hasBothSides.value && previewMode.value === "split") {
-        previewMode.value = "after";
-      }
     } finally {
       if (!cancelled) {
         isLoading.value = false;
@@ -73,7 +77,7 @@ watch(
     afterEl,
     beforeText,
     afterText,
-    previewMode,
+    effectivePreviewMode,
     () => props.detail.hunks,
     locale,
   ],
@@ -136,7 +140,7 @@ watch(
     if (version === 0 || !theme) return;
     const isCancelled = () => cancelled;
     const tasks: Promise<void>[] = [];
-    if (bEl && previewMode.value === "split") {
+    if (bEl && effectivePreviewMode.value === "split") {
       tasks.push(
         highlightRenderedCodeBlocks(bEl, {
           shikiTheme: theme,
@@ -149,7 +153,7 @@ watch(
     }
     if (aEl) {
       const showingBeforeInAfterPane =
-        previewMode.value === "after" && afterText.value == null;
+        effectivePreviewMode.value === "after" && afterText.value == null;
       const hash = showingBeforeInAfterPane
         ? props.detail.beforeHash || props.detail.path
         : props.detail.afterHash ||
@@ -180,15 +184,15 @@ watch(
       <div role="group" :aria-label="m.markdownDiff.modeAria" class="segmented">
         <button
           type="button"
-          :aria-pressed="previewMode === 'after'"
-          @click="previewMode = 'after'"
+          :aria-pressed="effectivePreviewMode === 'after'"
+          @click="emit('changePreviewMode', 'after')"
         >
           {{ m.markdownDiff.after }}
         </button>
         <button
           type="button"
-          :aria-pressed="previewMode === 'split'"
-          @click="previewMode = 'split'"
+          :aria-pressed="effectivePreviewMode === 'split'"
+          @click="emit('changePreviewMode', 'split')"
         >
           {{ m.markdownDiff.beforeAfter }}
         </button>
@@ -201,7 +205,7 @@ watch(
     </div>
 
     <div
-      v-else-if="previewMode === 'split' && hasBothSides"
+      v-else-if="effectivePreviewMode === 'split'"
       class="md-split"
     >
       <article class="md-pane">

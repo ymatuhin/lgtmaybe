@@ -3,7 +3,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguagePreference } from "../i18n";
-import type { DiffHunk, FileDiffDetail } from "../types/ipc";
+import type { DiffHunk, FileDiffDetail, MarkdownPreviewMode } from "../types/ipc";
 
 const loadFileLinesMock = vi.fn<(hash: string) => Promise<string[]>>();
 const highlightLinesMock = vi.fn();
@@ -109,13 +109,18 @@ describe("MarkdownDiffView", () => {
     });
 
     const detail = ref(makeDetail({ hunks: [makeReplaceHunk(3)] }));
+    const previewMode = ref<MarkdownPreviewMode>("after");
     const container = document.createElement("div");
     document.body.appendChild(container);
     const app = createApp({
       render() {
         return h(MarkdownDiffView, {
           detail: detail.value,
+          previewMode: previewMode.value,
           shikiTheme: "one-dark-pro",
+          onChangePreviewMode(mode: MarkdownPreviewMode) {
+            previewMode.value = mode;
+          },
         });
       },
     });
@@ -132,6 +137,8 @@ describe("MarkdownDiffView", () => {
 
       // Switch to Before / After mode
       const buttons = container.querySelectorAll<HTMLButtonElement>(".md-controls button");
+      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+      expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
       buttons[1].click();
       await nextTick();
 
@@ -140,6 +147,8 @@ describe("MarkdownDiffView", () => {
         expect(container.querySelector(".md-pane p.md-diff-deleted")).not.toBeNull();
         expect(container.querySelector(".md-pane p.md-diff-added")).not.toBeNull();
       });
+      expect(buttons[0].getAttribute("aria-pressed")).toBe("false");
+      expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
 
       const panes = container.querySelectorAll(".md-pane");
       expect(panes[0].querySelector("mark.md-diff-span-del")?.textContent).toBe("Старый");
@@ -154,6 +163,16 @@ describe("MarkdownDiffView", () => {
         expect(container.querySelector(".md-diff-added")).toBeNull();
         expect(container.querySelector(".md-diff-deleted")).toBeNull();
       });
+
+      // Switch back to After mode
+      buttons[0].click();
+      await nextTick();
+      await vi.waitFor(() => {
+        expect(container.querySelector(".md-single")).not.toBeNull();
+        expect(container.querySelectorAll(".md-pane")).toHaveLength(0);
+      });
+      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+      expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
     } finally {
       app.unmount();
       container.remove();
@@ -189,11 +208,14 @@ describe("MarkdownDiffView", () => {
 
     const container = document.createElement("div");
     document.body.appendChild(container);
+    const onChangePreviewMode = vi.fn();
     const app = createApp({
       render() {
         return h(MarkdownDiffView, {
           detail,
+          previewMode: "split",
           shikiTheme: "one-dark-pro",
+          onChangePreviewMode,
         });
       },
     });
@@ -205,6 +227,46 @@ describe("MarkdownDiffView", () => {
       });
       expect(container.querySelector(".md-diff-added")).toBeNull();
       expect(container.querySelector(".md-diff-span-add")).toBeNull();
+      expect(container.querySelector(".md-controls")).toBeNull();
+      expect(onChangePreviewMode).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
+
+  it("renders deleted markdown files in single pane without resetting split preview mode", async () => {
+    loadFileLinesMock.mockResolvedValue(["# Удалённый файл", "", "Старое содержимое."]);
+
+    const detail = makeDetail({
+      beforeHash: "old-hash",
+      beforeLineCount: 3,
+      afterHash: "",
+      afterLineCount: 0,
+      hunks: [],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const onChangePreviewMode = vi.fn();
+    const app = createApp({
+      render() {
+        return h(MarkdownDiffView, {
+          detail,
+          previewMode: "split",
+          shikiTheme: "one-dark-pro",
+          onChangePreviewMode,
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      await vi.waitFor(() => {
+        expect(container.querySelector(".md-single h1")?.textContent).toBe("Удалённый файл");
+      });
+      expect(container.querySelector(".md-controls")).toBeNull();
+      expect(onChangePreviewMode).not.toHaveBeenCalled();
     } finally {
       app.unmount();
       container.remove();
@@ -237,6 +299,7 @@ describe("MarkdownDiffView", () => {
       render() {
         return h(MarkdownDiffView, {
           detail,
+          previewMode: "after",
           shikiTheme: shikiTheme.value,
         });
       },

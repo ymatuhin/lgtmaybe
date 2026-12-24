@@ -1353,7 +1353,9 @@ onUnmounted(() => {
                     workspace.isFileInPreview(entry.path)
                   "
                   :detail="workspace.fileDiffsByPath.value[entry.path]"
+                  :preview-mode="workspace.settings.value.markdownPreviewMode"
                   :shiki-theme="workspace.activeScheme.value.shikiTheme"
+                  @change-preview-mode="workspace.setMarkdownPreviewMode($event)"
                 />
 
                 <FileSummaryCard
