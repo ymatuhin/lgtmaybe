@@ -384,8 +384,12 @@ const branchItems = computed(() => {
 
 .app-header.has-overlay-titlebar {
   min-height: calc(44px / var(--ui-zoom));
-  padding-top: calc(6px / var(--ui-zoom));
-  padding-bottom: calc(6px / var(--ui-zoom));
+  /* Keep single-row height pinned to the 44pt native titlebar up to 150% zoom. */
+  padding-block: clamp(
+    0px,
+    calc((44px / var(--ui-zoom) - 30px) / 2),
+    calc(6px / var(--ui-zoom))
+  );
   padding-left: calc(92px / var(--ui-zoom));
 }
 
