@@ -6,6 +6,7 @@ import {
 } from "../utils/shikiVue";
 
 import { COLOR_SCHEMES } from "../themes/schemes";
+import { adjustSyntaxTokenColor } from "../themes/syntaxContrast";
 
 const INITIAL_LANGS = [
   "typescript",
@@ -84,7 +85,7 @@ self.onmessage = async (event: MessageEvent<HighlightRequest>) => {
       line.map((tok) => ({
         content: tok.content,
         offset: tok.offset,
-        color: tok.color,
+        color: adjustSyntaxTokenColor(shikiTheme, tok.color),
       })),
     );
     const response: HighlightResponse = { id, tokens };

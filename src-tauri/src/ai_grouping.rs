@@ -62,18 +62,22 @@ pub fn build_grouping_prompt(
     let mut prompt = match locale {
         UiLocale::Ru => String::from(
             "Ты помогаешь разработчику провести код-ревью изменений. \
-Сгруппируй изменённые файлы в логические смысловые этапы в рекомендуемом порядке ревью.\n\
+Сгруппируй изменённые файлы в логические смысловые этапы в рекомендуемом порядке ревью: \
+сначала изменения с широким радиусом поражения (схемы данных, публичные API, общая инфраструктура, ключевая логика), \
+затем локальные правки, в конце механические и вспомогательные файлы.\n\
 Пиши названия, описания и заметки к файлам на русском.\n\
 Не вызывай инструменты и не читай файлы с диска — используй только данные из этого сообщения.\n\
+В `description` кратко опиши суть изменений и отметь реальный риск, компромисс или признак заплатки вместо устранения причины, только если это видно из данных.\n\
+В `note` пиши конкретно, что проверить в файле (контракт, граничный случай, побочный эффект), без общих фраз.\n\
 Верни ТОЛЬКО валидный JSON без пояснений вокруг, строго по схеме:\n\
 {\n\
   \"stages\": [\n\
     {\n\
       \"title\": \"Короткое название этапа на русском\",\n\
-      \"description\": \"Краткое пояснение сути этапа (1-2 предложения)\",\n\
+      \"description\": \"Суть этапа и главный риск/компромисс, если он есть (1-2 предложения)\",\n\
       \"order\": 1,\n\
       \"files\": [\n\
-        { \"path\": \"exact/path/from/list\", \"note\": \"зачем смотреть\", \"symbol\": \"опциональное имя функции/типа\" }\n\
+        { \"path\": \"exact/path/from/list\", \"note\": \"что конкретно проверить\", \"symbol\": \"опциональное имя функции/типа\" }\n\
       ]\n\
     }\n\
   ]\n\
@@ -82,18 +86,22 @@ pub fn build_grouping_prompt(
         ),
         UiLocale::En => String::from(
             "You are helping a developer conduct a code review. \
-Group the changed files into logical review stages in the recommended review order.\n\
+Group the changed files into logical review stages in the recommended review order: \
+wide-blast-radius changes first (data/schemas, public APIs, shared infrastructure, core logic), \
+then local changes, and mechanical or boilerplate files last.\n\
 Write stage titles, descriptions, and file notes in English.\n\
 Do not call tools or read files from disk — use only the data in this message.\n\
+In `description`, summarize the behavioral change and flag any concrete risk, compromise, or patch-over-root-cause only if evidenced by the input.\n\
+In `note`, state concretely what to verify in that file (contract, edge case, side effect) with no filler.\n\
 Return ONLY valid JSON with no surrounding explanation, strictly matching this schema:\n\
 {\n\
   \"stages\": [\n\
     {\n\
       \"title\": \"Short stage title in English\",\n\
-      \"description\": \"Brief explanation of the stage (1-2 sentences)\",\n\
+      \"description\": \"Behavioral summary and key risk/compromise if any (1-2 sentences)\",\n\
       \"order\": 1,\n\
       \"files\": [\n\
-        { \"path\": \"exact/path/from/list\", \"note\": \"why to review\", \"symbol\": \"optional function/type name\" }\n\
+        { \"path\": \"exact/path/from/list\", \"note\": \"what concretely to verify\", \"symbol\": \"optional function/type name\" }\n\
       ]\n\
     }\n\
   ]\n\
@@ -420,11 +428,16 @@ pub fn build_explain_prompt(
             };
             let task = match question {
                 Some(q) => format!(
-                    "Кратко ответь на вопрос о выделенном фрагменте на русском языке в Markdown.\n{q}"
+                    "Кратко и конкретно ответь на вопрос о выделенном фрагменте на русском языке в Markdown, без воды. \
+Если во фрагменте недостаточно контекста для точного ответа — прямо укажи это.\n{q}"
                 ),
-                None => "Кратко и по делу объясни на русском (в Markdown, 3–6 пунктов):\n\
-1. Что именно изменилось и зачем.\n\
-2. На какие потенциальные риски, баги или граничные случаи стоит обратить внимание."
+                None => "Кратко и по делу разбери изменение на русском в Markdown. \
+Пропускай разделы, по которым в диффе нет конкретных фактов — не выдумывай замечания ради полноты. \
+Называй конкретные символы и строки, без вводных фраз:\n\
+1. **Что изменилось и зачем** — 1–2 предложения простым языком о поведении.\n\
+2. **Причина vs заплатка** (только если это багфикс) — устранена ли корневая/структурная причина или добавлена заплатка поверх прежнего дизайна (флаг, обходная проверка, ретрай, ожидание).\n\
+3. **Широкий радиус поражения** (только при реальном риске сбоя, уязвимости, потери данных или поломки контракта/вызывающих мест) — укажи конкретный вход или сценарий, на котором код сломается.\n\
+4. **Компромиссы и сомнительные решения** (если есть) — что сделано, чем грозит и с какой вероятностью сработает (`Вероятная`, `Возможная` или `Маловероятная`) с конкретным триггером."
                     .to_string(),
             };
             format!(
@@ -450,11 +463,16 @@ pub fn build_explain_prompt(
             };
             let task = match question {
                 Some(q) => format!(
-                    "Answer the question about the selected excerpt concisely in English using Markdown.\n{q}"
+                    "Answer the question about the selected excerpt concisely in English using Markdown, with no filler. \
+If the snippet does not provide enough evidence, say so explicitly.\n{q}"
                 ),
-                None => "Explain concisely in English (in Markdown, 3–6 bullet points):\n\
-1. What changed and why.\n\
-2. Potential risks, bugs, or edge cases to watch out for."
+                None => "Explain concisely in English using Markdown. \
+Omit any section that has no concrete evidence in the diff — do not invent findings. \
+Name concrete symbols and lines, with no filler:\n\
+1. **What changed and why** — 1–2 plain sentences about behavior.\n\
+2. **Root cause vs patch** (bugfixes only) — whether the change fixes the underlying/structural cause or adds a patch on top of the old design (flag, guard, retry, wait, workaround).\n\
+3. **Wide blast radius** (only for high-severity risks: outage, security, data loss, broken contracts or callers) — name the concrete input or scenario where it fails.\n\
+4. **Compromises and questionable decisions** (if any) — what was done, its concrete cost, and likelihood (`Likely`, `Possible`, or `Unlikely`) with the realistic trigger."
                     .to_string(),
             };
             format!(
@@ -790,6 +808,9 @@ mod tests {
         );
         assert!(prompt_ru.contains("src/app.ts (строки 10–15)"));
         assert!(prompt_ru.contains("+const x = 1;"));
+        assert!(prompt_ru.contains("Причина vs заплатка"));
+        assert!(prompt_ru.contains("Широкий радиус поражения"));
+        assert!(prompt_ru.contains("Компромиссы и сомнительные решения"));
 
         let prompt_en = build_explain_prompt(
             "src/app.ts",
@@ -801,6 +822,9 @@ mod tests {
         );
         assert!(prompt_en.contains("src/app.ts (lines 10–15)"));
         assert!(prompt_en.contains("Explain concisely in English"));
+        assert!(prompt_en.contains("Root cause vs patch"));
+        assert!(prompt_en.contains("Wide blast radius"));
+        assert!(prompt_en.contains("Compromises and questionable decisions"));
 
         let big = "Ж".repeat(20_000);
         let truncated_ru = build_explain_prompt("src/big.ts", &big, None, None, None, UiLocale::Ru);
@@ -875,6 +899,8 @@ mod tests {
 
         assert!(prompt.contains("visible.ts"));
         assert!(prompt.contains("kept = 1"));
+        assert!(prompt.contains("wide-blast-radius"));
+        assert!(prompt.contains("patch-over-root-cause"));
         assert!(!prompt.contains("hidden.ts"));
         assert!(!prompt.contains("secretHidden"));
     }
