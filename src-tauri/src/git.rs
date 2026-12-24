@@ -83,7 +83,7 @@ pub fn has_head_commit(repo_root: &Path) -> bool {
     run_git(repo_root, &["rev-parse", "--verify", "HEAD"]).is_ok()
 }
 
-pub fn resolve_ai_scope_key(repo_root: &Path, source: &CompareSource) -> String {
+pub fn resolve_review_scope_key(repo_root: &Path, source: &CompareSource) -> String {
     match source {
         CompareSource::Commit { sha } => format!("commit:{sha}"),
         CompareSource::Range { base, head } => {
@@ -939,13 +939,13 @@ mod tests {
     }
 
     #[test]
-    fn resolves_ai_scope_key_per_head_commit_and_range() {
+    fn resolves_review_scope_key_per_head_commit_and_range() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         git_cmd(root, &["init", "-b", "main"]);
 
         assert_eq!(
-            resolve_ai_scope_key(root, &CompareSource::Uncommitted),
+            resolve_review_scope_key(root, &CompareSource::Uncommitted),
             "uncommitted:unborn"
         );
 
@@ -954,11 +954,11 @@ mod tests {
         git_cmd(root, &["commit", "-m", "c1"]);
         let c1 = list_commits(root, 5, 0).unwrap()[0].sha.clone();
         assert_eq!(
-            resolve_ai_scope_key(root, &CompareSource::Uncommitted),
+            resolve_review_scope_key(root, &CompareSource::Uncommitted),
             format!("uncommitted:{c1}")
         );
         assert_eq!(
-            resolve_ai_scope_key(root, &CompareSource::Commit { sha: c1.clone() }),
+            resolve_review_scope_key(root, &CompareSource::Commit { sha: c1.clone() }),
             format!("commit:{c1}")
         );
 
@@ -968,11 +968,11 @@ mod tests {
         let c2 = list_commits(root, 5, 0).unwrap()[0].sha.clone();
         assert_ne!(c1, c2);
         assert_eq!(
-            resolve_ai_scope_key(root, &CompareSource::Uncommitted),
+            resolve_review_scope_key(root, &CompareSource::Uncommitted),
             format!("uncommitted:{c2}")
         );
         assert_eq!(
-            resolve_ai_scope_key(
+            resolve_review_scope_key(
                 root,
                 &CompareSource::Range {
                     base: "HEAD~1".into(),

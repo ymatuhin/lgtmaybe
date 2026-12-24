@@ -9,12 +9,8 @@ import {
   watchWindowFullscreen,
 } from "./api/tauri";
 
-import AiExplainCard from "./components/AiExplainCard.vue";
-import AiStagesPanel from "./components/AiStagesPanel.vue";
 import AppHeader from "./components/AppHeader.vue";
 import CodeDiffView from "./components/CodeDiffView.vue";
-import CommentsPanel from "./components/CommentsPanel.vue";
-import CommentThread from "./components/CommentThread.vue";
 import DiffSearchBar from "./components/DiffSearchBar.vue";
 import FileHeaderBar from "./components/FileHeaderBar.vue";
 import FileSummaryCard from "./components/FileSummaryCard.vue";
@@ -22,8 +18,8 @@ import FileTreeSidebar from "./components/FileTreeSidebar.vue";
 import GlobalDiffBar from "./components/GlobalDiffBar.vue";
 import ImageDiffView from "./components/ImageDiffView.vue";
 import MarkdownDiffView from "./components/MarkdownDiffView.vue";
-import PromptExportDialog from "./components/PromptExportDialog.vue";
 import QuickSearchDialog from "./components/QuickSearchDialog.vue";
+import ReviewContextPanel from "./components/ReviewContextPanel.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import { useKeyboardNavigation } from "./composables/useKeyboardNavigation";
 import { useResizablePane } from "./composables/useResizablePane";
@@ -37,7 +33,7 @@ import type {
   ChangedDefinitionSummary,
   DiffFileEntry,
   DiffSearchMatch,
-  ReviewComment,
+  DiffSide,
 } from "./types/ipc";
 import { groupReplacements } from "./utils/changeBadges";
 import { buildCompressedFileTree, flattenTreeEntries } from "./utils/fileTree";
@@ -63,7 +59,6 @@ const rightPane = useResizablePane({
 });
 
 const settingsOpen = ref(false);
-const promptExportOpen = ref(false);
 const quickDialogOpen = ref(false);
 const quickDialogMode = ref<"search" | "shortcuts">("search");
 const diffSearchOpen = ref(false);
@@ -78,10 +73,8 @@ const feedScrollRef = ref<HTMLElement | null>(null);
 const feedListRef = ref<HTMLElement | null>(null);
 const collapsedFilePaths = ref(new Set<string>());
 const manuallyExpandedPaths = ref(new Set<string>());
-const openFileComposers = ref(new Set<string>());
 const pinnedFeedPaths = ref(new Set<string>());
 
-const EMPTY_COMMENTS: ReviewComment[] = [];
 const sectionElements = new Map<string, HTMLElement>();
 const codeDiffRefs = new Map<string, InstanceType<typeof CodeDiffView>>();
 let pinnedScrollTarget: { path: string } | null = null;
@@ -103,7 +96,7 @@ function setSectionRef(path: string, el: unknown) {
 }
 
 function setCodeDiffRef(path: string, instance: unknown) {
-  if (instance && typeof instance === "object" && "openCommentAtSelection" in instance) {
+  if (instance && typeof instance === "object" && "copySelectedLocation" in instance) {
     codeDiffRefs.set(path, instance as InstanceType<typeof CodeDiffView>);
   } else {
     codeDiffRefs.delete(path);
@@ -114,7 +107,6 @@ const treeData = computed(() =>
   buildCompressedFileTree(workspace.scopedEntries.value, {
     query: workspace.searchQuery.value,
     filter: workspace.fileFilter.value,
-    commentedPaths: workspace.commentedPaths.value,
   }),
 );
 
@@ -136,35 +128,6 @@ const feedEntries = computed<DiffFileEntry[]>(() => {
   return extra.length > 0 ? [...ordered, ...extra] : ordered;
 });
 
-const commentsByFilePath = computed(() => {
-  const map = new Map<string, ReviewComment[]>();
-  for (const comment of workspace.session.value?.comments ?? []) {
-    const list = map.get(comment.filePath) ?? [];
-    list.push(comment);
-    map.set(comment.filePath, list);
-  }
-  return map;
-});
-
-const fileLevelCommentsByPath = computed(() => {
-  const map = new Map<string, ReviewComment[]>();
-  for (const [path, list] of commentsByFilePath.value.entries()) {
-    const fileLevel = list.filter((c) => c.startLine == null);
-    if (fileLevel.length > 0) {
-      map.set(path, fileLevel);
-    }
-  }
-  return map;
-});
-
-function fileCommentsFor(path: string): ReviewComment[] {
-  return commentsByFilePath.value.get(path) ?? EMPTY_COMMENTS;
-}
-
-function fileLevelCommentsFor(path: string): ReviewComment[] {
-  return fileLevelCommentsByPath.value.get(path) ?? EMPTY_COMMENTS;
-}
-
 function canShowSinceLastReviewFor(path: string): boolean {
   return (
     workspace.fileDiffsByPath.value[path]?.canShowSinceLastReview ??
@@ -179,6 +142,10 @@ function isShowingSinceLastReviewFor(path: string): boolean {
     workspace.imageDiffsByPath.value[path]?.isShowingSinceLastReview ??
     false
   );
+}
+
+function resolveLocationPath(entry: DiffFileEntry, side: DiffSide): string {
+  return side === "before" ? (entry.oldPath ?? entry.path) : entry.path;
 }
 
 function isSvgPath(path: string): boolean {
@@ -343,11 +310,6 @@ function handleJumpToSearchMatch(match: DiffSearchMatch) {
   jumpToFileLine(match.path, match.lineNumber, match.side);
 }
 
-function handleExplainFile(path: string) {
-  expandFile(path, "high");
-  void workspace.explainFileChange(path);
-}
-
 function clearPinnedScrollTarget() {
   pinnedScrollTarget = null;
 }
@@ -426,7 +388,6 @@ watch(
   () => {
     collapsedFilePaths.value = new Set();
     manuallyExpandedPaths.value = new Set();
-    openFileComposers.value = new Set();
     pendingLineJump.value = null;
     diffSearchOpen.value = false;
     resetFeedPosition();
@@ -770,24 +731,6 @@ function toggleFileCollapse(path: string) {
   void nextTick(() => restoreFeedScrollAnchor());
 }
 
-function toggleFileComposer(path: string) {
-  const next = new Set(openFileComposers.value);
-  if (next.has(path)) {
-    next.delete(path);
-  } else {
-    next.add(path);
-    expandFile(path, "high");
-  }
-  openFileComposers.value = next;
-}
-
-function closeFileComposer(path: string) {
-  if (!openFileComposers.value.has(path)) return;
-  const next = new Set(openFileComposers.value);
-  next.delete(path);
-  openFileComposers.value = next;
-}
-
 function findNextUnreviewedPath(
   orderedPaths: string[],
   currentEntries: DiffFileEntry[],
@@ -992,14 +935,6 @@ function jumpFeedHunk(direction: 1 | -1) {
   selectRelativeFile(direction);
 }
 
-async function handleClearComments() {
-  const confirmed = await confirmDestructiveAction(
-    m.value.app.confirmClearComments,
-    m.value.app.confirmClearCommentsOk,
-  );
-  if (confirmed) void workspace.clearComments();
-}
-
 async function handleResetSession() {
   const confirmed = await confirmDestructiveAction(
     m.value.app.confirmResetSession,
@@ -1036,7 +971,6 @@ function compareWithDefaultBase() {
 
 function openSettingsDialog() {
   quickDialogOpen.value = false;
-  promptExportOpen.value = false;
   settingsOpen.value = true;
 }
 
@@ -1054,20 +988,13 @@ useKeyboardNavigation({
       isTogglingReviewedFromKeyboard = false;
     });
   },
-  openComment: () => {
+  copyLocation: () => {
+    for (const diffView of codeDiffRefs.values()) {
+      if (diffView.copySelectedLocation()) return;
+    }
     const path = workspace.selectedFilePath.value;
-    if (!path) return;
-    const openedInline =
-      codeDiffRefs.get(path)?.openCommentAtSelection() ?? false;
-    if (!openedInline) {
-      if (collapsedFilePaths.value.has(path)) {
-        const next = new Set(collapsedFilePaths.value);
-        next.delete(path);
-        collapsedFilePaths.value = next;
-      }
-      const composers = new Set(openFileComposers.value);
-      composers.add(path);
-      openFileComposers.value = composers;
+    if (path) {
+      void workspace.copyFileLocation(path);
     }
   },
   toggleViewMode: () => {
@@ -1175,16 +1102,14 @@ onUnmounted(() => {
       :compare-source="workspace.compareSource.value"
       :commits="workspace.commits.value"
       :refs="workspace.refs.value"
-      :draft-comment-count="workspace.draftComments.value.length"
       :is-loading="workspace.isLoadingEntries.value"
       :loading-label="workspace.loadingContextLabel.value"
       :left-panel-open="workspace.settings.value.leftPanelOpen"
-      :right-panel-open="workspace.settings.value.rightPanelOpen"
+      :right-panel-open="workspace.isRightPanelOpen.value"
       @open-repo="workspace.openRepo($event)"
       @switch-branch="workspace.switchBranch($event.branch, $event.isRemote)"
       @browse-repo="workspace.browseAndOpenRepo()"
       @change-source="workspace.setCompareSource($event)"
-      @open-prompt-export="promptExportOpen = true"
       @toggle-left-panel="workspace.toggleLeftPanel()"
       @toggle-right-panel="workspace.toggleRightPanel()"
       @refresh="workspace.refreshRepo()"
@@ -1245,13 +1170,12 @@ onUnmounted(() => {
       </section>
     </main>
 
-    <!-- Main 3-pane review workspace (Left Tree | Center Diff | Right AI Stages) -->
+    <!-- Main 3-pane review workspace (Left Tree | Center Diff | Right Overview) -->
     <div v-else class="workspace">
       <template v-if="workspace.settings.value.leftPanelOpen">
         <FileTreeSidebar
           v-model:search-query="workspace.searchQuery.value"
           v-model:file-filter="workspace.fileFilter.value"
-          :commented-paths="workspace.commentedPaths.value"
           :entries="workspace.scopedEntries.value"
           :tree-data="treeData"
           :selected-file-path="workspace.selectedFilePath.value"
@@ -1293,14 +1217,12 @@ onUnmounted(() => {
           :collapse-imports="workspace.settings.value.collapseImports"
           :word-wrap="workspace.settings.value.wordWrap"
           :all-files-collapsed="allFilesCollapsed"
-          :has-comments="(workspace.session.value?.comments.length ?? 0) > 0"
           @change-view-mode="workspace.setViewMode($event)"
           @toggle-ignore-whitespace="workspace.toggleIgnoreWhitespace()"
           @toggle-collapse-imports="workspace.toggleCollapseImports()"
           @toggle-word-wrap="workspace.toggleWordWrap()"
           @toggle-collapse-all="toggleCollapseAll()"
           @open-diff-search="diffSearchOpen = true"
-          @clear-comments="handleClearComments()"
           @reset-session="handleResetSession()"
         />
 
@@ -1351,7 +1273,6 @@ onUnmounted(() => {
                 :entry="entry"
                 :can-show-since-last-review="canShowSinceLastReviewFor(entry.path)"
                 :is-showing-since-last-review="isShowingSinceLastReviewFor(entry.path)"
-                :comment-count="fileCommentsFor(entry.path).length"
                 :collapsed="collapsedFilePaths.has(entry.path)"
                 :active="entry.path === workspace.selectedFilePath.value"
                 :icon-pack="workspace.settings.value.iconPack"
@@ -1360,16 +1281,12 @@ onUnmounted(() => {
                 :is-svg-code-view="isSvgPath(entry.path) && !workspace.isFileInPreview(entry.path)"
                 :is-markdown="isMarkdownPath(entry.path)"
                 :is-markdown-preview="isMarkdownPath(entry.path) && workspace.isFileInPreview(entry.path)"
-                :is-explaining="Boolean(workspace.explanationsByFile.value[entry.path]?.loading)"
-                :has-explanation="Boolean(workspace.explanationsByFile.value[entry.path])"
                 @select="workspace.selectedFilePath.value = entry.path"
                 @toggle-collapse="toggleFileCollapse(entry.path)"
                 @toggle-reviewed="handleToggleReviewed(entry.path)"
-                @toggle-file-comments="toggleFileComposer(entry.path)"
                 @toggle-since-last-review="workspace.toggleSinceLastReview(entry.path)"
                 @toggle-svg-code-view="workspace.toggleFilePreview(entry.path)"
                 @toggle-markdown-preview="workspace.toggleFilePreview(entry.path)"
-                @explain-file="handleExplainFile(entry.path)"
                 @copy-path="workspace.copyFileLocation(entry.path)"
                 @open-in-editor="workspace.openFileInEditor(entry.path)"
               />
@@ -1399,40 +1316,6 @@ onUnmounted(() => {
                     <span>{{ def.name }}</span>
                   </button>
                 </div>
-
-                <AiExplainCard
-                  v-if="workspace.explanationsByFile.value[entry.path]"
-                  :state="workspace.explanationsByFile.value[entry.path]"
-                  @toggle-collapse="workspace.toggleExplanationCollapsed(entry.path)"
-                  @refresh="
-                    workspace.explainFileChange(entry.path, {
-                      startLine: workspace.explanationsByFile.value[entry.path]?.startLine,
-                      endLine: workspace.explanationsByFile.value[entry.path]?.endLine,
-                      snippet: workspace.explanationsByFile.value[entry.path]?.snippet,
-                      question: workspace.explanationsByFile.value[entry.path]?.question,
-                      forceRefresh: true,
-                    })
-                  "
-                  @close="workspace.closeExplanation(entry.path)"
-                />
-
-                <CommentThread
-                  v-if="
-                    fileLevelCommentsFor(entry.path).length > 0 ||
-                    openFileComposers.has(entry.path)
-                  "
-                  :comments="fileLevelCommentsFor(entry.path)"
-                  :composer-open="openFileComposers.has(entry.path)"
-                  :file-path="entry.path"
-                  :start-line="null"
-                  :end-line="null"
-                  :side="null"
-                  :code-snippet="null"
-                  @save="workspace.saveReviewComment($event)"
-                  @delete="workspace.deleteReviewComment($event)"
-                  @set-status="(ids, st) => workspace.updateCommentsStatus(ids, st)"
-                  @close-composer="closeFileComposer(entry.path)"
-                />
 
                 <div
                   v-if="workspace.fileErrorsByPath.value[entry.path]"
@@ -1494,15 +1377,23 @@ onUnmounted(() => {
                   :shiki-theme="workspace.activeScheme.value.shikiTheme"
                   :collapse-imports="workspace.settings.value.collapseImports"
                   :word-wrap="workspace.settings.value.wordWrap"
-                  :comments="fileCommentsFor(entry.path)"
-                  @save-comment="workspace.saveReviewComment($event)"
-                  @delete-comment="workspace.deleteReviewComment($event)"
-                  @update-comments-status="
-                    (ids, st) => workspace.updateCommentsStatus(ids, st)
+                  @copy-line-reference="
+                    workspace.copyFileLocation(
+                      resolveLocationPath(entry, $event.side),
+                      $event.startLine,
+                      $event.endLine,
+                      $event.side,
+                    )
                   "
-                  @ask-question="
-                    workspace.explainFileChange(entry.path, $event);
-                    scrollToFile(entry.path, { expand: false });
+                  @copy-code-snippet="
+                    workspace.copyCodeSnippet(
+                      resolveLocationPath(entry, $event.side),
+                      $event.startLine,
+                      $event.endLine,
+                      $event.snippet,
+                      workspace.fileDiffsByPath.value[entry.path]?.language,
+                      $event.side,
+                    )
                   "
                 />
 
@@ -1576,7 +1467,7 @@ onUnmounted(() => {
         </div>
       </main>
 
-      <template v-if="workspace.settings.value.rightPanelOpen">
+      <template v-if="workspace.isRightPanelOpen.value">
         <div
           class="resize-sash"
           :class="{ 'is-dragging': rightPane.isDragging.value }"
@@ -1596,72 +1487,27 @@ onUnmounted(() => {
           :aria-label="m.app.rightPanelAria"
         >
           <div class="right-sidebar-header">
-            <div role="group" :aria-label="m.app.rightPanelSectionAria" class="segmented">
-              <button
-                type="button"
-                :aria-pressed="workspace.rightPanelTab.value === 'ai'"
-                @click="workspace.openRightPanel('ai')"
+            <span class="right-sidebar-title">
+              {{ m.app.reviewPanelTitle }}
+              <span
+                v-if="(workspace.activeReviewContext.value?.stages.length ?? 0) > 0"
+                class="segment-chip tabular"
               >
-                <span>{{ m.app.stagesTab }}</span>
-                <span
-                  v-if="(workspace.activeAiGrouping.value?.stages.length ?? 0) > 0"
-                  class="segment-chip tabular"
-                >
-                  {{ workspace.activeAiGrouping.value?.stages.length }}
-                </span>
-              </button>
-              <button
-                type="button"
-                :aria-pressed="workspace.rightPanelTab.value === 'comments'"
-                @click="workspace.openRightPanel('comments')"
-              >
-                <span>{{ m.app.commentsTab }}</span>
-                <span
-                  v-if="(workspace.session.value?.comments.length ?? 0) > 0"
-                  class="segment-chip tabular"
-                >
-                  {{ workspace.session.value?.comments.length }}
-                </span>
-              </button>
-            </div>
+                {{ workspace.activeReviewContext.value?.stages.length }}
+              </span>
+            </span>
           </div>
 
-          <div
-            v-show="workspace.rightPanelTab.value === 'ai'"
-            role="region"
-            class="right-tabpanel"
-            :aria-label="m.app.stagesTab"
-          >
-            <AiStagesPanel
-              :entries="workspace.entries.value"
-              :selected-file-path="workspace.selectedFilePath.value"
-              :ai-grouping="workspace.activeAiGrouping.value"
-              :selected-stage-id="workspace.selectedStageId.value"
-              :can-run-grouping="workspace.groupingCandidateEntries.value.length > 0"
-              :is-running="workspace.isRunningAi.value"
-              :error="workspace.aiError.value"
-              @select-file="handleSelectStageFile"
-              @toggle-stage-selection="handleToggleStageSelection($event)"
-              @clear-stage-selection="handleClearStageSelection()"
-              @toggle-stage-reviewed="handleToggleStageReviewed"
-              @run-grouping="workspace.triggerAiGrouping()"
-            />
-          </div>
-
-          <div
-            v-show="workspace.rightPanelTab.value === 'comments'"
-            role="region"
-            class="right-tabpanel"
-            :aria-label="m.app.commentsTab"
-          >
-            <CommentsPanel
-              :comments="workspace.session.value?.comments ?? []"
-              @jump-to-comment="jumpToFileLine"
-              @set-status="(ids, st) => workspace.updateCommentsStatus(ids, st)"
-              @delete-comment="workspace.deleteReviewComment($event)"
-              @open-prompt-export="promptExportOpen = true"
-            />
-          </div>
+          <ReviewContextPanel
+            :entries="workspace.entries.value"
+            :selected-file-path="workspace.selectedFilePath.value"
+            :review-context="workspace.activeReviewContext.value"
+            :selected-stage-id="workspace.selectedStageId.value"
+            @select-file="handleSelectStageFile"
+            @toggle-stage-selection="handleToggleStageSelection($event)"
+            @clear-stage-selection="handleClearStageSelection()"
+            @toggle-stage-reviewed="handleToggleStageReviewed"
+          />
         </aside>
       </template>
     </div>
@@ -1672,16 +1518,6 @@ onUnmounted(() => {
       @close="settingsOpen = false"
       @save="workspace.updateSettings($event)"
       @reset="workspace.resetSettings()"
-    />
-
-    <PromptExportDialog
-      :open="promptExportOpen"
-      :comments="workspace.session.value?.comments ?? []"
-      :repo-name="workspace.repoContext.value?.displayName ?? 'repo'"
-      :source-label="workspace.sourceLabel.value"
-      @close="promptExportOpen = false"
-      @mark-as-sent="(ids) => workspace.updateCommentsStatus(ids, 'sent')"
-      @notify="workspace.notify($event)"
     />
 
     <QuickSearchDialog
@@ -1836,20 +1672,20 @@ onUnmounted(() => {
   height: 36px;
   display: flex;
   align-items: center;
-  padding: 0 8px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-toolbar);
   user-select: none;
   flex-shrink: 0;
 }
 
-.segmented {
-  width: 100%;
-}
-
-.segmented button {
-  flex: 1;
-  justify-content: center;
+.right-sidebar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .segment-chip {
@@ -1863,14 +1699,6 @@ onUnmounted(() => {
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 11px;
-}
-
-.right-tabpanel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
 }
 
 .changed-symbols-bar {

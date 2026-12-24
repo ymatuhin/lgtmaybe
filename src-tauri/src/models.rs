@@ -145,7 +145,7 @@ pub struct ChangedDefinitionSummary {
     #[serde(default)]
     pub line: Option<usize>,
     #[serde(default)]
-    pub side: Option<CommentSide>,
+    pub side: Option<DiffSide>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,58 +342,42 @@ pub struct ImageDiffDetail {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CommentSide {
+pub enum DiffSide {
     Before,
     After,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CommentStatus {
-    Draft,
-    Sent,
-    Resolved,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReviewComment {
-    pub id: String,
-    pub file_path: String,
-    pub start_line: Option<usize>,
-    pub end_line: Option<usize>,
-    pub side: Option<CommentSide>,
-    pub code_snippet: Option<String>,
-    pub body: String,
-    pub status: CommentStatus,
-    pub created_at: u64,
-    pub updated_at: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiStageFile {
+pub struct ReviewStageFile {
     pub path: String,
+    #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
     pub symbol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiStage {
+pub struct ReviewStage {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub order: usize,
-    pub files: Vec<AiStageFile>,
+    #[serde(default)]
+    pub files: Vec<ReviewStageFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiGroupingResult {
+pub struct ReviewContext {
     pub generated_at: u64,
-    pub preset_name: String,
-    pub stages: Vec<AiStage>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub stages: Vec<ReviewStage>,
     #[serde(default)]
     pub scope_key: Option<String>,
 }
@@ -406,6 +390,14 @@ pub struct ReviewedFileRecord {
     pub auto_accepted: bool,
 }
 
+fn is_empty_legacy_json(value: &Option<serde_json::Value>) -> bool {
+    match value {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Array(items)) => items.is_empty(),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewSession {
@@ -414,8 +406,14 @@ pub struct ReviewSession {
     pub reviewed_files: HashMap<String, ReviewedFileRecord>,
     #[serde(default)]
     pub manually_unreviewed_hashes: HashMap<String, String>,
-    pub comments: Vec<ReviewComment>,
-    pub ai_grouping: Option<AiGroupingResult>,
+    #[serde(default, alias = "aiGrouping")]
+    pub review_context: Option<ReviewContext>,
+    #[serde(
+        default,
+        rename = "comments",
+        skip_serializing_if = "is_empty_legacy_json"
+    )]
+    pub legacy_comments: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,75 +457,6 @@ pub struct AutoAcceptRule {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub enum AiCliPreset {
-    #[default]
-    Claude,
-    Codex,
-    Antigravity,
-    Custom,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum PromptDelivery {
-    #[default]
-    Stdin,
-    Arg,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiCliSettings {
-    pub preset: AiCliPreset,
-    pub custom_command: String,
-    pub delivery: PromptDelivery,
-    #[serde(default)]
-    pub language: AiLanguagePreference,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-    #[serde(default)]
-    pub codex_model: Option<String>,
-    #[serde(default)]
-    pub codex_effort: Option<String>,
-    #[serde(default)]
-    pub explain_model: Option<String>,
-    #[serde(default)]
-    pub explain_effort: Option<String>,
-    #[serde(default)]
-    pub codex_explain_model: Option<String>,
-    #[serde(default)]
-    pub codex_explain_effort: Option<String>,
-    #[serde(default)]
-    pub include_full_diff: bool,
-    #[serde(default)]
-    pub auto_run_on_load: bool,
-}
-
-impl Default for AiCliSettings {
-    fn default() -> Self {
-        Self {
-            preset: AiCliPreset::Claude,
-            custom_command: "claude -p".to_string(),
-            delivery: PromptDelivery::Stdin,
-            language: AiLanguagePreference::App,
-            model: None,
-            effort: None,
-            codex_model: None,
-            codex_effort: None,
-            explain_model: None,
-            explain_effort: None,
-            codex_explain_model: None,
-            codex_explain_effort: None,
-            include_full_diff: false,
-            auto_run_on_load: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
 pub enum UiLocale {
     Ru,
     #[default]
@@ -539,15 +468,6 @@ pub enum UiLocale {
 pub enum LanguagePreference {
     #[default]
     System,
-    Ru,
-    En,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum AiLanguagePreference {
-    #[default]
-    App,
     Ru,
     En,
 }
@@ -603,18 +523,10 @@ fn default_right_panel_width_px() -> u16 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiExplainResult {
-    pub explanation: String,
-    pub preset_name: String,
-    pub generated_at: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DiffSearchMatch {
     pub path: String,
     pub line_number: usize,
-    pub side: CommentSide,
+    pub side: DiffSide,
     pub line_kind: DiffLineKind,
     pub text: String,
     pub match_start_col: usize,
@@ -701,8 +613,6 @@ pub struct AppSettings {
     #[serde(default)]
     pub auto_accept_rules_initialized: bool,
     #[serde(default)]
-    pub ai_cli: AiCliSettings,
-    #[serde(default)]
     pub editor: EditorSettings,
     #[serde(default)]
     pub recent_repos: Vec<RecentRepo>,
@@ -751,7 +661,6 @@ impl Default for AppSettings {
             large_file_byte_limit: 1_048_576,
             auto_accept_rules: crate::auto_accept::default_auto_accept_rules(),
             auto_accept_rules_initialized: true,
-            ai_cli: AiCliSettings::default(),
             editor: EditorSettings::default(),
             recent_repos: Vec::new(),
         }
@@ -763,6 +672,17 @@ impl Default for AppSettings {
 pub struct LaunchTarget {
     pub repo_path: Option<String>,
     pub initial_ref_arg: Option<String>,
+    #[serde(default)]
+    pub context_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRepoResponse {
+    pub repo_context: RepoContext,
+    pub compare_source: Option<CompareSource>,
+    pub context_applied: bool,
+    pub context_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

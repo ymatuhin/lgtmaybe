@@ -3,11 +3,11 @@ import { createApp, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
-  AiGroupingResult,
   DiffEntriesResponse,
   DiffFileEntry,
   FileDiffDetail,
   RepoContext,
+  ReviewContext,
   ReviewSession,
   ReviewStatus,
 } from "./types/ipc";
@@ -26,7 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   loadFileDiff: vi.fn(),
   setFileReviewed: vi.fn(),
   setFilesReviewed: vi.fn(),
-  runAiGrouping: vi.fn(),
+  copyTextToClipboard: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
 }));
@@ -54,7 +54,7 @@ vi.mock("./api/tauri", async (importOriginal) => {
     loadFileDiff: apiMocks.loadFileDiff,
     setFileReviewed: apiMocks.setFileReviewed,
     setFilesReviewed: apiMocks.setFilesReviewed,
-    runAiGrouping: apiMocks.runAiGrouping,
+    copyTextToClipboard: apiMocks.copyTextToClipboard,
     listenRepoChanged: apiMocks.listenRepoChanged,
     listenDiffSummariesEnriched: apiMocks.listenDiffSummariesEnriched,
     isMacOsTauri: vi.fn(() => macOsTauri),
@@ -126,14 +126,13 @@ function makeFileDiff(path: string): FileDiffDetail {
   };
 }
 
-function makeSession(aiGrouping: AiGroupingResult | null = null): ReviewSession {
+function makeSession(reviewContext: ReviewContext | null = null): ReviewSession {
   return {
     repoHash: "repo-hash",
     targetKey: "uncommitted",
     reviewedFiles: {},
     manuallyUnreviewedHashes: {},
-    comments: [],
-    aiGrouping,
+    reviewContext,
   };
 }
 
@@ -150,13 +149,13 @@ function makeRepoContext(): RepoContext {
 
 function makeDiffResponse(
   entries: DiffFileEntry[],
-  aiGrouping: AiGroupingResult | null = null,
+  reviewContext: ReviewContext | null = null,
 ): DiffEntriesResponse {
   return {
     entries,
     totalAdditions: entries.reduce((sum, e) => sum + e.additions, 0),
     totalDeletions: entries.reduce((sum, e) => sum + e.deletions, 0),
-    session: makeSession(aiGrouping),
+    session: makeSession(reviewContext),
   };
 }
 
@@ -173,11 +172,17 @@ function setupDefaultApiMocks() {
   apiMocks.getLaunchTarget.mockResolvedValue({
     repoPath: null,
     initialRefArg: null,
+    contextPath: null,
   });
   apiMocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, language: "ru" });
   apiMocks.saveSettings.mockImplementation(async (next) => next);
   apiMocks.pruneRecentRepos.mockResolvedValue([]);
-  apiMocks.openRepo.mockResolvedValue([makeRepoContext(), null]);
+  apiMocks.openRepo.mockResolvedValue({
+    repoContext: makeRepoContext(),
+    compareSource: null,
+    contextApplied: false,
+    contextError: null,
+  });
   apiMocks.loadRepoContext.mockResolvedValue(makeRepoContext());
   apiMocks.loadCommits.mockResolvedValue([]);
   apiMocks.loadRefs.mockResolvedValue([]);
@@ -187,20 +192,22 @@ function setupDefaultApiMocks() {
       makeFileDiff(filePath),
   );
   apiMocks.setFileReviewed.mockImplementation(async () => makeSession());
+  apiMocks.copyTextToClipboard.mockResolvedValue(undefined);
   apiMocks.listenRepoChanged.mockResolvedValue(() => {});
   apiMocks.listenDiffSummariesEnriched.mockResolvedValue(() => {});
 }
 
 async function mountAppWithFiles(
   entries: DiffFileEntry[],
-  aiGrouping: AiGroupingResult | null = null,
+  reviewContext: ReviewContext | null = null,
 ) {
   apiMocks.getLaunchTarget.mockResolvedValue({
     repoPath: "/repo",
     initialRefArg: null,
+    contextPath: null,
   });
   apiMocks.loadDiffEntries.mockResolvedValue(
-    makeDiffResponse(entries, aiGrouping),
+    makeDiffResponse(entries, reviewContext),
   );
 
   const container = document.createElement("div");
@@ -801,60 +808,62 @@ describe("App stages switcher and stage advancement", () => {
     vi.clearAllMocks();
   });
 
-  it("does not show a spinner inside the right-panel Stages switcher while AI grouping runs", async () => {
-    let resolveGrouping!: (value: AiGroupingResult) => void;
-    apiMocks.runAiGrouping.mockImplementationOnce(
-      () =>
-        new Promise<AiGroupingResult>((resolve) => {
-          resolveGrouping = resolve;
-        }),
-    );
-    apiMocks.getSettings.mockResolvedValueOnce({
-      ...DEFAULT_SETTINGS,
-      language: "ru",
-      rightPanelOpen: true,
+  it("automatically opens the right overview panel when launched with review context", async () => {
+    const context: ReviewContext = {
+      generatedAt: 1,
+      summary: "Краткое резюме от агента",
+      scopeKey: "uncommitted:abc123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Этап 1",
+          description: "",
+          order: 1,
+          files: [{ path: "a.ts", note: null, symbol: null }],
+        },
+      ],
+    };
+    apiMocks.openRepo.mockResolvedValueOnce({
+      repoContext: makeRepoContext(),
+      compareSource: null,
+      contextApplied: true,
+      contextError: null,
     });
+    apiMocks.getLaunchTarget.mockResolvedValueOnce({
+      repoPath: "/repo",
+      initialRefArg: null,
+      contextPath: "/tmp/review.json",
+    });
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse([makeEntry("a.ts")], context),
+    );
 
-    const { container, unmount } = await mountAppWithFiles([makeEntry("a.ts")]);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp(App);
+    app.mount(container);
+
     try {
-      const runBtn = container.querySelector<HTMLButtonElement>(".ai-run-btn");
-      expect(runBtn).not.toBeNull();
-      runBtn!.click();
-      await nextTick();
-
-      // Only the run button shows a spinner; switcher and panel body do not duplicate it
-      expect(container.querySelectorAll(".right-sidebar .spinner")).toHaveLength(1);
-      expect(container.querySelector(".ai-run-btn .spinner")).not.toBeNull();
-      expect(
-        container.querySelector(".right-sidebar-header .segmented .spinner"),
-      ).toBeNull();
-
-      resolveGrouping({
-        generatedAt: 1,
-        presetName: "Claude",
-        scopeKey: "uncommitted:abc123",
-        stages: [
-          {
-            id: "stage-1",
-            title: "Этап 1",
-            description: "",
-            order: 1,
-            files: [{ path: "a.ts", note: null, symbol: null }],
-          },
-        ],
-      });
       await vi.waitFor(() => {
+        expect(container.querySelector(".right-sidebar")).not.toBeNull();
         expect(container.querySelectorAll(".stage-card")).toHaveLength(1);
       });
+      expect(apiMocks.openRepo).toHaveBeenCalledWith(
+        "/repo",
+        null,
+        "/tmp/review.json",
+      );
+      expect(container.querySelector(".summary-card")).not.toBeNull();
     } finally {
-      unmount();
+      app.unmount();
+      container.remove();
     }
   });
 
   it("advances to the next unreviewed stage immediately after accepting the current stage", async () => {
-    const grouping: AiGroupingResult = {
+    const context: ReviewContext = {
       generatedAt: 10,
-      presetName: "Claude",
+      summary: null,
       scopeKey: "uncommitted:abc123",
       stages: [
         {
@@ -889,8 +898,8 @@ describe("App stages switcher and stage advancement", () => {
       language: "ru",
       rightPanelOpen: true,
     });
-    apiMocks.setFileReviewed.mockImplementation(async () => makeSession(grouping));
-    apiMocks.setFilesReviewed.mockImplementation(async () => makeSession(grouping));
+    apiMocks.setFileReviewed.mockImplementation(async () => makeSession(context));
+    apiMocks.setFilesReviewed.mockImplementation(async () => makeSession(context));
 
     const { container, unmount } = await mountAppWithFiles(
       [
@@ -899,7 +908,7 @@ describe("App stages switcher and stage advancement", () => {
         makeEntry("c.ts", "unreviewed"),
         makeEntry("d.ts", "unreviewed"),
       ],
-      grouping,
+      context,
     );
 
     try {
@@ -989,6 +998,74 @@ describe("App stages switcher and stage advancement", () => {
       expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
         "Третий этап",
       );
+    } finally {
+      unmount();
+    }
+  });
+
+  it("uses oldPath and marks old side when copying old line numbers on a renamed file", async () => {
+    const renamedEntry: DiffFileEntry = {
+      ...makeEntry("src/new.ts"),
+      oldPath: "src/old.ts",
+      status: "renamed",
+    };
+    apiMocks.loadFileDiff.mockResolvedValueOnce({
+      ...makeFileDiff("src/new.ts"),
+      oldPath: "src/old.ts",
+      hunks: [
+        {
+          id: "h1",
+          header: "@@ -4,1 +7,1 @@",
+          oldStart: 4,
+          oldCount: 1,
+          newStart: 7,
+          newCount: 1,
+          isImportBlock: false,
+          gapBefore: null,
+          lines: [
+            {
+              kind: "deleted",
+              oldLineNumber: 4,
+              newLineNumber: null,
+              text: "const oldName = 1;",
+              spans: [],
+              moveArrow: null,
+            },
+            {
+              kind: "added",
+              oldLineNumber: null,
+              newLineNumber: 7,
+              text: "const newName = 2;",
+              spans: [],
+              moveArrow: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const { container, unmount } = await mountAppWithFiles([renamedEntry]);
+    try {
+      container
+        .querySelector<HTMLButtonElement>(".diff-file-placeholder button")
+        ?.click();
+      await vi.waitFor(() => {
+        expect(container.querySelectorAll("button.diff-lineno").length).toBe(2);
+      });
+      const lineButtons = container.querySelectorAll<HTMLButtonElement>("button.diff-lineno");
+      lineButtons[0].click();
+      await vi.waitFor(() => {
+        expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
+          "src/old.ts:4 (old)",
+        );
+      });
+
+      lineButtons[1].click();
+      await vi.waitFor(() => {
+        expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
+          "src/new.ts:7",
+        );
+      });
     } finally {
       unmount();
     }

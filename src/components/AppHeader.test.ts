@@ -17,13 +17,11 @@ const SAMPLE_REPO: RepoContext = {
 
 function mountHeader(options: {
   repoContext: RepoContext | null;
-  draftCommentCount: number;
   refs?: GitRefEntry[];
   loadingLabel?: string | null;
   overlayTitlebar?: boolean;
   onOpenRepo?: (path: string) => void;
   onSwitchBranch?: (payload: { branch: string; isRemote: boolean }) => void;
-  onOpenPromptExport?: () => void;
   onOpenSettings?: () => void;
   onToggleLeftPanel?: () => void;
   onToggleRightPanel?: () => void;
@@ -37,7 +35,6 @@ function mountHeader(options: {
         compareSource: { kind: "uncommitted" },
         commits: [],
         refs: options.refs ?? [],
-        draftCommentCount: options.draftCommentCount,
         isLoading: false,
         loadingLabel: options.loadingLabel ?? null,
         leftPanelOpen: true,
@@ -45,7 +42,6 @@ function mountHeader(options: {
         overlayTitlebar: options.overlayTitlebar,
         onOpenRepo: options.onOpenRepo,
         onSwitchBranch: options.onSwitchBranch,
-        onOpenPromptExport: options.onOpenPromptExport,
         onOpenSettings: options.onOpenSettings,
         onToggleLeftPanel: options.onToggleLeftPanel,
         onToggleRightPanel: options.onToggleRightPanel,
@@ -67,40 +63,9 @@ describe("AppHeader", () => {
   beforeEach(() => setLanguagePreference("ru"));
   afterEach(() => setLanguagePreference("system"));
   it("does not render the right section without a repo", () => {
-    const view = mountHeader({ repoContext: null, draftCommentCount: 0 });
+    const view = mountHeader({ repoContext: null });
     try {
       expect(view.container.querySelector(".header-right")).toBeNull();
-      expect(view.container.textContent).not.toContain("Скопировать промпт");
-    } finally {
-      view.unmount();
-    }
-  });
-
-  it("hides copy prompt button when there are no draft comments", () => {
-    const view = mountHeader({ repoContext: SAMPLE_REPO, draftCommentCount: 0 });
-    try {
-      expect(view.container.querySelector(".header-right")).not.toBeNull();
-      expect(view.container.textContent).not.toContain("Скопировать промпт");
-    } finally {
-      view.unmount();
-    }
-  });
-
-  it("renders copy prompt button with draft count when draft comments exist", () => {
-    const onOpenPromptExport = vi.fn();
-    const view = mountHeader({
-      repoContext: SAMPLE_REPO,
-      draftCommentCount: 2,
-      onOpenPromptExport,
-    });
-    try {
-      const button = Array.from(
-        view.container.querySelectorAll<HTMLButtonElement>(".header-right button"),
-      ).find((b) => b.textContent?.includes("Скопировать промпт"));
-      expect(button?.querySelector(".count-chip")?.textContent?.trim()).toBe("2");
-
-      button?.click();
-      expect(onOpenPromptExport).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
     }
@@ -111,7 +76,6 @@ describe("AppHeader", () => {
     const onToggleRightPanel = vi.fn();
     const view = mountHeader({
       repoContext: SAMPLE_REPO,
-      draftCommentCount: 2,
       onToggleLeftPanel,
       onToggleRightPanel,
     });
@@ -138,7 +102,6 @@ describe("AppHeader", () => {
     const onOpenSettings = vi.fn();
     const view = mountHeader({
       repoContext: SAMPLE_REPO,
-      draftCommentCount: 0,
       onOpenSettings,
     });
     try {
@@ -178,7 +141,6 @@ describe("AppHeader", () => {
         { name: "origin/remote-only", kind: "remote", sha: "d" },
         { name: "v1.0.0", kind: "tag", sha: "e" },
       ],
-      draftCommentCount: 0,
       onOpenRepo,
       onSwitchBranch,
     });
@@ -230,7 +192,6 @@ describe("AppHeader", () => {
       repoContext: { ...SAMPLE_REPO, currentBranch: "abcdef1" },
       refs: [{ name: "main", kind: "branch", sha: "a" }],
       loadingLabel: "Переключение на main…",
-      draftCommentCount: 0,
     });
     try {
       const buttons = detached.container.querySelectorAll<HTMLButtonElement>(".trigger");
@@ -245,7 +206,6 @@ describe("AppHeader", () => {
   it("marks header as deep drag region and toggles overlay titlebar class", () => {
     const defaultView = mountHeader({
       repoContext: SAMPLE_REPO,
-      draftCommentCount: 0,
     });
     try {
       const header = defaultView.container.querySelector(".app-header");
@@ -257,7 +217,6 @@ describe("AppHeader", () => {
 
     const overlayView = mountHeader({
       repoContext: SAMPLE_REPO,
-      draftCommentCount: 0,
       overlayTitlebar: true,
     });
     try {

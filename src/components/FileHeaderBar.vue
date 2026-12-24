@@ -16,7 +16,6 @@ const props = defineProps<{
   replacement?: ReplacementGroup;
   canShowSinceLastReview: boolean;
   isShowingSinceLastReview: boolean;
-  commentCount: number;
   collapsed: boolean;
   active: boolean;
   iconPack?: string;
@@ -25,19 +24,15 @@ const props = defineProps<{
   isSvgCodeView?: boolean;
   isMarkdown?: boolean;
   isMarkdownPreview?: boolean;
-  isExplaining?: boolean;
-  hasExplanation?: boolean;
 }>();
 
 const emit = defineEmits<{
   toggleReviewed: [];
   acceptReplacement: [paths: string[]];
-  toggleFileComments: [];
   toggleSinceLastReview: [];
   toggleCollapse: [];
   toggleSvgCodeView: [];
   toggleMarkdownPreview: [];
-  explainFile: [];
   copyPath: [];
   openInEditor: [];
   select: [];
@@ -223,24 +218,7 @@ function onHeaderClick(event: MouseEvent) {
         {{ formatBytes(entry.afterSizeBytes, locale) }}
       </span>
 
-      <span
-        class="hover-actions"
-        :class="{ 'is-pinned': isExplaining || hasExplanation }"
-      >
-        <button
-          v-if="!entry.isBinary"
-          type="button"
-          class="header-icon-btn"
-          :aria-label="m.fileHeader.explain"
-          :aria-pressed="Boolean(hasExplanation)"
-          :disabled="Boolean(isExplaining)"
-          :title="m.fileHeader.explainTitle"
-          @click.stop="emit('explainFile')"
-        >
-          <span v-if="isExplaining" class="spinner spinner-sm" aria-hidden="true" />
-          <AppIcon v-else name="question" />
-        </button>
-
+      <span class="hover-actions">
         <button
           type="button"
           class="header-icon-btn"
@@ -261,20 +239,6 @@ function onHeaderClick(event: MouseEvent) {
           <AppIcon name="external" />
         </button>
       </span>
-
-      <button
-        type="button"
-        class="comment-icon-btn"
-        :class="{ 'has-comments': commentCount > 0 }"
-        :aria-label="m.fileHeader.fileCommentsAria"
-        :title="m.fileHeader.fileCommentsTitle"
-        @click.stop="emit('toggleFileComments')"
-      >
-        <AppIcon name="comment" />
-        <span v-if="commentCount > 0" class="comment-count tabular">{{
-          commentCount
-        }}</span>
-      </button>
 
       <button
         type="button"
@@ -433,8 +397,7 @@ function onHeaderClick(event: MouseEvent) {
 
 .file-header-bar:hover .hover-actions,
 .file-header-bar:focus-within .hover-actions,
-.file-header-bar.is-active .hover-actions,
-.hover-actions.is-pinned {
+.file-header-bar.is-active .hover-actions {
   display: inline-flex;
 }
 
@@ -490,24 +453,6 @@ function onHeaderClick(event: MouseEvent) {
 
 .muted {
   color: var(--text-muted);
-}
-
-.comment-icon-btn {
-  min-block-size: 24px;
-  padding: 0 4px;
-  gap: 5px;
-  color: var(--text-secondary);
-}
-
-.comment-icon-btn.has-comments {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: var(--accent-soft);
-}
-
-.comment-count {
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .header-mode-group button {

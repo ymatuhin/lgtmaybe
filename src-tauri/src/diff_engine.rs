@@ -14,7 +14,7 @@ use crate::classifier::{
 use crate::git::RawChangedFile;
 use crate::images::is_image_path;
 use crate::models::{
-    BinaryFileInfo, ChangedDefinitionSummary, CollapsedGap, CommentSide, ContextExpansion,
+    BinaryFileInfo, ChangedDefinitionSummary, CollapsedGap, DiffSide, ContextExpansion,
     DiffEngineMode, DiffHunk, DiffLine, DiffLineKind, DiffSearchMatch, DiffSearchResponse,
     DiffSpan, DiffSpanOperation, FileDiffDetail, FileStatus, MechanicalSummary, MoveArrow,
     MoveDirection,
@@ -1489,7 +1489,7 @@ pub fn search_diff_entries(
             let mut file_matches = Vec::new();
             let mut scan_range = |range: std::ops::Range<usize>,
                                   lines: &[&str],
-                                  side: CommentSide,
+                                  side: DiffSide,
                                   line_kind: DiffLineKind| {
                 for idx in range {
                     let text = lines.get(idx).copied().unwrap_or("");
@@ -1516,32 +1516,32 @@ pub fn search_diff_entries(
                         similar::DiffTag::Equal => scan_range(
                             op.new_range(),
                             &after_lines,
-                            CommentSide::After,
+                            DiffSide::After,
                             DiffLineKind::Context,
                         ),
                         similar::DiffTag::Delete => scan_range(
                             op.old_range(),
                             &before_lines,
-                            CommentSide::Before,
+                            DiffSide::Before,
                             DiffLineKind::Deleted,
                         ),
                         similar::DiffTag::Insert => scan_range(
                             op.new_range(),
                             &after_lines,
-                            CommentSide::After,
+                            DiffSide::After,
                             DiffLineKind::Added,
                         ),
                         similar::DiffTag::Replace => {
                             scan_range(
                                 op.old_range(),
                                 &before_lines,
-                                CommentSide::Before,
+                                DiffSide::Before,
                                 DiffLineKind::Deleted,
                             );
                             scan_range(
                                 op.new_range(),
                                 &after_lines,
-                                CommentSide::After,
+                                DiffSide::After,
                                 DiffLineKind::Added,
                             );
                         }
@@ -1917,8 +1917,8 @@ mod tests {
         let res = search_diff_entries(&raw, &sides, "привет", 10, 5_000, 1_048_576);
         assert_eq!(res.total_matches, 2);
         assert!(!res.truncated);
-        assert_eq!(res.matches[0].side, CommentSide::Before);
-        assert_eq!(res.matches[1].side, CommentSide::After);
+        assert_eq!(res.matches[0].side, DiffSide::Before);
+        assert_eq!(res.matches[1].side, DiffSide::After);
         assert!(res.matches[0].match_end_col > res.matches[0].match_start_col);
 
         let truncated = search_diff_entries(&raw, &sides, "привет", 1, 5_000, 1_048_576);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { detectSystemLocale, resolveAiLocale, resolveLocale } from "./locale";
+import { detectSystemLocale, resolveLocale } from "./locale";
 
 describe("system language", () => {
   it.each([
@@ -25,13 +25,5 @@ describe("system language", () => {
     expect(resolveLocale("ru", "en-US")).toBe("ru");
     expect(resolveLocale("en", "ru-RU")).toBe("en");
     expect(resolveLocale("system", "ru-RU")).toBe("ru");
-  });
-
-  it("resolves AI language from explicit override or falls back to app locale", () => {
-    expect(resolveAiLocale("app", "ru")).toBe("ru");
-    expect(resolveAiLocale("app", "en")).toBe("en");
-    expect(resolveAiLocale(undefined, "ru")).toBe("ru");
-    expect(resolveAiLocale("en", "ru")).toBe("en");
-    expect(resolveAiLocale("ru", "en")).toBe("ru");
   });
 });

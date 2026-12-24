@@ -10,7 +10,7 @@ import { enMessages } from "./en";
 import { detectSystemLocale, resolveLocale } from "./locale";
 import { ruMessages, type Messages } from "./ru";
 
-export { detectSystemLocale, resolveAiLocale, resolveLocale } from "./locale";
+export { detectSystemLocale, resolveLocale } from "./locale";
 export type { Messages } from "./ru";
 
 const languagePreference = ref<LanguagePreference>("system");

@@ -46,7 +46,7 @@ it("keeps the navigation target without repeating the header after expansion", a
   const detail = exampleDetail();
   const container = document.createElement("div");
   const app = createApp(() => h(CodeDiffView, {
-    detail, viewMode: "unified", wordWrap: true, collapseImports: false, comments: [], shikiTheme: "dark-plus",
+    detail, viewMode: "unified", wordWrap: true, collapseImports: false, shikiTheme: "dark-plus",
   }));
   app.mount(container);
   try {
@@ -67,7 +67,7 @@ it("keeps split lines aligned across a gap when toggling word wrap", async () =>
   const wordWrap = ref(true);
   const container = document.createElement("div");
   const app = createApp(() => h(CodeDiffView, {
-    detail, viewMode: "split", wordWrap: wordWrap.value, collapseImports: false, comments: [], shikiTheme: "dark-plus",
+    detail, viewMode: "split", wordWrap: wordWrap.value, collapseImports: false, shikiTheme: "dark-plus",
   }));
   app.mount(container);
   try {
@@ -98,7 +98,7 @@ it("scrolls the feed when a vertical trackpad gesture drifts sideways", () => {
   feed.className = "diff-feed-scroll";
   const app = createApp(CodeDiffView, {
     detail: exampleDetail(), viewMode: "split", wordWrap: false,
-    collapseImports: false, comments: [], shikiTheme: "dark-plus",
+    collapseImports: false, shikiTheme: "dark-plus",
   });
   app.mount(feed);
   try {
@@ -129,22 +129,20 @@ it("scrolls the feed when a vertical trackpad gesture drifts sideways", () => {
 const waitForSelectionMenu = () =>
   new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => nextTick());
 
-it.each(["unified", "split"] as const)("uses the selected text for questions and drafts in %s", async viewMode => {
+it.each(["unified", "split"] as const)("copies line references and code snippets in %s", async viewMode => {
   const container = document.body.appendChild(document.createElement("div"));
-  const onAskQuestion = vi.fn();
-  const onSaveComment = vi.fn();
+  const onCopyLineReference = vi.fn();
+  const onCopyCodeSnippet = vi.fn();
   const app = createApp(CodeDiffView, {
     detail: exampleDetail(), viewMode, wordWrap: true, collapseImports: false,
-    comments: [], shikiTheme: "dark-plus", onAskQuestion, onSaveComment,
+    shikiTheme: "dark-plus", onCopyLineReference, onCopyCodeSnippet,
   });
   app.mount(container);
   try {
     const menu = container.querySelector<HTMLElement>("[popover]")!;
     menu.showPopover = vi.fn();
     menu.hidePopover = vi.fn();
-    const modeButtons = () => menu.querySelectorAll<HTMLButtonElement>(".segmented button");
-    const submitBtn = () => menu.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    const textarea = menu.querySelector<HTMLTextAreaElement>("textarea")!;
+    const actionButtons = () => menu.querySelectorAll<HTMLButtonElement>(".selection-btn");
 
     const code = container.querySelector(".diff-code")!;
     const text = code.querySelector("span")!.firstChild!;
@@ -155,62 +153,37 @@ it.each(["unified", "split"] as const)("uses the selected text for questions and
     code.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     await waitForSelectionMenu();
     expect(menu.showPopover).toHaveBeenCalledTimes(1);
-    expect(modeButtons()[0].getAttribute("aria-pressed")).toBe("true");
-    expect(modeButtons()[1].getAttribute("aria-pressed")).toBe("false");
-    expect(submitBtn().disabled).toBe(true);
-    expect(document.activeElement).not.toBe(textarea);
+    expect(actionButtons()).toHaveLength(2);
 
-    textarea.value = " Why? ";
-    textarea.dispatchEvent(new Event("input"));
-    await nextTick();
     if (viewMode === "unified") {
-      // Switching to question preserves already typed text
-      modeButtons()[1].click();
-      await nextTick();
-      expect(modeButtons()[1].getAttribute("aria-pressed")).toBe("true");
-      expect(textarea.value).toBe(" Why? ");
-    }
-    submitBtn().click();
-    if (viewMode === "split") {
-      expect(onSaveComment).toHaveBeenCalledWith(expect.objectContaining({
-        filePath: "example.txt", side: "after", startLine: 2, endLine: 2,
-        codeSnippet: "str", body: "Why?", status: "draft",
-      }));
-      expect(onAskQuestion).not.toHaveBeenCalled();
-    } else {
-      expect(onAskQuestion).toHaveBeenCalledWith({
-        startLine: 2, endLine: 2, snippet: "str", question: "Why?",
+      actionButtons()[0].click();
+      expect(onCopyLineReference).toHaveBeenCalledWith({
+        startLine: 2,
+        endLine: 2,
+        side: "after",
       });
-      expect(onSaveComment).not.toHaveBeenCalled();
+      expect(onCopyCodeSnippet).not.toHaveBeenCalled();
+    } else {
+      actionButtons()[1].click();
+      expect(onCopyCodeSnippet).toHaveBeenCalledWith({
+        startLine: 2,
+        endLine: 2,
+        side: "after",
+        snippet: "str",
+      });
+      expect(onCopyLineReference).not.toHaveBeenCalled();
     }
     expect(menu.hidePopover).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".diff-add-comment-btn")).toBeNull();
 
-    // Clicking the line number opens the composer directly with comment selected by default and textarea focused
+    // Clicking the line number copies the single-line reference immediately without opening the popover
     container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
     await nextTick();
-    expect(menu.showPopover).toHaveBeenCalledTimes(2);
-    expect(modeButtons()[0].getAttribute("aria-pressed")).toBe("true");
-    expect(modeButtons()[1].getAttribute("aria-pressed")).toBe("false");
-    expect(document.activeElement).toBe(textarea);
-    if (viewMode === "split") {
-      modeButtons()[1].click();
-      await nextTick();
-    }
-    textarea.value = "Line note";
-    textarea.dispatchEvent(new Event("input"));
-    await nextTick();
-    submitBtn().click();
-    if (viewMode === "split") {
-      expect(onAskQuestion).toHaveBeenCalledWith({
-        startLine: 2, endLine: 2, snippet: "  string", question: "Line note",
-      });
-    } else {
-      expect(onSaveComment).toHaveBeenCalledWith(expect.objectContaining({
-        filePath: "example.txt", side: "after", startLine: 2, endLine: 2,
-        codeSnippet: "  string", body: "Line note", status: "draft",
-      }));
-    }
+    expect(menu.showPopover).toHaveBeenCalledTimes(1);
+    expect(onCopyLineReference).toHaveBeenLastCalledWith({
+      startLine: 2,
+      endLine: 2,
+      side: "after",
+    });
   } finally {
     window.getSelection()!.removeAllRanges();
     app.unmount();
@@ -239,19 +212,17 @@ it("strips move arrows, handles triple-click boundaries, and skips collapsed sel
     },
   ];
   const container = document.body.appendChild(document.createElement("div"));
-  const onAskQuestion = vi.fn();
+  const onCopyCodeSnippet = vi.fn();
   const app = createApp(CodeDiffView, {
     detail, viewMode: "unified", wordWrap: true, collapseImports: false,
-    comments: [], shikiTheme: "dark-plus", onAskQuestion,
+    shikiTheme: "dark-plus", onCopyCodeSnippet,
   });
   app.mount(container);
   try {
     const menu = container.querySelector<HTMLElement>("[popover]")!;
     menu.showPopover = vi.fn();
     menu.hidePopover = vi.fn();
-    const questionBtn = () => menu.querySelectorAll<HTMLButtonElement>(".segmented button")[1];
-    const submitBtn = () => menu.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    const textarea = menu.querySelector<HTMLTextAreaElement>("textarea")!;
+    const snippetBtn = () => menu.querySelectorAll<HTMLButtonElement>(".selection-btn")[1];
     const rows = container.querySelectorAll(".diff-row-unified");
     const firstCode = rows[0].querySelector(".diff-code")!;
     const nextGutter = rows[1].querySelector(".diff-lineno")!;
@@ -265,14 +236,12 @@ it("strips move arrows, handles triple-click boundaries, and skips collapsed sel
     firstCode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     await waitForSelectionMenu();
     expect(menu.showPopover).toHaveBeenCalledTimes(1);
-    questionBtn().click();
-    await nextTick();
-    textarea.value = "Moved?";
-    textarea.dispatchEvent(new Event("input"));
-    await nextTick();
-    submitBtn().click();
-    expect(onAskQuestion).toHaveBeenLastCalledWith({
-      startLine: 1, endLine: 1, snippet: "moved line", question: "Moved?",
+    snippetBtn().click();
+    expect(onCopyCodeSnippet).toHaveBeenLastCalledWith({
+      startLine: 1,
+      endLine: 1,
+      side: "before",
+      snippet: "moved line",
     });
 
     // Triple-click-style range ending at offset 0 of the next row's gutter
@@ -284,14 +253,12 @@ it("strips move arrows, handles triple-click boundaries, and skips collapsed sel
     firstCode.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     await waitForSelectionMenu();
     expect(menu.showPopover).toHaveBeenCalledTimes(2);
-    questionBtn().click();
-    await nextTick();
-    textarea.value = "Triple?";
-    textarea.dispatchEvent(new Event("input"));
-    await nextTick();
-    submitBtn().click();
-    expect(onAskQuestion).toHaveBeenLastCalledWith({
-      startLine: 1, endLine: 1, snippet: "moved line", question: "Triple?",
+    snippetBtn().click();
+    expect(onCopyCodeSnippet).toHaveBeenLastCalledWith({
+      startLine: 1,
+      endLine: 1,
+      side: "before",
+      snippet: "moved line",
     });
 
     // Clicking on selected text collapses the selection right after mouseup, so menu stays closed
@@ -330,18 +297,6 @@ it("locks split column selection, opens menu on window mouseup, positions by ran
     viewMode: "split",
     wordWrap: true,
     collapseImports: false,
-    comments: [{
-      id: "c1",
-      filePath: "example.txt",
-      startLine: 2,
-      endLine: 2,
-      side: "after",
-      codeSnippet: "new code",
-      body: "Existing comment",
-      status: "draft",
-      createdAt: 1,
-      updatedAt: 1,
-    }],
     shikiTheme: "dark-plus",
   });
   app.mount(feed);
@@ -350,12 +305,11 @@ it("locks split column selection, opens menu on window mouseup, positions by ran
     const [beforeCol, afterCol] = feed.querySelectorAll<HTMLElement>(".diff-split-column");
     const beforeCode = beforeCol.querySelector<HTMLElement>(".diff-code")!;
     const afterCode = afterCol.querySelector<HTMLElement>(".diff-code")!;
-    const commentBody = feed.querySelector<HTMLElement>(".comment-body")!;
     const menu = feed.querySelector<HTMLElement>("[popover]")!;
     menu.showPopover = vi.fn();
     menu.hidePopover = vi.fn();
 
-    // Selecting in before column locks selection to before side and disables comment thread selection
+    // Selecting in before column locks selection to before side
     beforeCode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     expect(flow.dataset.selectingSide).toBe("before");
     expect("selectingCode" in flow.dataset).toBe(true);
@@ -369,10 +323,6 @@ it("locks split column selection, opens menu on window mouseup, positions by ran
     expect("draggingCode" in flow.dataset).toBe(true);
     window.dispatchEvent(new Event("dragstart"));
     expect("draggingCode" in flow.dataset).toBe(false);
-
-    // Selecting in comment thread unlocks comment selection
-    commentBody.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-    expect("selectingCode" in flow.dataset).toBe(false);
 
     // Dragging in after column and releasing mouse outside .diff-surface still opens the menu
     afterCode.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
@@ -403,11 +353,11 @@ it("locks split column selection, opens menu on window mouseup, positions by ran
     expect(afterCode.closest(".diff-split-cell")!.classList.contains("diff-line-selected")).toBe(true);
     expect(beforeCode.closest(".diff-split-cell")!.classList.contains("diff-line-selected")).toBe(false);
 
-    // Scrolling the feed dismisses an untouched selection popover
+    // Scrolling the feed dismisses the selection popover
     feed.dispatchEvent(new Event("scroll"));
     expect(menu.hidePopover).toHaveBeenCalledTimes(1);
 
-    // When near top of viewport, popover flips below; once composer is focused, scroll does not dismiss it
+    // When near top of viewport, popover flips below
     range.getBoundingClientRect = () => ({
       top: 20, bottom: 40, left: 200, right: 260, width: 60, height: 20,
       x: 200, y: 20, toJSON: () => ({}),
@@ -417,10 +367,6 @@ it("locks split column selection, opens menu on window mouseup, positions by ran
     expect(menu.dataset.placement).toBe("below");
     expect(menu.style.getPropertyValue("--y")).toBe("40px");
     expect(menu.querySelector(".selection-loc")?.textContent).toBeTruthy();
-
-    menu.querySelector("textarea")!.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
-    feed.dispatchEvent(new Event("scroll"));
-    expect(menu.hidePopover).toHaveBeenCalledTimes(1);
   } finally {
     window.getSelection()!.removeAllRanges();
     app.unmount();
@@ -472,7 +418,7 @@ it("merges adjacent gaps and collapsed imports into one row with a single expand
 
   const container = document.createElement("div");
   const app = createApp(() => h(CodeDiffView, {
-    detail, viewMode: "unified", wordWrap: true, collapseImports: true, comments: [], shikiTheme: "dark-plus",
+    detail, viewMode: "unified", wordWrap: true, collapseImports: true, shikiTheme: "dark-plus",
   }));
   app.mount(container);
   try {

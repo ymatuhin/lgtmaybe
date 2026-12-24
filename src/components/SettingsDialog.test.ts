@@ -73,138 +73,6 @@ function getRuleDetails(container: HTMLElement): HTMLDetailsElement[] {
   );
 }
 
-it("keeps Codex options separate and clears unsupported effort on model change", async () => {
-  const settings = cloneSettings(DEFAULT_SETTINGS);
-  Object.assign(settings.aiCli, {
-    preset: "antigravity",
-    model: "gemini-4-carbon",
-    effort: "low",
-  });
-  const onSave = vi.fn();
-  const view = await mountSettingsDialog({ settings, onSave });
-  try {
-    await view.openTab("Этапы");
-    const [preset, , model, effort] = view.container.querySelectorAll("select");
-    async function select(field: HTMLSelectElement, value: string) {
-      field.value = value;
-      field.dispatchEvent(new Event("change"));
-      await nextTick();
-    }
-    await select(preset, "codex");
-    expect(view.container.textContent).toContain("codex exec -");
-    await select(model, "gpt-6.3-astra");
-    await select(effort, "persistent");
-    expect(view.container.textContent).toContain(
-      "codex exec --model gpt-6.3-astra --effort persistent -",
-    );
-    await select(model, "gpt-6-luna");
-    expect(effort.value).toBe("");
-    await select(effort, "xhigh");
-    await select(preset, "antigravity");
-    expect(model.value).toBe("gemini-4-carbon");
-    expect(effort.value).toBe("low");
-    await select(preset, "codex");
-    view.container.querySelector<HTMLButtonElement>(".btn-primary")!.click();
-    expect(onSave.mock.calls[0][0].aiCli).toMatchObject({
-      ...settings.aiCli,
-      preset: "codex",
-      codexModel: "gpt-6-luna",
-      codexEffort: "xhigh",
-    });
-  } finally {
-    view.unmount();
-  }
-});
-
-it("configures separate explain model and effort with inheritance and compatibility checks", async () => {
-  const settings = cloneSettings(DEFAULT_SETTINGS);
-  Object.assign(settings.aiCli, {
-    preset: "antigravity",
-    model: "gemini-4-neon",
-    effort: "xhigh",
-  });
-  const onSave = vi.fn();
-  const view = await mountSettingsDialog({ settings, onSave });
-  try {
-    await view.openTab("Этапы");
-    const [preset, , , , explainModel, explainEffort] =
-      view.container.querySelectorAll("select");
-    async function select(field: HTMLSelectElement, value: string) {
-      field.value = value;
-      field.dispatchEvent(new Event("change"));
-      await nextTick();
-    }
-
-    // Inherits main Antigravity model and effort by default
-    expect(explainModel.value).toBe("");
-    expect(explainEffort.value).toBe("");
-    expect(view.container.textContent).toContain("gemini-4-neon-xhigh");
-
-    // Overriding model to carbon clamps inherited xhigh in preview
-    await select(explainModel, "gemini-4-carbon");
-    expect(view.container.textContent).toContain("gemini-4-carbon-high");
-    await select(explainEffort, "low");
-    expect(view.container.textContent).toContain("gemini-4-carbon-low");
-
-    // Codex stores explain overrides separately and drops incompatible efforts
-    await select(preset, "codex");
-    const [, , mainCodexModel, mainCodexEffort, codexExplainModel, codexExplainEffort] =
-      view.container.querySelectorAll("select");
-    await select(mainCodexModel, "gpt-6.3-astra");
-    await select(mainCodexEffort, "persistent");
-    await select(codexExplainModel, "gpt-6-luna");
-    expect(view.container.textContent).toContain("codex exec --model gpt-6-luna -");
-    await select(codexExplainEffort, "low");
-    expect(view.container.textContent).toContain(
-      "codex exec --model gpt-6-luna --effort low -",
-    );
-
-    view.container.querySelector<HTMLButtonElement>(".btn-primary")!.click();
-    expect(onSave.mock.calls[0][0].aiCli).toMatchObject({
-      preset: "codex",
-      model: "gemini-4-neon",
-      effort: "xhigh",
-      explainModel: "gemini-4-carbon",
-      explainEffort: "low",
-      codexModel: "gpt-6.3-astra",
-      codexEffort: "persistent",
-      codexExplainModel: "gpt-6-luna",
-      codexExplainEffort: "low",
-    });
-  } finally {
-    view.unmount();
-  }
-});
-
-it("configures AI response language separately from app language with app default", async () => {
-  const settings = cloneSettings(DEFAULT_SETTINGS);
-  settings.language = "ru";
-  const onSave = vi.fn();
-  const view = await mountSettingsDialog({ settings, onSave });
-  try {
-    await view.openTab("Этапы");
-    const [, aiLanguage] = view.container.querySelectorAll("select");
-    expect(aiLanguage.value).toBe("app");
-    expect(Array.from(aiLanguage.options).map((o) => o.value)).toEqual([
-      "app",
-      "ru",
-      "en",
-    ]);
-
-    aiLanguage.value = "en";
-    aiLanguage.dispatchEvent(new Event("change"));
-    await nextTick();
-
-    view.container.querySelector<HTMLButtonElement>(".btn-primary")!.click();
-    expect(onSave).toHaveBeenCalledTimes(1);
-    const saved = onSave.mock.calls[0][0] as AppSettings;
-    expect(saved.language).toBe("ru");
-    expect(saved.aiCli.language).toBe("en");
-  } finally {
-    view.unmount();
-  }
-});
-
 describe("SettingsDialog auto-accept rules", () => {
   it("renders default rules collapsed initially and syncs individual toggle events", async () => {
     const view = await mountAutoAcceptSettingsDialog();
@@ -573,7 +441,7 @@ describe("SettingsDialog reset all settings", () => {
       await nextTick();
       expect(resetButton?.textContent?.trim()).toBe("Вы уверены? Сбросить");
 
-      await view.openTab("Этапы");
+      await view.openTab("Файлы и CLI");
       expect(resetButton?.textContent?.trim()).toBe("Сбросить все настройки");
 
       // Clicking inside dialog body cancels confirmation (covers macOS WebKit where click doesn't focus buttons)

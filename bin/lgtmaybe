@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CLI launcher for lgtmaybe: lgtmaybe [path] [ref]
-TARGET_PATH="${1:-$(pwd)}"
-TARGET_REF="${2:-}"
-
-if [ -d "$TARGET_PATH" ] || [ -f "$TARGET_PATH" ]; then
-  TARGET_PATH="$(cd "$(dirname "$TARGET_PATH")" && pwd)/$(basename "$TARGET_PATH")"
-  if [ -d "$TARGET_PATH" ]; then
-    TARGET_PATH="$(cd "$TARGET_PATH" && pwd)"
-  fi
-fi
-
+# CLI launcher for lgtmaybe: lgtmaybe [path] [ref] [--context <file>]
 APP_BUNDLE="/Applications/lgtmaybe.app/Contents/MacOS/lgtmaybe"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_RELEASE="$SCRIPT_DIR/../src-tauri/target/release/lgtmaybe"
@@ -28,8 +18,4 @@ else
   exit 1
 fi
 
-if [ -n "$TARGET_REF" ]; then
-  exec "$BIN" "$TARGET_PATH" "$TARGET_REF"
-else
-  exec "$BIN" "$TARGET_PATH"
-fi
+exec "$BIN" "$@"

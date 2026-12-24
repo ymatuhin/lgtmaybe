@@ -3,8 +3,8 @@ import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguagePreference } from "../i18n";
-import AiStagesPanel from "./AiStagesPanel.vue";
-import type { AiGroupingResult, DiffFileEntry } from "../types/ipc";
+import ReviewContextPanel from "./ReviewContextPanel.vue";
+import type { DiffFileEntry, ReviewContext } from "../types/ipc";
 
 function makeEntry(
   overrides: Partial<DiffFileEntry> & { path: string },
@@ -32,10 +32,10 @@ function makeEntry(
   };
 }
 
-function makeGrouping(): AiGroupingResult {
+function makeReviewContext(): ReviewContext {
   return {
     generatedAt: 100,
-    presetName: "Antigravity (gemini-helium-low)",
+    summary: "Обновили **сборку** и точку входа `src/main.ts`.",
     scopeKey: "uncommitted:abc",
     stages: [
       {
@@ -59,48 +59,60 @@ function makeGrouping(): AiGroupingResult {
   };
 }
 
-describe("AiStagesPanel", () => {
-  beforeEach(() => setLanguagePreference("ru"));
-  afterEach(() => setLanguagePreference("system"));
-  it("renders +/- stats, collapses stages, toggles stage selection and acceptance without full-diff checkbox", async () => {
+describe("ReviewContextPanel", () => {
+  const proto = Element.prototype as unknown as Record<string, unknown>;
+  let originalSetHTML: unknown;
+
+  beforeEach(() => {
+    setLanguagePreference("ru");
+    originalSetHTML = proto.setHTML;
+    proto.setHTML = function (this: HTMLElement, html: string) {
+      this.innerHTML = html;
+    };
+  });
+
+  afterEach(() => {
+    if (originalSetHTML === undefined) {
+      delete proto.setHTML;
+    } else {
+      proto.setHTML = originalSetHTML;
+    }
+    setLanguagePreference("system");
+  });
+
+  it("renders markdown summary, +/- stats, collapses stages, and toggles stage selection and acceptance", async () => {
     const entries = ref<DiffFileEntry[]>([
       makeEntry({ path: "package.json", additions: 15, deletions: 3, reviewStatus: "reviewed" }),
       makeEntry({ path: "vite.config.ts", additions: 7, deletions: 0, reviewStatus: "unreviewed" }),
       makeEntry({ path: "src/main.ts", additions: 20, deletions: 5, reviewStatus: "reviewed" }),
     ]);
     const selectedStageId = ref<string | null>(null);
-    const canRunGrouping = ref(true);
     const onToggleStageSelection = vi.fn((stageId: string) => {
       selectedStageId.value = selectedStageId.value === stageId ? null : stageId;
     });
     const onToggleStageReviewed = vi.fn();
     const onSelectFile = vi.fn();
-    const onRunGrouping = vi.fn();
 
     const container = document.createElement("div");
     document.body.appendChild(container);
     const app = createApp({
       render() {
-        return h(AiStagesPanel, {
+        return h(ReviewContextPanel, {
           entries: entries.value,
           selectedFilePath: "vite.config.ts",
-          aiGrouping: makeGrouping(),
+          reviewContext: makeReviewContext(),
           selectedStageId: selectedStageId.value,
-          canRunGrouping: canRunGrouping.value,
-          isRunning: false,
-          error: null,
           onToggleStageSelection,
           onToggleStageReviewed,
           onSelectFile,
-          onRunGrouping,
         });
       },
     });
     app.mount(container);
-
-    // Full-diff checkbox must not be rendered in the panel (moved to Settings)
-    expect(container.textContent).not.toContain("Отправить полный дифф");
-    expect(container.querySelector(".ai-run-btn")?.textContent).toContain("Разбить на этапы");
+    await vi.waitFor(() => {
+      expect(container.querySelector(".summary-markdown strong")?.textContent).toBe("сборку");
+    });
+    expect(container.querySelector(".summary-markdown code")?.textContent).toBe("src/main.ts");
 
     // +/- stats shown for files
     const statAdds = Array.from(container.querySelectorAll(".stage-file-stats .stat-add")).map(
@@ -162,17 +174,30 @@ describe("AiStagesPanel", () => {
     container.querySelector<HTMLButtonElement>(".stage-file-btn")?.click();
     expect(onSelectFile).toHaveBeenCalledWith("package.json", "stage-1", null);
 
-    // Disables grouping button when canRunGrouping is false (even with unreviewed entries)
-    expect(
-      container.querySelector<HTMLButtonElement>(".ai-run-btn")?.disabled,
-    ).toBe(false);
-    canRunGrouping.value = false;
-    await nextTick();
-    expect(
-      container.querySelector<HTMLButtonElement>(".ai-run-btn")?.disabled,
-    ).toBe(true);
-
     app.unmount();
     container.remove();
+  });
+
+  it("renders empty state when no review context is loaded", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(ReviewContextPanel, {
+          entries: [],
+          selectedFilePath: null,
+          reviewContext: null,
+          selectedStageId: null,
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      expect(container.querySelector(".review-empty")?.textContent).toContain("--context");
+    } finally {
+      app.unmount();
+      container.remove();
+    }
   });
 });

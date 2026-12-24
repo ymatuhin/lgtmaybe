@@ -3,9 +3,7 @@ import { computed, markRaw, ref, shallowRef } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import {
-  clearComments as invokeClearComments,
   copyTextToClipboard,
-  deleteComment,
   formatError,
   getLaunchTarget,
   getSettings,
@@ -22,53 +20,40 @@ import {
   pickRepoDirectory,
   pruneRecentRepos,
   resetReviewSession,
-  runAiExplain,
-  runAiGrouping,
   saveSettings,
   setFileReviewed,
   setFilesReviewed,
   switchBranch as invokeSwitchBranch,
   syncAppLocale,
-  updateCommentsStatus as invokeUpdateCommentsStatus,
-  upsertComment,
 } from "../api/tauri";
 import {
-  getLocale,
   getMessages,
   messages,
   refreshSystemLocale,
-  resolveAiLocale,
   setLanguagePreference,
 } from "../i18n";
 import { resolveScheme } from "../themes/schemes";
-import {
-  matchesFileFilter,
-  matchesFileSearch,
-  type FileFilter,
-} from "../utils/fileTree";
+import { type FileFilter } from "../utils/fileTree";
 import type {
-  AiExplainResult,
-  AiGroupingResult,
-  AiStage,
   AppSettings,
   AutoAcceptRule,
-  CommentStatus,
   CommitEntry,
   CompareSource,
   DiffFileEntry,
+  DiffSide,
   EntryAstSummaryUpdate,
   FileDiffDetail,
   GitRefEntry,
   ImageDiffDetail,
   RecentRepo,
   RepoContext,
-  ReviewComment,
+  ReviewContext,
   ReviewSession,
+  ReviewStage,
   UiLocale,
   ViewMode,
 } from "../types/ipc";
 
-export type RightPanelTab = "ai" | "comments";
 export type PreviewFileType = "markdown" | "svg";
 
 export function getPreviewFileType(path: string): PreviewFileType | null {
@@ -82,17 +67,18 @@ function defaultPreviewForFileType(fileType: PreviewFileType): boolean {
   return fileType === "svg";
 }
 
-export interface FileExplanationState {
-  key: string;
-  requestId: number;
-  startLine: number | null;
-  endLine: number | null;
-  snippet: string | null;
-  question: string | null;
-  loading: boolean;
-  result: AiExplainResult | null;
-  error: string | null;
-  collapsed: boolean;
+export function formatFileLocation(
+  path: string,
+  startLine?: number | null,
+  endLine?: number | null,
+  side?: DiffSide | null,
+): string {
+  if (startLine == null) return path;
+  const base =
+    endLine != null && endLine !== startLine
+      ? `${path}:${startLine}-${endLine}`
+      : `${path}:${startLine}`;
+  return side === "before" ? `${base} (old)` : base;
 }
 
 export const DEFAULT_UI_ZOOM_PERCENT = 100;
@@ -143,22 +129,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   largeFileLineLimit: 5000,
   largeFileByteLimit: 1048576,
   autoAcceptRules: createDefaultAutoAcceptRules(),
-  aiCli: {
-    preset: "claude",
-    customCommand: "claude -p",
-    delivery: "stdin",
-    language: "app",
-    model: null,
-    effort: null,
-    codexModel: null,
-    codexEffort: null,
-    explainModel: null,
-    explainEffort: null,
-    codexExplainModel: null,
-    codexExplainEffort: null,
-    includeFullDiff: false,
-    autoRunOnLoad: false,
-  },
   editor: {
     preset: "cursor",
     customCommand: 'code -g "{path}:{line}"',
@@ -171,7 +141,6 @@ function createDefaultSettings(recentRepos: RecentRepo[] = []): AppSettings {
     ...DEFAULT_SETTINGS,
     previewByFileType: {},
     autoAcceptRules: createDefaultAutoAcceptRules(),
-    aiCli: { ...DEFAULT_SETTINGS.aiCli },
     editor: { ...DEFAULT_SETTINGS.editor },
     recentRepos: recentRepos.map((repo) => ({ ...repo })),
   };
@@ -214,11 +183,6 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     leftPanelWidthPx: clampPanelWidthPx("left", raw.leftPanelWidthPx),
     rightPanelWidthPx: clampPanelWidthPx("right", raw.rightPanelWidthPx),
     previewByFileType: { ...(raw.previewByFileType ?? {}) },
-    aiCli: {
-      ...DEFAULT_SETTINGS.aiCli,
-      ...(raw.aiCli ?? {}),
-      language: raw.aiCli?.language ?? DEFAULT_SETTINGS.aiCli.language,
-    },
     editor: {
       ...DEFAULT_SETTINGS.editor,
       ...(raw.editor ?? {}),
@@ -261,20 +225,16 @@ export function useReviewWorkspace() {
   const forcedFullViewPaths = ref(new Set<string>());
   const sinceLastReviewPaths = ref(new Set<string>());
   const temporaryCodeViewPaths = ref(new Set<string>());
-  const explanationsByFile = shallowRef<Record<string, FileExplanationState>>({});
 
   // Sidebar filter toggles & right panel UI state
   const fileFilter = ref<FileFilter>("all");
   const searchQuery = ref("");
-  const rightPanelTab = ref<RightPanelTab>("ai");
   const selectedStageId = ref<string | null>(null);
+  const windowRightPanelOpen = ref(false);
 
   // Loading & error states
   const isLoadingEntries = ref(false);
   const loadingContextLabel = ref<string | null>(null);
-  const inFlightAiTargets = ref(new Set<string>());
-  const aiErrorsByTarget = ref<Record<string, string>>({});
-  const sessionResetEpochs = new Map<string, number>();
   const statusMessage = ref("");
 
   let statusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -292,7 +252,6 @@ export function useReviewWorkspace() {
   let feedGeneration = 0;
   const pathRequestSeq = new Map<string, number>();
   let settingsSaveSeq = 0;
-  let explainRequestSeq = 0;
   let lastSyncedLocale: UiLocale | null = null;
 
   // Bounded concurrency queue for lazy file diff loading (path -> forceReload)
@@ -315,29 +274,21 @@ export function useReviewWorkspace() {
       : null,
   );
 
-  const isRunningAi = computed(() =>
-    currentWorkspaceTarget.value
-      ? inFlightAiTargets.value.has(currentWorkspaceTarget.value)
-      : false,
+  const isRightPanelOpen = computed(
+    () => windowRightPanelOpen.value || settings.value.rightPanelOpen,
   );
 
-  const aiError = computed(() =>
-    currentWorkspaceTarget.value
-      ? (aiErrorsByTarget.value[currentWorkspaceTarget.value] ?? null)
-      : null,
-  );
-
-  const activeAiGrouping = computed<AiGroupingResult | null>(() => {
-    const grouping = session.value?.aiGrouping;
-    if (!repoContext.value || !grouping || entries.value.length === 0) {
+  const activeReviewContext = computed<ReviewContext | null>(() => {
+    const ctx = session.value?.reviewContext;
+    if (!repoContext.value || !ctx || entries.value.length === 0) {
       return null;
     }
     if (session.value?.targetKey !== compareSourceTargetKey(compareSource.value)) {
       return null;
     }
     const existing = entriesByPath.value;
-    const stages: AiStage[] = [];
-    for (const stage of grouping.stages) {
+    const stages: ReviewStage[] = [];
+    for (const stage of ctx.stages) {
       const seenPaths = new Set<string>();
       const validFiles = stage.files.filter((file) => {
         const entry = existing.get(file.path);
@@ -355,39 +306,23 @@ export function useReviewWorkspace() {
         stages.push({ ...stage, files: validFiles });
       }
     }
-    if (stages.length === 0) {
+    const summary = ctx.summary?.trim() || null;
+    if (!summary && stages.length === 0) {
       return null;
     }
-    return { ...grouping, stages };
+    return { ...ctx, summary, stages };
   });
-
-  const commentedPaths = computed(() => {
-    const set = new Set<string>();
-    for (const comment of session.value?.comments ?? []) {
-      set.add(comment.filePath);
-    }
-    return set;
-  });
-
-  const groupingCandidateEntries = computed<DiffFileEntry[]>(() =>
-    entries.value.filter(
-      (entry) =>
-        entry.reviewStatus !== "reviewed" &&
-        matchesFileSearch(entry, searchQuery.value) &&
-        matchesFileFilter(entry, fileFilter.value, commentedPaths.value),
-    ),
-  );
 
   const selectedStageIndex = computed<number>(() => {
-    if (!selectedStageId.value || !activeAiGrouping.value) return -1;
-    return activeAiGrouping.value.stages.findIndex(
+    if (!selectedStageId.value || !activeReviewContext.value) return -1;
+    return activeReviewContext.value.stages.findIndex(
       (s) => s.id === selectedStageId.value,
     );
   });
 
-  const selectedStage = computed<AiStage | null>(() =>
+  const selectedStage = computed<ReviewStage | null>(() =>
     selectedStageIndex.value >= 0
-      ? (activeAiGrouping.value?.stages[selectedStageIndex.value] ?? null)
+      ? (activeReviewContext.value?.stages[selectedStageIndex.value] ?? null)
       : null,
   );
 
@@ -395,12 +330,12 @@ export function useReviewWorkspace() {
     selectedStageIndex.value >= 0 ? selectedStageIndex.value + 1 : null,
   );
 
-  const nextStage = computed<AiStage | null>(() => {
-    if (selectedStageIndex.value < 0 || !activeAiGrouping.value) return null;
-    return activeAiGrouping.value.stages[selectedStageIndex.value + 1] ?? null;
+  const nextStage = computed<ReviewStage | null>(() => {
+    if (selectedStageIndex.value < 0 || !activeReviewContext.value) return null;
+    return activeReviewContext.value.stages[selectedStageIndex.value + 1] ?? null;
   });
 
-  function isStageFullyReviewed(stage: AiStage): boolean {
+  function isStageFullyReviewed(stage: ReviewStage): boolean {
     let hasAny = false;
     for (const file of stage.files) {
       const entry = entriesByPath.value.get(file.path);
@@ -413,8 +348,8 @@ export function useReviewWorkspace() {
     return hasAny;
   }
 
-  function findNextUnreviewedStage(fromStageId: string): AiStage | null {
-    const stages = activeAiGrouping.value?.stages;
+  function findNextUnreviewedStage(fromStageId: string): ReviewStage | null {
+    const stages = activeReviewContext.value?.stages;
     if (!stages || stages.length <= 1) return null;
     const startIdx = stages.findIndex((s) => s.id === fromStageId);
     if (startIdx < 0) return null;
@@ -443,15 +378,15 @@ export function useReviewWorkspace() {
     return scopedEntries.value.reduce((sum, e) => sum + e.deletions, 0);
   });
 
-  function openRightPanel(tab: RightPanelTab) {
-    rightPanelTab.value = tab;
-    if (!settings.value.rightPanelOpen) {
+  function toggleRightPanel() {
+    if (isRightPanelOpen.value) {
+      windowRightPanelOpen.value = false;
+      if (settings.value.rightPanelOpen) {
+        patchSettings({ rightPanelOpen: false });
+      }
+    } else {
       patchSettings({ rightPanelOpen: true });
     }
-  }
-
-  function toggleRightPanel() {
-    patchSettings({ rightPanelOpen: !settings.value.rightPanelOpen });
   }
 
   function toggleLeftPanel() {
@@ -484,10 +419,6 @@ export function useReviewWorkspace() {
 
   const reviewedCount = computed(
     () => entries.value.filter((e) => e.reviewStatus === "reviewed").length,
-  );
-
-  const draftComments = computed(() =>
-    (session.value?.comments ?? []).filter((c) => c.status === "draft"),
   );
 
   const sourceLabel = computed(() => {
@@ -676,15 +607,20 @@ export function useReviewWorkspace() {
     const params = new URLSearchParams(window.location.search);
     const queryRepo = params.get("repo");
     const queryRef = params.get("ref");
+    const queryContext = params.get("context");
     if (queryRepo) {
-      await openRepo(queryRepo, queryRef);
+      await openRepo(queryRepo, queryRef, queryContext);
       return;
     }
 
     try {
       const target = await getLaunchTarget();
       if (target.repoPath) {
-        await openRepo(target.repoPath, target.initialRefArg);
+        await openRepo(
+          target.repoPath,
+          target.initialRefArg,
+          target.contextPath,
+        );
       }
     } catch {
       // Ready on welcome screen
@@ -777,7 +713,6 @@ export function useReviewWorkspace() {
       fileFilter.value = "all";
     }
     temporaryCodeViewPaths.value = new Set();
-    explanationsByFile.value = {};
     clearLoadedDiffs();
   }
 
@@ -787,6 +722,8 @@ export function useReviewWorkspace() {
       ctx: RepoContext;
       nextSource: CompareSource;
       scanLabel: string;
+      openReviewPanel?: boolean;
+      warningMessage?: string | null;
     }>;
     errorPrefix: string;
     onError?: () => void;
@@ -804,7 +741,13 @@ export function useReviewWorkspace() {
     loadingContextLabel.value = options.initialLabel;
     isLoadingEntries.value = true;
     try {
-      const { ctx, nextSource, scanLabel } = await options.execute();
+      const {
+        ctx,
+        nextSource,
+        scanLabel,
+        openReviewPanel,
+        warningMessage,
+      } = await options.execute();
       if (switchId !== repoSwitchSeq) return;
       if (refreshDebounceTimer) {
         clearTimeout(refreshDebounceTimer);
@@ -840,7 +783,12 @@ export function useReviewWorkspace() {
         loadingContextLabel.value = null;
       }
       if (switchId === repoSwitchSeq && loadToken === contextLoadingSeq) {
-        maybeAutoRunAiGrouping();
+        windowRightPanelOpen.value = Boolean(
+          openReviewPanel && activeReviewContext.value,
+        );
+        if (warningMessage) {
+          notify(warningMessage);
+        }
       }
       await metaPromise;
     } catch (err) {
@@ -865,17 +813,27 @@ export function useReviewWorkspace() {
     }
   }
 
-  async function openRepo(path: string, refArg?: string | null) {
+  async function openRepo(
+    path: string,
+    refArg?: string | null,
+    contextPath?: string | null,
+  ) {
     const repoName = path.replace(/\/+$/, "").split("/").pop() || path;
     const msg = getMessages().workspace;
     await runRepoTransition({
       initialLabel: msg.openingRepo(repoName),
       execute: async () => {
-        const [ctx, parsedSource] = await invokeOpenRepo(path, refArg);
+        const res = await invokeOpenRepo(path, refArg, contextPath);
         return {
-          ctx,
-          nextSource: parsedSource ?? { kind: "uncommitted" },
-          scanLabel: getMessages().workspace.scanningChanges(ctx.displayName),
+          ctx: res.repoContext,
+          nextSource: res.compareSource ?? { kind: "uncommitted" },
+          scanLabel: getMessages().workspace.scanningChanges(
+            res.repoContext.displayName,
+          ),
+          openReviewPanel: res.contextApplied,
+          warningMessage: res.contextError
+            ? getMessages().workspace.contextLoadError(res.contextError)
+            : null,
         };
       },
       errorPrefix: msg.openRepoError,
@@ -931,9 +889,6 @@ export function useReviewWorkspace() {
     loadingContextLabel.value = label;
     try {
       await refreshEntries(false);
-      if (loadToken === contextLoadingSeq) {
-        maybeAutoRunAiGrouping();
-      }
     } finally {
       if (loadToken === contextLoadingSeq) {
         loadingContextLabel.value = null;
@@ -1299,7 +1254,6 @@ export function useReviewWorkspace() {
       clearTemporaryCodeViews?: boolean;
     },
   ) {
-    const prevAutoRun = settings.value.aiCli.autoRunOnLoad;
     settingsSaveSeq += 1;
     try {
       settings.value = normalizeSettings(await saveSettings(next));
@@ -1313,9 +1267,6 @@ export function useReviewWorkspace() {
       if (repoContext.value) {
         clearLoadedDiffs(true);
         await refreshEntries(true);
-        if (!prevAutoRun && settings.value.aiCli.autoRunOnLoad) {
-          maybeAutoRunAiGrouping();
-        }
       }
       const autoCount = entries.value.filter(
         (e) => e.autoAccepted && e.reviewStatus === "reviewed",
@@ -1339,6 +1290,7 @@ export function useReviewWorkspace() {
   }
 
   async function resetSettings() {
+    windowRightPanelOpen.value = false;
     await saveAndApplySettings(
       createDefaultSettings(settings.value.recentRepos),
       {
@@ -1485,137 +1437,6 @@ export function useReviewWorkspace() {
     });
   }
 
-  async function explainFileChange(
-    path: string,
-    options?: {
-      startLine?: number | null;
-      endLine?: number | null;
-      snippet?: string | null;
-      question?: string | null;
-      forceRefresh?: boolean;
-    },
-  ) {
-    if (!repoContext.value) return;
-    const entry = entriesByPath.value.get(path);
-    if (!entry) return;
-
-    const startLine = options?.startLine ?? null;
-    const endLine = options?.endLine ?? null;
-    const snippet = options?.snippet ?? null;
-    const question = options?.question ?? null;
-    const ai = settings.value.aiCli;
-    const aiLocale = resolveAiLocale(ai.language, getLocale());
-    const explainModel =
-      ai.preset === "codex"
-        ? (ai.codexExplainModel || ai.codexModel || null)
-        : (ai.explainModel || ai.model || null);
-    const explainEffort =
-      ai.preset === "codex"
-        ? (ai.codexExplainEffort || ai.codexEffort || null)
-        : (ai.explainEffort || ai.effort || null);
-    const key = JSON.stringify([
-      path,
-      entry.contentHash,
-      startLine,
-      endLine,
-      snippet,
-      question,
-      ai.preset,
-      explainModel,
-      explainEffort,
-      aiLocale,
-    ]);
-
-    const existing = explanationsByFile.value[path];
-    if (
-      !options?.forceRefresh &&
-      existing &&
-      existing.key === key &&
-      (existing.loading || existing.result)
-    ) {
-      if (existing.result && existing.collapsed) {
-        explanationsByFile.value = {
-          ...explanationsByFile.value,
-          [path]: { ...existing, collapsed: false },
-        };
-      }
-      return;
-    }
-
-    const reqRepoPath = repoContext.value.rootPath;
-    const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    const requestId = ++explainRequestSeq;
-
-    const setState = (
-      patch: Pick<FileExplanationState, "loading" | "result" | "error">,
-    ) => {
-      explanationsByFile.value = {
-        ...explanationsByFile.value,
-        [path]: {
-          key,
-          requestId,
-          startLine,
-          endLine,
-          snippet,
-          question,
-          collapsed: false,
-          ...patch,
-        },
-      };
-    };
-
-    setState({
-      loading: true,
-      result: existing?.key === key ? existing.result : null,
-      error: null,
-    });
-
-    try {
-      const result = await runAiExplain({
-        repoPath: reqRepoPath,
-        source: reqSource,
-        path,
-        startLine,
-        endLine,
-        snippet,
-        question,
-        locale: aiLocale,
-      });
-      if (
-        currentWorkspaceTarget.value !== reqTargetKey ||
-        explanationsByFile.value[path]?.requestId !== requestId
-      ) {
-        return;
-      }
-      setState({ loading: false, result, error: null });
-    } catch (err) {
-      if (
-        currentWorkspaceTarget.value !== reqTargetKey ||
-        explanationsByFile.value[path]?.requestId !== requestId
-      ) {
-        return;
-      }
-      setState({ loading: false, result: null, error: formatError(err) });
-    }
-  }
-
-  function toggleExplanationCollapsed(path: string) {
-    const existing = explanationsByFile.value[path];
-    if (!existing) return;
-    explanationsByFile.value = {
-      ...explanationsByFile.value,
-      [path]: { ...existing, collapsed: !existing.collapsed },
-    };
-  }
-
-  function closeExplanation(path: string) {
-    if (!(path in explanationsByFile.value)) return;
-    const copy = { ...explanationsByFile.value };
-    delete copy[path];
-    explanationsByFile.value = copy;
-  }
-
   async function openFileInEditor(path: string, line?: number | null) {
     if (!repoContext.value) return;
     try {
@@ -1625,11 +1446,43 @@ export function useReviewWorkspace() {
     }
   }
 
-  async function copyFileLocation(path: string, line?: number | null) {
-    const text = line != null ? `${path}:${line}` : path;
+  async function copyFileLocation(
+    path: string,
+    startLine?: number | null,
+    endLine?: number | null,
+    side?: DiffSide | null,
+  ) {
+    const text = formatFileLocation(path, startLine, endLine, side);
     try {
       await copyTextToClipboard(text);
       notify(getMessages().workspace.copiedToast(text));
+    } catch (err) {
+      notify(getMessages().workspace.copyFailedToast(formatError(err)));
+    }
+  }
+
+  async function copyCodeSnippet(
+    path: string,
+    startLine: number,
+    endLine: number,
+    snippet: string,
+    language?: string,
+    side?: DiffSide | null,
+  ) {
+    const location = formatFileLocation(path, startLine, endLine, side);
+    const body = snippet.trimEnd();
+    let maxBackticks = 0;
+    for (const match of body.matchAll(/`+/g)) {
+      if (match[0].length > maxBackticks) {
+        maxBackticks = match[0].length;
+      }
+    }
+    const fence = "`".repeat(Math.max(3, maxBackticks + 1));
+    const fenceLang = language && language !== "text" ? language : "";
+    const payload = `\`${location}\`\n${fence}${fenceLang}\n${body}\n${fence}`;
+    try {
+      await copyTextToClipboard(payload);
+      notify(getMessages().workspace.copiedToast(location));
     } catch (err) {
       notify(getMessages().workspace.copyFailedToast(formatError(err)));
     }
@@ -1665,84 +1518,11 @@ export function useReviewWorkspace() {
     await ensureFileLoaded(path, { forceReload: true, priority: "high" });
   }
 
-  async function saveReviewComment(comment: ReviewComment) {
-    if (!repoContext.value) return;
-    const reqRepoPath = repoContext.value.rootPath;
-    const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    try {
-      const updated = await upsertComment(reqRepoPath, reqSource, comment);
-      if (currentWorkspaceTarget.value !== reqTargetKey) return;
-      session.value = updated;
-      notify(getMessages().workspace.commentSaved);
-    } catch (err) {
-      notify(getMessages().workspace.commentSaveError(formatError(err)));
-    }
-  }
-
-  async function deleteReviewComment(commentId: string) {
-    if (!repoContext.value) return;
-    const reqRepoPath = repoContext.value.rootPath;
-    const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    try {
-      const updated = await deleteComment(reqRepoPath, reqSource, commentId);
-      if (currentWorkspaceTarget.value !== reqTargetKey) return;
-      session.value = updated;
-      notify(getMessages().workspace.commentDeleted);
-    } catch (err) {
-      notify(getMessages().workspace.commentDeleteError(formatError(err)));
-    }
-  }
-
-  async function updateCommentsStatus(commentIds: string[], status: CommentStatus) {
-    if (!repoContext.value || commentIds.length === 0) return;
-    const reqRepoPath = repoContext.value.rootPath;
-    const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    try {
-      const updated = await invokeUpdateCommentsStatus(
-        reqRepoPath,
-        reqSource,
-        commentIds,
-        status,
-      );
-      if (currentWorkspaceTarget.value !== reqTargetKey) return;
-      session.value = updated;
-    } catch (err) {
-      notify(getMessages().workspace.commentsUpdateError(formatError(err)));
-    }
-  }
-
-  async function clearComments() {
-    if (!repoContext.value || (session.value?.comments.length ?? 0) === 0) return;
-    const reqRepoPath = repoContext.value.rootPath;
-    const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    try {
-      const updated = await invokeClearComments(reqRepoPath, reqSource);
-      if (currentWorkspaceTarget.value !== reqTargetKey) return;
-      session.value = updated;
-      notify(getMessages().workspace.commentsCleared);
-    } catch (err) {
-      notify(getMessages().workspace.commentsClearError(formatError(err)));
-    }
-  }
-
   async function resetSession() {
     if (!repoContext.value) return;
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
     const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    sessionResetEpochs.set(
-      reqTargetKey,
-      (sessionResetEpochs.get(reqTargetKey) ?? 0) + 1,
-    );
-    if (reqTargetKey in aiErrorsByTarget.value) {
-      const nextErrors = { ...aiErrorsByTarget.value };
-      delete nextErrors[reqTargetKey];
-      aiErrorsByTarget.value = nextErrors;
-    }
     try {
       const reset = await resetReviewSession(reqRepoPath, reqSource);
       if (currentWorkspaceTarget.value !== reqTargetKey) return;
@@ -1751,95 +1531,12 @@ export function useReviewWorkspace() {
       sinceLastReviewPaths.value = new Set();
       expandedMechanicalPaths.value = new Set();
       temporaryCodeViewPaths.value = new Set();
-      explanationsByFile.value = {};
       clearLoadedDiffs();
       feedResetVersion.value += 1;
       await refreshEntries(false);
       notify(getMessages().workspace.sessionReset);
     } catch (err) {
       notify(getMessages().workspace.sessionResetError(formatError(err)));
-    }
-  }
-
-  function maybeAutoRunAiGrouping() {
-    if (!settings.value.aiCli.autoRunOnLoad || !repoContext.value) {
-      return;
-    }
-    if (activeAiGrouping.value) {
-      openRightPanel("ai");
-      return;
-    }
-    if (groupingCandidateEntries.value.length === 0) {
-      return;
-    }
-    openRightPanel("ai");
-    if (!isRunningAi.value) {
-      void triggerAiGrouping();
-    }
-  }
-
-  async function triggerAiGrouping(): Promise<AiGroupingResult | null> {
-    if (!repoContext.value || groupingCandidateEntries.value.length === 0) {
-      return null;
-    }
-    const reqRepoPath = repoContext.value.rootPath;
-    const reqSource = compareSource.value;
-    const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
-    if (inFlightAiTargets.value.has(reqTargetKey)) return null;
-
-    const reqEpoch = sessionResetEpochs.get(reqTargetKey) ?? 0;
-    const reqEntries = groupingCandidateEntries.value;
-    const includeFullDiff = settings.value.aiCli.includeFullDiff;
-    const aiLocale = resolveAiLocale(settings.value.aiCli.language, getLocale());
-
-    const nextInFlight = new Set(inFlightAiTargets.value);
-    nextInFlight.add(reqTargetKey);
-    inFlightAiTargets.value = nextInFlight;
-
-    if (reqTargetKey in aiErrorsByTarget.value) {
-      const nextErrors = { ...aiErrorsByTarget.value };
-      delete nextErrors[reqTargetKey];
-      aiErrorsByTarget.value = nextErrors;
-    }
-
-    try {
-      const result = await runAiGrouping(
-        reqRepoPath,
-        reqSource,
-        reqEntries,
-        includeFullDiff,
-        aiLocale,
-      );
-      const isSameEpoch = (sessionResetEpochs.get(reqTargetKey) ?? 0) === reqEpoch;
-      if (
-        currentWorkspaceTarget.value === reqTargetKey &&
-        isSameEpoch &&
-        session.value
-      ) {
-        session.value = { ...session.value, aiGrouping: result };
-        if (selectedStageId.value && !selectedStage.value) {
-          selectedStageId.value = null;
-        }
-        const stageCount =
-          activeAiGrouping.value?.stages.length ?? result.stages.length;
-        notify(getMessages().workspace.stagesGenerated(stageCount));
-      }
-      return result;
-    } catch (err) {
-      const isSameEpoch = (sessionResetEpochs.get(reqTargetKey) ?? 0) === reqEpoch;
-      if (isSameEpoch) {
-        aiErrorsByTarget.value = {
-          ...aiErrorsByTarget.value,
-          [reqTargetKey]: formatError(err),
-        };
-      }
-      return null;
-    } finally {
-      if (inFlightAiTargets.value.has(reqTargetKey)) {
-        const updated = new Set(inFlightAiTargets.value);
-        updated.delete(reqTargetKey);
-        inFlightAiTargets.value = updated;
-      }
     }
   }
 
@@ -1853,15 +1550,13 @@ export function useReviewWorkspace() {
     refs,
     entries,
     scopedEntries,
-    commentedPaths,
-    groupingCandidateEntries,
     totalAdditions,
     totalDeletions,
     scopedAdditions,
     scopedDeletions,
     session,
-    activeAiGrouping,
-    rightPanelTab,
+    activeReviewContext,
+    isRightPanelOpen,
     selectedStageId,
     selectedStage,
     selectedStageNumber,
@@ -1873,15 +1568,11 @@ export function useReviewWorkspace() {
     loadingPaths,
     fileErrorsByPath,
     reviewedCount,
-    draftComments,
     expandedMechanicalPaths,
-    explanationsByFile,
     fileFilter,
     searchQuery,
     isLoadingEntries,
     loadingContextLabel,
-    isRunningAi,
-    aiError,
     statusMessage,
     notify,
     init,
@@ -1906,26 +1597,18 @@ export function useReviewWorkspace() {
     isFileInPreview,
     toggleFilePreview,
     showFileCodeTemporarily,
-    explainFileChange,
-    toggleExplanationCollapsed,
-    closeExplanation,
     openFileInEditor,
     copyFileLocation,
+    copyCodeSnippet,
     revealMechanicalDiff,
     forceShowLargeFile,
     toggleSinceLastReview,
-    saveReviewComment,
-    deleteReviewComment,
-    updateCommentsStatus,
-    clearComments,
     resetSession,
-    openRightPanel,
     toggleRightPanel,
     toggleLeftPanel,
     setPanelWidth,
     selectStage,
     toggleStageSelection,
     findNextUnreviewedStage,
-    triggerAiGrouping,
   };
 }

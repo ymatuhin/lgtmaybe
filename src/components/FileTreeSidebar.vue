@@ -9,10 +9,10 @@ import {
   useI18n,
 } from "../i18n";
 import type {
-  AiStage,
   DiffFileEntry,
   FileStatus,
   MechanicalCategory,
+  ReviewStage,
 } from "../types/ipc";
 import {
   resolveDirIconUrl,
@@ -36,14 +36,13 @@ const props = defineProps<{
     visibleMainCount: number;
   };
   selectedFilePath: string | null;
-  selectedStage?: AiStage | null;
+  selectedStage?: ReviewStage | null;
   selectedStageNumber?: number | null;
-  nextStage?: AiStage | null;
+  nextStage?: ReviewStage | null;
   totalAdditions: number;
   totalDeletions: number;
   searchQuery: string;
   fileFilter: FileFilter;
-  commentedPaths: Set<string>;
   isSwitching: boolean;
   iconPack?: string;
   iconThemeMode: IconThemeMode;
@@ -83,12 +82,10 @@ const filterLabels = computed<Record<FileFilter, string>>(
 const filterOptions = computed(() => {
   const total = props.entries.length;
   if (total === 0) return [];
-  const narrowing = (["unreviewed", "updated", "commented"] as const)
+  const narrowing = (["unreviewed", "updated"] as const)
     .map((value) => ({
       value,
-      count: props.entries.filter((e) =>
-        matchesFileFilter(e, value, props.commentedPaths),
-      ).length,
+      count: props.entries.filter((e) => matchesFileFilter(e, value)).length,
     }))
     .filter(
       (o) => (o.count > 0 && o.count < total) || o.value === props.fileFilter,

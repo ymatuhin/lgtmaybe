@@ -2,12 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
-  AiGroupingResult,
   AppSettings,
   CompareSource,
   DiffEntriesResponse,
   DiffFileEntry,
+  OpenRepoResponse,
   RepoContext,
+  ReviewContext,
 } from "../types/ipc";
 
 const apiMocks = vi.hoisted(() => ({
@@ -24,9 +25,7 @@ const apiMocks = vi.hoisted(() => ({
   loadFileDiff: vi.fn(),
   loadImageDiff: vi.fn(),
   setFilesReviewed: vi.fn(),
-  clearComments: vi.fn(),
-  runAiExplain: vi.fn(),
-  runAiGrouping: vi.fn(),
+  copyTextToClipboard: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
 }));
@@ -48,15 +47,30 @@ vi.mock("../api/tauri", async (importOriginal) => {
     loadFileDiff: apiMocks.loadFileDiff,
     loadImageDiff: apiMocks.loadImageDiff,
     setFilesReviewed: apiMocks.setFilesReviewed,
-    clearComments: apiMocks.clearComments,
-    runAiExplain: apiMocks.runAiExplain,
-    runAiGrouping: apiMocks.runAiGrouping,
+    copyTextToClipboard: apiMocks.copyTextToClipboard,
     listenRepoChanged: apiMocks.listenRepoChanged,
     listenDiffSummariesEnriched: apiMocks.listenDiffSummariesEnriched,
   };
 });
 
-import { DEFAULT_SETTINGS, useReviewWorkspace } from "./useReviewWorkspace";
+import {
+  DEFAULT_SETTINGS,
+  formatFileLocation,
+  useReviewWorkspace,
+} from "./useReviewWorkspace";
+
+function makeOpenRepoResponse(
+  repoContext: RepoContext,
+  overrides: Partial<OpenRepoResponse> = {},
+): OpenRepoResponse {
+  return {
+    repoContext,
+    compareSource: null,
+    contextApplied: false,
+    contextError: null,
+    ...overrides,
+  };
+}
 
 function makeEntry(path: string, additions = 5, deletions = 2): DiffFileEntry {
   return {
@@ -97,7 +111,7 @@ function makeDiffResponse(
   repoHash: string,
   targetKey: string,
   entries: DiffFileEntry[],
-  aiGrouping: AiGroupingResult | null = null,
+  reviewContext: ReviewContext | null = null,
 ): DiffEntriesResponse {
   return {
     entries,
@@ -108,8 +122,7 @@ function makeDiffResponse(
       targetKey,
       reviewedFiles: {},
       manuallyUnreviewedHashes: {},
-      comments: [],
-      aiGrouping,
+      reviewContext,
     },
   };
 }
@@ -129,7 +142,12 @@ function setupWorkspaceTestEnv() {
   apiMocks.loadRefs.mockResolvedValue([]);
   apiMocks.listenRepoChanged.mockResolvedValue(() => {});
   apiMocks.listenDiffSummariesEnriched.mockResolvedValue(() => {});
-  apiMocks.getLaunchTarget.mockResolvedValue({ repoPath: null, initialRefArg: null });
+  apiMocks.getLaunchTarget.mockResolvedValue({
+    repoPath: null,
+    initialRefArg: null,
+    contextPath: null,
+  });
+  apiMocks.copyTextToClipboard.mockResolvedValue(undefined);
   apiMocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, language: "en" });
   apiMocks.saveSettings.mockImplementation(async (next: AppSettings) => next);
   apiMocks.loadFileDiff.mockImplementation(async ({ path }: { path: string }) => ({
@@ -170,64 +188,109 @@ function setupWorkspaceTestEnv() {
   );
 }
 
-describe("useReviewWorkspace AI grouping", () => {
+describe("useReviewWorkspace review context and stages", () => {
   beforeEach(setupWorkspaceTestEnv);
 
-  it("does not leak in-flight AI grouping result when switching to another repository", async () => {
-    let resolveRepoAAi!: (value: AiGroupingResult) => void;
-    apiMocks.runAiGrouping.mockImplementationOnce(
-      () =>
-        new Promise<AiGroupingResult>((resolve) => {
-          resolveRepoAAi = resolve;
-        }),
+  it("opens the right panel for the current window when context is applied without changing global settings", async () => {
+    const context: ReviewContext = {
+      generatedAt: 10,
+      summary: "Refactored CLI",
+      scopeKey: "uncommitted:head123",
+      stages: [],
+    };
+    apiMocks.openRepo.mockResolvedValue(
+      makeOpenRepoResponse(makeRepoContext("/repo"), { contextApplied: true }),
+    );
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("hash-r", "uncommitted", [makeEntry("a.ts")], context),
     );
 
-    apiMocks.openRepo.mockImplementation(async (path: string) => [
-      makeRepoContext(path),
+    const ws = useReviewWorkspace();
+    await ws.init();
+    expect(ws.isRightPanelOpen.value).toBe(false);
+
+    await ws.openRepo("/repo", null, "/tmp/ctx.json");
+    expect(apiMocks.openRepo).toHaveBeenCalledWith("/repo", null, "/tmp/ctx.json");
+    expect(ws.activeReviewContext.value?.summary).toBe("Refactored CLI");
+    expect(ws.isRightPanelOpen.value).toBe(true);
+    expect(ws.settings.value.rightPanelOpen).toBe(false);
+
+    // Switching to another repo without --context resets the window-only panel open flag
+    apiMocks.openRepo.mockResolvedValueOnce(
+      makeOpenRepoResponse(makeRepoContext("/repo-other")),
+    );
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("hash-o", "uncommitted", [makeEntry("b.ts")]),
+    );
+    await ws.openRepo("/repo-other");
+    expect(ws.isRightPanelOpen.value).toBe(false);
+
+    // Re-opening with context opens panel again, and resetSettings closes it
+    await ws.openRepo("/repo", null, "/tmp/ctx.json");
+    expect(ws.isRightPanelOpen.value).toBe(true);
+    await ws.resetSettings();
+    expect(ws.isRightPanelOpen.value).toBe(false);
+    ws.dispose();
+  });
+
+  it("initializes from URL query params including context path without falling back to getLaunchTarget", async () => {
+    window.history.replaceState(
       null,
-    ]);
-    apiMocks.loadDiffEntries.mockImplementation(async (repoPath: string) => {
-      if (repoPath === "/repo-a") {
-        return makeDiffResponse("hash-a", "uncommitted", [makeEntry("a.ts")]);
-      }
-      return makeDiffResponse("hash-b", "uncommitted", [makeEntry("b.ts")]);
-    });
+      "",
+      "/?repo=%2Frepo-q&ref=main..HEAD&context=%2Ftmp%2Fq.json",
+    );
+    apiMocks.openRepo.mockResolvedValueOnce(
+      makeOpenRepoResponse(makeRepoContext("/repo-q"), { contextApplied: true }),
+    );
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("hash-q", "uncommitted", [makeEntry("q.ts")], {
+        generatedAt: 1,
+        summary: "From query",
+        stages: [],
+      }),
+    );
 
     const ws = useReviewWorkspace();
-    await ws.openRepo("/repo-a");
-    const aiPromise = ws.triggerAiGrouping();
-    expect(ws.isRunningAi.value).toBe(true);
+    try {
+      await ws.init();
+      expect(apiMocks.getLaunchTarget).not.toHaveBeenCalled();
+      expect(apiMocks.openRepo).toHaveBeenCalledWith(
+        "/repo-q",
+        "main..HEAD",
+        "/tmp/q.json",
+      );
+      expect(ws.isRightPanelOpen.value).toBe(true);
+    } finally {
+      ws.dispose();
+      window.history.replaceState(null, "", "/");
+    }
+  });
 
-    // Switch to repo B while repo A's AI grouping is still running
-    await ws.openRepo("/repo-b");
-    expect(ws.isRunningAi.value).toBe(false);
-    expect(ws.activeAiGrouping.value).toBeNull();
+  it("reports context load errors via status toast while still opening the repository", async () => {
+    apiMocks.openRepo.mockResolvedValue(
+      makeOpenRepoResponse(makeRepoContext("/repo"), {
+        contextApplied: false,
+        contextError: "Invalid JSON",
+      }),
+    );
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("hash-r", "uncommitted", [makeEntry("a.ts")]),
+    );
 
-    // Repo A's AI grouping finishes now — must NOT appear in repo B
-    resolveRepoAAi({
-      generatedAt: 1,
-      presetName: "Antigravity",
-      scopeKey: "uncommitted:head-a",
-      stages: [
-        {
-          id: "stage-1",
-          title: "Repo A stage",
-          description: "",
-          order: 1,
-          files: [{ path: "a.ts", note: null, symbol: null }],
-        },
-      ],
-    });
-    await aiPromise;
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repo", null, "/tmp/bad.json");
 
-    expect(ws.session.value?.aiGrouping).toBeNull();
-    expect(ws.activeAiGrouping.value).toBeNull();
+    expect(ws.repoContext.value?.rootPath).toBe("/repo");
+    expect(ws.isRightPanelOpen.value).toBe(false);
+    expect(ws.statusMessage.value).toContain("Invalid JSON");
+    ws.dispose();
   });
 
   it("filters scopedEntries by selectedStageId and resets selection on source switch", async () => {
-    const grouping: AiGroupingResult = {
+    const context: ReviewContext = {
       generatedAt: 10,
-      presetName: "Claude",
+      summary: "Overview",
       scopeKey: "uncommitted:head123",
       stages: [
         {
@@ -250,7 +313,9 @@ describe("useReviewWorkspace AI grouping", () => {
       ],
     };
 
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.openRepo.mockResolvedValue(
+      makeOpenRepoResponse(makeRepoContext("/repo")),
+    );
     apiMocks.loadDiffEntries.mockImplementation(
       async (_repoPath: string, source: CompareSource) => {
         if (source.kind === "commit") {
@@ -262,7 +327,7 @@ describe("useReviewWorkspace AI grouping", () => {
           "hash-r",
           "uncommitted",
           [makeEntry("a.ts", 10, 2), makeEntry("b.ts", 3, 1)],
-          grouping,
+          context,
         );
       },
     );
@@ -270,10 +335,10 @@ describe("useReviewWorkspace AI grouping", () => {
     const ws = useReviewWorkspace();
     await ws.openRepo("/repo");
 
-    // Non-existent file from stage 1 is stripped from activeAiGrouping
-    expect(ws.activeAiGrouping.value?.stages[0].files.map((f) => f.path)).toEqual([
-      "a.ts",
-    ]);
+    // Non-existent file from stage 1 is stripped from activeReviewContext
+    expect(
+      ws.activeReviewContext.value?.stages[0].files.map((f) => f.path),
+    ).toEqual(["a.ts"]);
     expect(ws.scopedEntries.value.map((e) => e.path)).toEqual(["a.ts", "b.ts"]);
 
     ws.toggleStageSelection("stage-1");
@@ -296,225 +361,10 @@ describe("useReviewWorkspace AI grouping", () => {
     expect(ws.scopedEntries.value.map((e) => e.path)).toEqual(["c.ts"]);
   });
 
-  it("auto-opens panel and runs AI grouping on load when autoRunOnLoad is enabled, respecting includeFullDiff and cached stages", async () => {
-    const customSettings: AppSettings = {
-      ...DEFAULT_SETTINGS,
-      language: "en",
-      aiCli: {
-        ...DEFAULT_SETTINGS.aiCli,
-        includeFullDiff: true,
-        autoRunOnLoad: true,
-      },
-    };
-    apiMocks.getSettings.mockResolvedValue(customSettings);
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
-
-    const cachedGrouping: AiGroupingResult = {
-      generatedAt: 50,
-      presetName: "Claude",
-      scopeKey: "commit:cached1",
-      stages: [
-        {
-          id: "stage-1",
-          title: "Cached",
-          description: "",
-          order: 1,
-          files: [{ path: "cached.ts", note: null, symbol: null }],
-        },
-      ],
-    };
-
-    apiMocks.loadDiffEntries.mockImplementation(
-      async (_repoPath: string, source: CompareSource) => {
-        if (source.kind === "commit") {
-          return makeDiffResponse(
-            "hash-r",
-            `commit:${source.sha}`,
-            [makeEntry("cached.ts")],
-            cachedGrouping,
-          );
-        }
-        return makeDiffResponse("hash-r", "uncommitted", [makeEntry("new.ts")]);
-      },
-    );
-    apiMocks.runAiGrouping.mockResolvedValue({
-      generatedAt: 99,
-      presetName: "Claude",
-      scopeKey: "uncommitted:head123",
-      stages: [
-        {
-          id: "stage-1",
-          title: "Fresh",
-          description: "",
-          order: 1,
-          files: [{ path: "new.ts", note: null, symbol: null }],
-        },
-      ],
-    });
-
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo("/repo");
-
-    expect(ws.settings.value.rightPanelOpen).toBe(true);
-    expect(ws.rightPanelTab.value).toBe("ai");
-    expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(1);
-    expect(apiMocks.runAiGrouping).toHaveBeenCalledWith(
-      "/repo",
-      { kind: "uncommitted" },
-      [expect.objectContaining({ path: "new.ts" })],
-      true,
-      "en",
-    );
-
-    // Switching to a commit that already has valid cached stages opens panel without calling AI again
-    ws.toggleRightPanel();
-    expect(ws.settings.value.rightPanelOpen).toBe(false);
-    await ws.setCompareSource({ kind: "commit", sha: "cached1" });
-    expect(ws.settings.value.rightPanelOpen).toBe(true);
-    expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(1);
-    ws.dispose();
-  });
-
-  it("excludes reviewed, auto-accepted, and filter-hidden files when splitting into stages", async () => {
-    const entries: DiffFileEntry[] = [
-      { ...makeEntry("src/reviewed.ts"), reviewStatus: "reviewed" },
-      {
-        ...makeEntry("src/auto.test.ts"),
-        reviewStatus: "reviewed",
-        autoAccepted: true,
-      },
-      { ...makeEntry("src/core.ts"), reviewStatus: "unreviewed" },
-      { ...makeEntry("src/updated.ts"), reviewStatus: "updated" },
-    ];
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
-    apiMocks.loadDiffEntries.mockResolvedValue(
-      makeDiffResponse("hash-r", "uncommitted", entries),
-    );
-    apiMocks.runAiGrouping.mockResolvedValue({
-      generatedAt: 100,
-      presetName: "Claude",
-      scopeKey: "uncommitted:head123",
-      stages: [
-        {
-          id: "stage-1",
-          title: "Core",
-          description: "",
-          order: 1,
-          files: [{ path: "src/core.ts", note: null, symbol: null }],
-        },
-      ],
-    });
-
-    const ws = useReviewWorkspace();
-    await ws.openRepo("/repo");
-
-    // Default filter ("all"): skips both manually reviewed and auto-accepted files
-    await ws.triggerAiGrouping();
-    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
-      "/repo",
-      { kind: "uncommitted" },
-      [
-        expect.objectContaining({ path: "src/core.ts" }),
-        expect.objectContaining({ path: "src/updated.ts" }),
-      ],
-      false,
-      "en",
-    );
-
-    // Sidebar filter ("updated"): keeps only visible updated files
-    ws.fileFilter.value = "updated";
-    await ws.triggerAiGrouping();
-    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
-      "/repo",
-      { kind: "uncommitted" },
-      [expect.objectContaining({ path: "src/updated.ts" })],
-      false,
-      "en",
-    );
-
-    // Search query hides non-matching files
-    ws.fileFilter.value = "all";
-    ws.searchQuery.value = "core";
-    await ws.triggerAiGrouping();
-    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
-      "/repo",
-      { kind: "uncommitted" },
-      [expect.objectContaining({ path: "src/core.ts" })],
-      false,
-      "en",
-    );
-
-    // When filter hides every unreviewed file, grouping does not invoke AI
-    ws.searchQuery.value = "reviewed";
-    expect(ws.groupingCandidateEntries.value).toEqual([]);
-    const skipped = await ws.triggerAiGrouping();
-    expect(skipped).toBeNull();
-    expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(3);
-    ws.dispose();
-  });
-
-  it("resets stale searchQuery and non-unreviewed filters on source switch before autoRunOnLoad", async () => {
-    apiMocks.getSettings.mockResolvedValue({
-      ...DEFAULT_SETTINGS,
-      language: "en",
-      aiCli: {
-        ...DEFAULT_SETTINGS.aiCli,
-        autoRunOnLoad: true,
-      },
-    });
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
-    apiMocks.loadDiffEntries.mockImplementation(
-      async (_repoPath: string, source: CompareSource) => {
-        if (source.kind === "commit") {
-          return makeDiffResponse("hash-r", `commit:${source.sha}`, [
-            makeEntry("src/next.ts"),
-          ]);
-        }
-        return makeDiffResponse("hash-r", "uncommitted", [
-          makeEntry("src/first.ts"),
-        ]);
-      },
-    );
-    apiMocks.runAiGrouping.mockResolvedValue({
-      generatedAt: 1,
-      presetName: "Claude",
-      scopeKey: "scope",
-      stages: [
-        {
-          id: "stage-1",
-          title: "Stage",
-          description: "",
-          order: 1,
-          files: [{ path: "src/next.ts", note: null, symbol: null }],
-        },
-      ],
-    });
-
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo("/repo");
-
-    ws.searchQuery.value = "nonexistent";
-    ws.fileFilter.value = "updated";
-
-    await ws.setCompareSource({ kind: "commit", sha: "abc1234" });
-    expect(ws.searchQuery.value).toBe("");
-    expect(ws.fileFilter.value).toBe("all");
-    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
-      "/repo",
-      { kind: "commit", sha: "abc1234" },
-      [expect.objectContaining({ path: "src/next.ts" })],
-      false,
-      "en",
-    );
-    ws.dispose();
-  });
-
   it("strips auto-accepted files from cached stages while preserving manually reviewed stages", async () => {
-    const cachedGrouping: AiGroupingResult = {
+    const cachedContext: ReviewContext = {
       generatedAt: 10,
-      presetName: "Claude",
+      summary: null,
       scopeKey: "uncommitted:head123",
       stages: [
         {
@@ -533,7 +383,9 @@ describe("useReviewWorkspace AI grouping", () => {
         },
       ],
     };
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.openRepo.mockResolvedValue(
+      makeOpenRepoResponse(makeRepoContext("/repo")),
+    );
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse(
         "hash-r",
@@ -550,52 +402,22 @@ describe("useReviewWorkspace AI grouping", () => {
             autoAccepted: false,
           },
         ],
-        cachedGrouping,
+        cachedContext,
       ),
     );
 
     const ws = useReviewWorkspace();
     await ws.openRepo("/repo");
-    expect(ws.activeAiGrouping.value?.stages.map((s) => s.id)).toEqual([
+    expect(ws.activeReviewContext.value?.stages.map((s) => s.id)).toEqual([
       "stage-manual",
     ]);
     ws.dispose();
   });
 
-  it("skips autoRunOnLoad when all files are already reviewed or auto-accepted", async () => {
-    apiMocks.getSettings.mockResolvedValue({
-      ...DEFAULT_SETTINGS,
-      language: "en",
-      aiCli: {
-        ...DEFAULT_SETTINGS.aiCli,
-        autoRunOnLoad: true,
-      },
-    });
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
-    apiMocks.loadDiffEntries.mockResolvedValue(
-      makeDiffResponse("hash-r", "uncommitted", [
-        {
-          ...makeEntry("pnpm-lock.yaml"),
-          reviewStatus: "reviewed",
-          autoAccepted: true,
-        },
-        { ...makeEntry("src/done.ts"), reviewStatus: "reviewed" },
-      ]),
-    );
-
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo("/repo");
-
-    expect(apiMocks.runAiGrouping).not.toHaveBeenCalled();
-    expect(ws.settings.value.rightPanelOpen).toBe(false);
-    ws.dispose();
-  });
-
   it("finds the next unreviewed stage skipping completed stages and wrapping around", async () => {
-    const grouping: AiGroupingResult = {
+    const context: ReviewContext = {
       generatedAt: 10,
-      presetName: "Claude",
+      summary: null,
       scopeKey: "uncommitted:head123",
       stages: [
         {
@@ -622,7 +444,9 @@ describe("useReviewWorkspace AI grouping", () => {
       ],
     };
 
-    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.openRepo.mockResolvedValue(
+      makeOpenRepoResponse(makeRepoContext("/repo")),
+    );
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse(
         "hash-r",
@@ -632,7 +456,7 @@ describe("useReviewWorkspace AI grouping", () => {
           { ...makeEntry("b.ts"), reviewStatus: "reviewed" },
           { ...makeEntry("c.ts"), reviewStatus: "unreviewed" },
         ],
-        grouping,
+        context,
       ),
     );
 
@@ -650,6 +474,39 @@ describe("useReviewWorkspace AI grouping", () => {
       reviewStatus: "reviewed",
     }));
     expect(ws.findNextUnreviewedStage("stage-1")).toBeNull();
+    ws.dispose();
+  });
+
+  it("copies file locations and fenced code snippets to clipboard", async () => {
+    const ws = useReviewWorkspace();
+    await ws.init();
+
+    await ws.copyFileLocation("src/app.ts");
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith("src/app.ts");
+
+    await ws.copyFileLocation("src/app.ts", 12, 12);
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith("src/app.ts:12");
+
+    await ws.copyFileLocation("src/app.ts", 12, 18);
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
+      "src/app.ts:12-18",
+    );
+
+    await ws.copyCodeSnippet("src/app.ts", 12, 14, "const x = 1;\n", "ts");
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
+      "`src/app.ts:12-14`\n```ts\nconst x = 1;\n```",
+    );
+
+    await ws.copyCodeSnippet(
+      "README.md",
+      1,
+      3,
+      "```bash\nlgtmaybe .\n```",
+      "markdown",
+    );
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
+      "`README.md:1-3`\n````markdown\n```bash\nlgtmaybe .\n```\n````",
+    );
     ws.dispose();
   });
 });
@@ -684,10 +541,12 @@ describe("useReviewWorkspace repo context and settings", () => {
       recentRepos: initialRecent,
     });
     apiMocks.openRepo
-      .mockResolvedValueOnce([
-        { ...makeRepoContext("/repos/keep"), recentRepos: initialRecent },
-        null,
-      ])
+      .mockResolvedValueOnce(
+        makeOpenRepoResponse({
+          ...makeRepoContext("/repos/keep"),
+          recentRepos: initialRecent,
+        }),
+      )
       .mockRejectedValueOnce(new Error("Папка не найдена"));
     apiMocks.loadRepoContext.mockResolvedValueOnce({
       ...makeRepoContext("/repos/keep"),
@@ -788,10 +647,9 @@ describe("useReviewWorkspace repo context and settings", () => {
         repoChangedHandler = handler;
         return () => {};
       });
-      apiMocks.openRepo.mockImplementation(async (path: string) => [
-        makeRepoContext(path),
-        null,
-      ]);
+      apiMocks.openRepo.mockImplementation(async (path: string) =>
+        makeOpenRepoResponse(makeRepoContext(path)),
+      );
 
       const ws = useReviewWorkspace();
       await ws.init();
@@ -949,7 +807,7 @@ describe("useReviewWorkspace repo context and settings", () => {
       headSha: "sha-remote",
     };
 
-    apiMocks.openRepo.mockResolvedValueOnce([initialCtx, null]);
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(initialCtx));
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse("h", "uncommitted", [makeEntry("a.ts")]),
     );
@@ -1084,7 +942,7 @@ describe("useReviewWorkspace repo context and settings", () => {
 
   it("refreshes refs on window focus for the currently open repo", async () => {
     const repoCtx = makeRepoContext("/repos/demo");
-    apiMocks.openRepo.mockResolvedValueOnce([repoCtx, null]);
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repoCtx));
     apiMocks.loadRepoContext.mockResolvedValueOnce(repoCtx);
     apiMocks.loadRefs
       .mockResolvedValueOnce([{ name: "main", kind: "branch", sha: "head123" }])
@@ -1107,148 +965,6 @@ describe("useReviewWorkspace repo context and settings", () => {
   });
 });
 
-describe("useReviewWorkspace comments", () => {
-  beforeEach(setupWorkspaceTestEnv);
-
-  it("clears comments via IPC while preserving reviewed files and AI grouping", async () => {
-    const repo = makeRepoContext("/repos/demo");
-    const grouping: AiGroupingResult = {
-      generatedAt: 100,
-      presetName: "Claude",
-      stages: [
-        {
-          id: "s1",
-          title: "Stage 1",
-          description: "",
-          order: 1,
-          files: [{ path: "src/a.ts", note: null, symbol: null }],
-        },
-      ],
-    };
-    const response = makeDiffResponse("r1", "uncommitted", [makeEntry("src/a.ts")], grouping);
-    response.session.reviewedFiles = {
-      "src/a.ts": { contentHash: "h1", reviewedAt: 10, autoAccepted: false },
-    };
-    response.session.comments = [
-      {
-        id: "c1",
-        filePath: "src/a.ts",
-        startLine: 5,
-        endLine: 5,
-        side: "after",
-        codeSnippet: null,
-        body: "Draft comment",
-        status: "draft",
-        createdAt: 1,
-        updatedAt: 1,
-      },
-      {
-        id: "c2",
-        filePath: "src/a.ts",
-        startLine: null,
-        endLine: null,
-        side: null,
-        codeSnippet: null,
-        body: "Sent comment",
-        status: "sent",
-        createdAt: 2,
-        updatedAt: 2,
-      },
-    ];
-
-    apiMocks.openRepo.mockResolvedValue([repo, null]);
-    apiMocks.loadDiffEntries.mockResolvedValue(response);
-    apiMocks.clearComments.mockResolvedValue({
-      ...response.session,
-      comments: [],
-    });
-
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo(repo.rootPath);
-    expect(ws.session.value?.comments).toHaveLength(2);
-    expect(ws.draftComments.value).toHaveLength(1);
-
-    await ws.clearComments();
-
-    expect(apiMocks.clearComments).toHaveBeenCalledTimes(1);
-    expect(apiMocks.clearComments).toHaveBeenCalledWith(repo.rootPath, {
-      kind: "uncommitted",
-    });
-    expect(ws.session.value?.comments).toEqual([]);
-    expect(ws.draftComments.value).toEqual([]);
-    expect(ws.session.value?.reviewedFiles).toEqual(response.session.reviewedFiles);
-    expect(ws.activeAiGrouping.value).toEqual(grouping);
-    expect(ws.statusMessage.value).toBe("Comments cleared");
-
-    // Second call with no comments is a no-op
-    await ws.clearComments();
-    expect(apiMocks.clearComments).toHaveBeenCalledTimes(1);
-
-    ws.dispose();
-  });
-
-  it("ignores stale clearComments response after switching compare source", async () => {
-    const repo = makeRepoContext("/repos/demo");
-    const uncommitted = makeDiffResponse("r1", "uncommitted", [makeEntry("src/a.ts")]);
-    uncommitted.session.comments = [
-      {
-        id: "c1",
-        filePath: "src/a.ts",
-        startLine: 1,
-        endLine: 1,
-        side: "after",
-        codeSnippet: null,
-        body: "Old target comment",
-        status: "draft",
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ];
-    const commitResponse = makeDiffResponse("r1", "commit:abc", [makeEntry("src/b.ts")]);
-    commitResponse.session.comments = [
-      {
-        id: "c2",
-        filePath: "src/b.ts",
-        startLine: 2,
-        endLine: 2,
-        side: "after",
-        codeSnippet: null,
-        body: "New target comment",
-        status: "draft",
-        createdAt: 2,
-        updatedAt: 2,
-      },
-    ];
-
-    let resolveClear!: (value: typeof uncommitted.session) => void;
-    apiMocks.openRepo.mockResolvedValue([repo, null]);
-    apiMocks.loadDiffEntries
-      .mockResolvedValueOnce(uncommitted)
-      .mockResolvedValueOnce(commitResponse);
-    apiMocks.clearComments.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveClear = resolve;
-        }),
-    );
-
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo(repo.rootPath);
-
-    const clearPromise = ws.clearComments();
-    await ws.setCompareSource({ kind: "commit", sha: "abc" });
-    resolveClear({ ...uncommitted.session, comments: [] });
-    await clearPromise;
-
-    expect(ws.session.value?.targetKey).toBe("commit:abc");
-    expect(ws.session.value?.comments.map((c) => c.id)).toEqual(["c2"]);
-
-    ws.dispose();
-  });
-});
-
 describe("useReviewWorkspace preview preference by file type", () => {
   beforeEach(setupWorkspaceTestEnv);
 
@@ -1259,7 +975,7 @@ describe("useReviewWorkspace preview preference by file type", () => {
     const mdEntry = makeEntry("README.md");
     const otherMdEntry = makeEntry("docs/guide.markdown");
 
-    apiMocks.openRepo.mockResolvedValue([repo, null]);
+    apiMocks.openRepo.mockResolvedValue(makeOpenRepoResponse(repo));
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse("r1", "uncommitted", [
         mdEntry,
@@ -1354,7 +1070,7 @@ describe("useReviewWorkspace diff engine setting", () => {
   it("reloads visible file diffs with the updated diffEngine when saved in settings", async () => {
     const repo = makeRepoContext("/repos/demo");
     const entry = makeEntry("src/main.ts");
-    apiMocks.openRepo.mockResolvedValue([repo, null]);
+    apiMocks.openRepo.mockResolvedValue(makeOpenRepoResponse(repo));
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse("r1", "uncommitted", [entry]),
     );
@@ -1408,7 +1124,7 @@ describe("useReviewWorkspace batch review", () => {
       autoTest,
     ]);
 
-    apiMocks.openRepo.mockResolvedValue([repo, null]);
+    apiMocks.openRepo.mockResolvedValue(makeOpenRepoResponse(repo));
     apiMocks.loadDiffEntries.mockResolvedValue(response);
     apiMocks.setFilesReviewed.mockResolvedValueOnce({
       ...response.session,
@@ -1476,10 +1192,9 @@ describe("useReviewWorkspace sidebar layout persistence", () => {
       lastSaved = { ...next };
       return next;
     });
-    apiMocks.openRepo.mockImplementation(async (path: string) => [
-      makeRepoContext(path),
-      null,
-    ]);
+    apiMocks.openRepo.mockImplementation(async (path: string) =>
+      makeOpenRepoResponse(makeRepoContext(path)),
+    );
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse("r1", "uncommitted", [makeEntry("a.ts")]),
     );
@@ -1506,17 +1221,13 @@ describe("useReviewWorkspace sidebar layout persistence", () => {
     await ws.openRepo("/repos/project-b");
     expect(ws.settings.value).toMatchObject(expectedHidden);
 
-    // Opening right panel persists rightPanelOpen: true; switching tabs when already open does not re-save
-    ws.openRightPanel("comments");
+    // Opening right panel persists rightPanelOpen: true
+    ws.toggleRightPanel();
     expect(ws.settings.value.rightPanelOpen).toBe(true);
-    expect(ws.rightPanelTab.value).toBe("comments");
     expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({ rightPanelOpen: true }),
     );
     apiMocks.saveSettings.mockClear();
-    ws.openRightPanel("ai");
-    expect(ws.rightPanelTab.value).toBe("ai");
-    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
 
     // Setting the same width again is a no-op
     ws.setPanelWidth("left", 375);
@@ -1592,16 +1303,6 @@ describe("useReviewWorkspace resetSettings", () => {
       largeFileLineLimit: 12000,
       largeFileByteLimit: 2000000,
       autoAcceptRules: [],
-      aiCli: {
-        preset: "antigravity",
-        customCommand: "my-cli",
-        delivery: "arg",
-        language: "ru",
-        model: "gemini-helium",
-        effort: "high",
-        includeFullDiff: true,
-        autoRunOnLoad: true,
-      },
       editor: {
         preset: "custom",
         customCommand: 'zed "{path}:{line}"',
@@ -1610,10 +1311,9 @@ describe("useReviewWorkspace resetSettings", () => {
     };
 
     apiMocks.getSettings.mockResolvedValueOnce(customized);
-    apiMocks.openRepo.mockResolvedValueOnce([
-      { ...makeRepoContext("/repos/project-a"), recentRepos },
-      null,
-    ]);
+    apiMocks.openRepo.mockResolvedValueOnce(
+      makeOpenRepoResponse({ ...makeRepoContext("/repos/project-a"), recentRepos }),
+    );
     apiMocks.loadDiffEntries.mockResolvedValue(
       makeDiffResponse("r1", "uncommitted", [makeEntry("README.md")]),
     );
@@ -1669,155 +1369,26 @@ describe("useReviewWorkspace resetSettings", () => {
     expect(ws.statusMessage.value).toBe("Failed to reset settings: disk full");
     ws.dispose();
   });
+});
 
-  it("sends selection question in explainFileChange and separates cache keys by question", async () => {
-    apiMocks.openRepo.mockResolvedValueOnce([makeRepoContext("/repos/q"), null]);
-    apiMocks.loadDiffEntries.mockResolvedValueOnce(
-      makeDiffResponse("h1", "uncommitted", [makeEntry("src/app.ts")]),
-    );
-    apiMocks.runAiExplain
-      .mockResolvedValueOnce({ explanation: "Answer 1", presetName: "Mock" })
-      .mockResolvedValueOnce({ explanation: "Answer 2", presetName: "Mock" })
-      .mockResolvedValueOnce({ explanation: "Answer 3", presetName: "Mock" });
+describe("formatFileLocation and clipboard helpers", () => {
+  beforeEach(setupWorkspaceTestEnv);
 
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo("/repos/q");
-
-    await ws.explainFileChange("src/app.ts", {
-      startLine: 2,
-      endLine: 2,
-      snippet: "foo()",
-      question: "Why foo?",
-    });
-    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(1);
-    expect(apiMocks.runAiExplain).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        path: "src/app.ts",
-        startLine: 2,
-        endLine: 2,
-        snippet: "foo()",
-        question: "Why foo?",
-      }),
-    );
-    expect(ws.explanationsByFile.value["src/app.ts"]?.question).toBe("Why foo?");
-    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 1");
-
-    // Repeating the same question uses the cached state
-    await ws.explainFileChange("src/app.ts", {
-      startLine: 2,
-      endLine: 2,
-      snippet: "foo()",
-      question: "Why foo?",
-    });
-    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(1);
-
-    // Asking a different question on the same line triggers a new request
-    await ws.explainFileChange("src/app.ts", {
-      startLine: 2,
-      endLine: 2,
-      snippet: "foo()",
-      question: "Is it safe?",
-    });
-    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(2);
-    expect(ws.explanationsByFile.value["src/app.ts"]?.question).toBe("Is it safe?");
-    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 2");
-
-    // Changing explain model in settings bypasses stale cache for the same question
-    apiMocks.saveSettings.mockImplementationOnce(async (next: AppSettings) => next);
-    await ws.updateSettings({
-      ...ws.settings.value,
-      aiCli: {
-        ...ws.settings.value.aiCli,
-        preset: "antigravity",
-        explainModel: "gemini-helium",
-        explainEffort: "low",
-      },
-    });
-    await ws.explainFileChange("src/app.ts", {
-      startLine: 2,
-      endLine: 2,
-      snippet: "foo()",
-      question: "Is it safe?",
-    });
-    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(3);
-    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe("Answer 3");
-
-    ws.dispose();
-  });
-
-  it("uses separate AI language for stages and explain, defaulting to app language and invalidating explain cache", async () => {
-    apiMocks.openRepo.mockResolvedValueOnce([makeRepoContext("/repos/lang"), null]);
-    apiMocks.loadDiffEntries.mockResolvedValue(
-      makeDiffResponse("h-lang", "uncommitted", [makeEntry("src/app.ts")]),
-    );
-    apiMocks.runAiGrouping.mockResolvedValue({
-      generatedAt: 100,
-      presetName: "Claude",
-      scopeKey: "uncommitted:head123",
-      stages: [
-        {
-          id: "stage-1",
-          title: "Stage",
-          description: "",
-          order: 1,
-          files: [{ path: "src/app.ts", note: null, symbol: null }],
-        },
-      ],
-    });
-    apiMocks.runAiExplain
-      .mockResolvedValueOnce({ explanation: "EN answer", presetName: "Mock" })
-      .mockResolvedValueOnce({ explanation: "RU answer", presetName: "Mock" });
+  it("formats old-side references distinctly and keeps new-side references clean", async () => {
+    expect(formatFileLocation("src/a.ts")).toBe("src/a.ts");
+    expect(formatFileLocation("src/a.ts", 10, 10, "after")).toBe("src/a.ts:10");
+    expect(formatFileLocation("src/a.ts", 10, 14, "after")).toBe("src/a.ts:10-14");
+    expect(formatFileLocation("src/old.ts", 4, 4, "before")).toBe("src/old.ts:4 (old)");
+    expect(formatFileLocation("src/old.ts", 4, 9, "before")).toBe("src/old.ts:4-9 (old)");
 
     const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo("/repos/lang");
+    await ws.copyFileLocation("src/old.ts", 4, 4, "before");
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith("src/old.ts:4 (old)");
 
-    // Default aiCli.language is "app", so both AI calls inherit app locale ("en")
-    await ws.triggerAiGrouping();
-    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
-      "/repos/lang",
-      { kind: "uncommitted" },
-      [expect.objectContaining({ path: "src/app.ts" })],
-      false,
-      "en",
+    await ws.copyCodeSnippet("src/old.ts", 4, 5, "const x = ```fence```;", "ts", "before");
+    expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
+      "`src/old.ts:4-5 (old)`\n````ts\nconst x = ```fence```;\n````",
     );
-
-    await ws.explainFileChange("src/app.ts");
-    expect(apiMocks.runAiExplain).toHaveBeenLastCalledWith(
-      expect.objectContaining({ path: "src/app.ts", locale: "en" }),
-    );
-
-    // Override AI language to "ru" while keeping app language "en"
-    apiMocks.saveSettings.mockImplementationOnce(async (next: AppSettings) => next);
-    await ws.updateSettings({
-      ...ws.settings.value,
-      language: "en",
-      aiCli: {
-        ...ws.settings.value.aiCli,
-        language: "ru",
-      },
-    });
-
-    await ws.triggerAiGrouping();
-    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
-      "/repos/lang",
-      { kind: "uncommitted" },
-      [expect.objectContaining({ path: "src/app.ts" })],
-      false,
-      "ru",
-    );
-
-    // Cache key includes AI locale, so same explain request re-runs in "ru"
-    await ws.explainFileChange("src/app.ts");
-    expect(apiMocks.runAiExplain).toHaveBeenCalledTimes(2);
-    expect(apiMocks.runAiExplain).toHaveBeenLastCalledWith(
-      expect.objectContaining({ path: "src/app.ts", locale: "ru" }),
-    );
-    expect(ws.explanationsByFile.value["src/app.ts"]?.result?.explanation).toBe(
-      "RU answer",
-    );
-
     ws.dispose();
   });
 });

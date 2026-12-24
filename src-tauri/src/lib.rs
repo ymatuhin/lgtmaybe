@@ -1,4 +1,3 @@
-pub mod ai_grouping;
 pub mod auto_accept;
 mod change_badge;
 mod cli;
@@ -7,6 +6,7 @@ pub mod diff_engine;
 pub mod git;
 pub mod images;
 pub mod models;
+pub mod review_context;
 pub mod storage;
 pub mod watcher;
 
@@ -21,31 +21,29 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window,
 };
 
-use crate::ai_grouping::{
-    build_explain_prompt, build_grouping_prompt, run_ai_cli_explain, run_ai_cli_grouping,
-    split_command_line,
-};
 use crate::auto_accept::{
     compile_auto_accept_rules, match_compiled_auto_accept_rule, resolve_file_review_state,
     rules_need_mechanical_classification,
 };
+use crate::cli::split_command_line;
 use crate::diff_engine::{
     DiffCache, compute_file_diff, load_cached_file_lines, load_context_lines, search_diff_entries,
 };
 use crate::git::{
     RawChangedFile, get_repo_context, list_changed_files, list_commits, list_refs, parse_cli_ref,
     read_file_after, read_file_after_batch, read_file_sides, read_file_sides_batch,
-    resolve_ai_scope_key, resolve_git_dir, resolve_repo_root, switch_branch as git_switch_branch,
+    resolve_git_dir, resolve_repo_root, resolve_review_scope_key,
+    switch_branch as git_switch_branch,
 };
 use crate::images::build_image_diff;
 use crate::models::{
-    AiExplainResult, AiGroupingResult, AiLanguagePreference, AppSettings, CliInstallResult,
-    CommentStatus, CommitEntry, CompareSource, ContextExpansion, DiffEngineMode,
+    AppSettings, CliInstallResult, CommitEntry, CompareSource, ContextExpansion, DiffEngineMode,
     DiffEntriesResponse, DiffFileEntry, DiffSearchResponse, DiffSummariesEnrichedPayload,
     EditorPreset, EditorSettings, EntryAstSummaryUpdate, FileDiffDetail, GitRefEntry,
-    ImageDiffDetail, LanguagePreference, LaunchTarget, RecentRepo, RepoContext, ReviewComment,
-    ReviewSession, ReviewedFileRecord, UiLocale, clamp_ui_zoom_percent,
+    ImageDiffDetail, LanguagePreference, LaunchTarget, OpenRepoResponse, RecentRepo, RepoContext,
+    ReviewContext, ReviewSession, ReviewedFileRecord, UiLocale, clamp_ui_zoom_percent,
 };
+use crate::review_context::load_review_context_file;
 use crate::storage::{Storage, now_unix_secs, repo_exists, sha256_hex};
 use crate::watcher::RepoWatcherManager;
 
@@ -70,33 +68,71 @@ pub struct AppState {
     pub launch_target: LaunchTarget,
     pub window_counter: AtomicUsize,
     pub enrichment_generations: Arc<Mutex<HashMap<String, u64>>>,
-    pub session_reset_epochs: Mutex<HashMap<(String, String), u64>>,
+}
+
+fn resolve_relative_arg_path(raw: PathBuf, cwd: Option<&Path>) -> PathBuf {
+    if raw.is_relative() {
+        if let Some(base) = cwd {
+            return base.join(raw);
+        }
+        if let Ok(current) = std::env::current_dir() {
+            return current.join(raw);
+        }
+    }
+    raw
 }
 
 fn parse_launch_args(args: &[String], cwd: Option<&Path>) -> LaunchTarget {
-    let user_args: Vec<&String> = args
-        .iter()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
+    let mut positional: Vec<String> = Vec::new();
+    let mut raw_context: Option<PathBuf> = None;
 
-    let raw_path = user_args.first().map(|s| PathBuf::from(s.as_str()));
-    let candidate_path = match (raw_path, cwd) {
-        (Some(p), Some(base)) if p.is_relative() => Some(base.join(p)),
-        (Some(p), _) => Some(p),
-        (None, Some(base)) => Some(base.to_path_buf()),
-        (None, None) => std::env::current_dir().ok(),
+    let mut idx = 1;
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--context" {
+            if let Some(value) = args.get(idx + 1)
+                && !value.trim().is_empty()
+            {
+                raw_context = Some(PathBuf::from(value));
+                idx += 2;
+                continue;
+            }
+            idx += 1;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--context=") {
+            if !value.trim().is_empty() {
+                raw_context = Some(PathBuf::from(value));
+            }
+            idx += 1;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            positional.push(arg.clone());
+        }
+        idx += 1;
+    }
+
+    let candidate_path = match positional.first() {
+        Some(raw) => Some(resolve_relative_arg_path(PathBuf::from(raw), cwd)),
+        None => cwd
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok()),
     };
 
     let repo_root = candidate_path
         .as_deref()
         .and_then(|p| resolve_repo_root(p).ok());
 
-    let initial_ref_arg = user_args.get(1).map(|s| (*s).clone());
+    let initial_ref_arg = positional.get(1).cloned();
+    let context_path = raw_context
+        .map(|p| resolve_relative_arg_path(p, cwd))
+        .map(|p| p.to_string_lossy().to_string());
 
     LaunchTarget {
         repo_path: repo_root.map(|p| p.to_string_lossy().to_string()),
         initial_ref_arg,
+        context_path,
     }
 }
 
@@ -179,43 +215,76 @@ fn is_window_enrichment_current(
         == Some(expected)
 }
 
-fn sanitize_ai_grouping_for_entries(
-    grouping: &mut AiGroupingResult,
-    entry_paths: &HashSet<String>,
+fn has_non_empty_summary(ctx: &ReviewContext) -> bool {
+    ctx.summary
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn validate_and_sanitize_review_context_for_paths(
+    ctx: &mut ReviewContext,
+    expected_scope_key: &str,
+    changed_paths: &HashSet<&str>,
 ) -> bool {
-    for stage in &mut grouping.stages {
+    if let Some(saved_scope) = ctx.scope_key.as_deref()
+        && saved_scope != expected_scope_key
+    {
+        return false;
+    }
+    if changed_paths.is_empty() {
+        return false;
+    }
+    for stage in &mut ctx.stages {
         let mut seen = HashSet::new();
         stage.files.retain_mut(|file| {
             let normalized = file.path.trim_start_matches("./").to_string();
             if normalized != file.path {
                 file.path = normalized;
             }
-            entry_paths.contains(&file.path) && seen.insert(file.path.clone())
+            changed_paths.contains(file.path.as_str()) && seen.insert(file.path.clone())
         });
     }
-    grouping.stages.retain(|stage| !stage.files.is_empty());
-    !grouping.stages.is_empty()
+    ctx.stages.retain(|stage| !stage.files.is_empty());
+    has_non_empty_summary(ctx) || !ctx.stages.is_empty()
 }
 
-fn is_ai_grouping_valid_for_entries(
-    grouping: &AiGroupingResult,
+fn validate_and_sanitize_review_context(
+    ctx: &mut ReviewContext,
     expected_scope_key: &str,
     entries: &[DiffFileEntry],
 ) -> bool {
-    if let Some(saved_scope) = grouping.scope_key.as_deref()
-        && saved_scope != expected_scope_key
-    {
-        return false;
-    }
-    if entries.is_empty() {
-        return false;
-    }
     let entry_paths: HashSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
-    grouping
-        .stages
-        .iter()
-        .flat_map(|s| s.files.iter())
-        .any(|f| entry_paths.contains(f.path.as_str()))
+    validate_and_sanitize_review_context_for_paths(ctx, expected_scope_key, &entry_paths)
+}
+
+fn import_review_context_file(
+    storage: &Storage,
+    root: &Path,
+    root_str: &str,
+    source: &CompareSource,
+    ctx_file: &Path,
+) -> Result<(), String> {
+    let mut review_ctx = load_review_context_file(ctx_file)?;
+    let scope_key = resolve_review_scope_key(root, source);
+    review_ctx.scope_key = Some(scope_key.clone());
+
+    let raw_files = list_changed_files(root, source)?;
+    let changed_paths: HashSet<&str> = raw_files.iter().map(|f| f.path.as_str()).collect();
+    if changed_paths.is_empty() {
+        return Err("Current diff has no changed files for the review context".to_string());
+    }
+    if !validate_and_sanitize_review_context_for_paths(&mut review_ctx, &scope_key, &changed_paths)
+    {
+        return Err("Review context does not match any file in the current diff".to_string());
+    }
+
+    let target_key = source.target_key();
+    storage
+        .update_session(root_str, &target_key, |session| {
+            session.review_context = Some(review_ctx);
+            true
+        })
+        .map(|_| ())
 }
 
 fn apply_zoom_to_all_windows(app: &AppHandle, zoom_percent: u16) {
@@ -287,20 +356,6 @@ fn resolve_backend_locale(pref: LanguagePreference) -> UiLocale {
     }
 }
 
-fn resolve_ai_locale(
-    ai_pref: AiLanguagePreference,
-    fallback_locale: Option<UiLocale>,
-    app_pref: LanguagePreference,
-) -> UiLocale {
-    match ai_pref {
-        AiLanguagePreference::Ru => UiLocale::Ru,
-        AiLanguagePreference::En => UiLocale::En,
-        AiLanguagePreference::App => {
-            fallback_locale.unwrap_or_else(|| resolve_backend_locale(app_pref))
-        }
-    }
-}
-
 fn settings_menu_label(locale: UiLocale) -> &'static str {
     match locale {
         UiLocale::Ru => "Настройки…",
@@ -315,10 +370,8 @@ fn update_about_menu_item(
     locale: UiLocale,
 ) -> tauri::Result<()> {
     let description = match locale {
-        UiLocale::Ru => "Проверяйте правки ИИ-агента в Git и собирайте замечания в один промпт.",
-        UiLocale::En => {
-            "Review Git changes made by AI agents and turn your comments into a single prompt."
-        }
+        UiLocale::Ru => "Проверяйте правки ИИ-агента в Git без визуального шума.",
+        UiLocale::En => "Review Git changes made by AI agents without visual noise.",
     };
     let package = app.package_info();
     let metadata = tauri::menu::AboutMetadata {
@@ -359,8 +412,12 @@ fn sync_app_locale(app: AppHandle, locale: UiLocale) {
 }
 
 #[tauri::command]
-fn get_launch_target(state: State<'_, AppState>) -> LaunchTarget {
-    state.launch_target.clone()
+fn get_launch_target(state: State<'_, AppState>, window: Window) -> LaunchTarget {
+    if window.label() == "main" {
+        state.launch_target.clone()
+    } else {
+        LaunchTarget::default()
+    }
 }
 
 #[tauri::command]
@@ -400,33 +457,66 @@ async fn open_repo(
     window: Window,
     path: String,
     ref_arg: Option<String>,
-) -> Result<(RepoContext, Option<CompareSource>), String> {
+    context_path: Option<String>,
+) -> Result<OpenRepoResponse, String> {
     let storage = state.storage.clone();
-    let (root, ctx, parsed_source, git_dir) = tokio::task::spawn_blocking(move || {
-        let root = resolve_repo_root(Path::new(&path))?;
-        let root_str = root.to_string_lossy().to_string();
-        let name = root
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| root_str.clone());
+    let (root, ctx, parsed_source, git_dir, context_applied, context_error) =
+        tokio::task::spawn_blocking(move || {
+            let root = resolve_repo_root(Path::new(&path))?;
+            let root_str = root.to_string_lossy().to_string();
+            let name = root
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| root_str.clone());
 
-        let settings = storage.record_recent_repo(&root_str, &name);
-        let ctx = get_repo_context(&root, &settings.recent_repos)?;
-        let parsed_source = match ref_arg.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(r) => Some(parse_cli_ref(&root, r)?),
-            None => None,
-        };
-        let git_dir = resolve_git_dir(&root);
-        Ok::<_, String>((root, ctx, parsed_source, git_dir))
-    })
-    .await
-    .map_err(|e| format!("Background task failed: {e}"))??;
+            let settings = storage.record_recent_repo(&root_str, &name);
+            let ctx = get_repo_context(&root, &settings.recent_repos)?;
+            let parsed_source = match ref_arg.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(r) => Some(parse_cli_ref(&root, r)?),
+                None => None,
+            };
+
+            let mut context_applied = false;
+            let mut context_error = None;
+            if let Some(ctx_file) = context_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                let effective_source = parsed_source
+                    .clone()
+                    .unwrap_or(CompareSource::Uncommitted);
+                match import_review_context_file(
+                    &storage,
+                    &root,
+                    &root_str,
+                    &effective_source,
+                    Path::new(ctx_file),
+                ) {
+                    Ok(()) => context_applied = true,
+                    Err(err) => context_error = Some(err),
+                }
+            }
+
+            let git_dir = resolve_git_dir(&root);
+            Ok::<_, String>((
+                root,
+                ctx,
+                parsed_source,
+                git_dir,
+                context_applied,
+                context_error,
+            ))
+        })
+        .await
+        .map_err(|e| format!("Background task failed: {e}"))??;
 
     let _ = state
         .watcher
         .watch_repo(app, window.label().to_string(), root, git_dir);
 
-    Ok((ctx, parsed_source))
+    Ok(OpenRepoResponse {
+        repo_context: ctx,
+        compare_source: parsed_source,
+        context_applied,
+        context_error,
+    })
 }
 
 #[tauri::command]
@@ -622,19 +712,21 @@ async fn load_diff_entries(
 
         let mut updated_session = session;
 
-        if let Some(ref grouping) = updated_session.ai_grouping {
-            let expected_scope = resolve_ai_scope_key(&root, &source);
-            if !is_ai_grouping_valid_for_entries(grouping, &expected_scope, &entries) {
-                let scope_mismatch = grouping
+        if let Some(ref mut review_ctx) = updated_session.review_context {
+            let expected_scope = resolve_review_scope_key(&root, &source);
+            let valid =
+                validate_and_sanitize_review_context(review_ctx, &expected_scope, &entries);
+            if !valid {
+                let scope_mismatch = review_ctx
                     .scope_key
                     .as_deref()
                     .is_some_and(|saved| saved != expected_scope);
                 let should_clear_persisted = scope_mismatch || !entries.is_empty();
-                updated_session.ai_grouping = None;
+                updated_session.review_context = None;
                 if should_clear_persisted {
                     let _ = storage.update_session(&repo_path, &target_key, |s| {
-                        if s.ai_grouping.is_some() {
-                            s.ai_grouping = None;
+                        if s.review_context.is_some() {
+                            s.review_context = None;
                             true
                         } else {
                             false
@@ -983,257 +1075,13 @@ async fn set_files_reviewed(
 }
 
 #[tauri::command]
-fn upsert_comment(
-    state: State<'_, AppState>,
-    repo_path: String,
-    source: CompareSource,
-    comment: ReviewComment,
-) -> Result<ReviewSession, String> {
-    let target_key = source.target_key();
-    state.storage.update_session(&repo_path, &target_key, |session| {
-        if let Some(existing) = session.comments.iter_mut().find(|c| c.id == comment.id) {
-            *existing = comment;
-        } else {
-            session.comments.push(comment);
-        }
-        true
-    })
-}
-
-#[tauri::command]
-fn delete_comment(
-    state: State<'_, AppState>,
-    repo_path: String,
-    source: CompareSource,
-    comment_id: String,
-) -> Result<ReviewSession, String> {
-    let target_key = source.target_key();
-    state.storage.update_session(&repo_path, &target_key, |session| {
-        session.comments.retain(|c| c.id != comment_id);
-        true
-    })
-}
-
-#[tauri::command]
-fn update_comments_status(
-    state: State<'_, AppState>,
-    repo_path: String,
-    source: CompareSource,
-    comment_ids: Vec<String>,
-    status: CommentStatus,
-) -> Result<ReviewSession, String> {
-    let target_key = source.target_key();
-    state.storage.update_session(&repo_path, &target_key, |session| {
-        let now = now_unix_secs();
-        for comment in &mut session.comments {
-            if comment_ids.contains(&comment.id) {
-                comment.status = status;
-                comment.updated_at = now;
-            }
-        }
-        true
-    })
-}
-
-#[tauri::command]
-fn clear_comments(
-    state: State<'_, AppState>,
-    repo_path: String,
-    source: CompareSource,
-) -> Result<ReviewSession, String> {
-    let target_key = source.target_key();
-    state.storage.clear_comments(&repo_path, &target_key)
-}
-
-#[tauri::command]
 fn reset_review_session(
     state: State<'_, AppState>,
     repo_path: String,
     source: CompareSource,
 ) -> Result<ReviewSession, String> {
     let target_key = source.target_key();
-    {
-        let mut epochs = state.session_reset_epochs.lock().unwrap();
-        let entry = epochs
-            .entry((repo_path.clone(), target_key.clone()))
-            .or_insert(0);
-        *entry += 1;
-    }
     state.storage.reset_session(&repo_path, &target_key)
-}
-
-#[tauri::command]
-async fn run_ai_grouping(
-    state: State<'_, AppState>,
-    repo_path: String,
-    source: CompareSource,
-    mut entries: Vec<DiffFileEntry>,
-    include_full_diff: bool,
-    locale: Option<UiLocale>,
-) -> Result<AiGroupingResult, String> {
-    let target_key = source.target_key();
-    let reset_epoch = state
-        .session_reset_epochs
-        .lock()
-        .unwrap()
-        .get(&(repo_path.clone(), target_key.clone()))
-        .copied()
-        .unwrap_or(0);
-    if entries.is_empty() {
-        return Err("No files to group into stages".to_string());
-    }
-    let entry_paths: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
-    let entry_paths_for_prompt = entry_paths.clone();
-    let settings = state.storage.load_settings();
-    let effective_locale = resolve_ai_locale(settings.ai_cli.language, locale, settings.language);
-    let diff_cache = state.diff_cache.clone();
-    let root = PathBuf::from(&repo_path);
-    let source_clone = source.clone();
-    let root_for_prompt = root.clone();
-    let line_limit = settings.large_file_line_limit;
-    let byte_limit = settings.large_file_byte_limit;
-
-    let (prompt, scope_key) = tokio::task::spawn_blocking(move || {
-        let raw_files: Vec<RawChangedFile> = list_changed_files(&root_for_prompt, &source_clone)?
-            .into_iter()
-            .filter(|raw| entry_paths_for_prompt.contains(&raw.path))
-            .collect();
-        let scope_key = resolve_ai_scope_key(&root_for_prompt, &source_clone);
-        let raw_by_path: HashMap<&str, &RawChangedFile> =
-            raw_files.iter().map(|r| (r.path.as_str(), r)).collect();
-
-        let missing_indices: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                e.changed_definitions.is_empty()
-                    && e.mechanical.is_none()
-                    && !e.is_binary
-                    && !e.is_large
-                    && !e.is_minified
-                    && !e.is_image
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        if !missing_indices.is_empty() {
-            let missing_raws: Vec<RawChangedFile> = missing_indices
-                .iter()
-                .filter_map(|&idx| raw_by_path.get(entries[idx].path.as_str()).copied().cloned())
-                .collect();
-            let sides = read_file_sides_batch(&root_for_prompt, &source_clone, &missing_raws);
-            let enriched: HashMap<String, _> = missing_raws
-                .par_iter()
-                .zip(sides.par_iter())
-                .map(|(raw, (before, after))| {
-                    let (_, _, summary) = diff_cache.get_or_compute_summary(
-                        raw.status,
-                        raw.old_path.as_deref(),
-                        &raw.path,
-                        before,
-                        after,
-                        line_limit,
-                        byte_limit,
-                    );
-                    (raw.path.clone(), summary)
-                })
-                .collect();
-
-            for idx in missing_indices {
-                if let Some(summary) = enriched.get(&entries[idx].path) {
-                    entries[idx].mechanical = summary.mechanical.clone();
-                    entries[idx].changed_definitions = summary.changed_definitions.clone();
-                }
-            }
-        }
-
-        let prompt = build_grouping_prompt(
-            &entries,
-            &root_for_prompt,
-            &source_clone,
-            &raw_files,
-            include_full_diff,
-            effective_locale,
-        );
-        Ok::<_, String>((prompt, scope_key))
-    })
-    .await
-    .map_err(|e| format!("Background task failed: {e}"))??;
-
-    let mut result = run_ai_cli_grouping(&settings.ai_cli, &prompt, &root).await?;
-    if !sanitize_ai_grouping_for_entries(&mut result, &entry_paths) {
-        return Err(
-            "Model did not return any files from the current diff. Please try again."
-                .to_string(),
-        );
-    }
-    result.scope_key = Some(scope_key);
-
-    let current_epoch = state
-        .session_reset_epochs
-        .lock()
-        .unwrap()
-        .get(&(repo_path.clone(), target_key.clone()))
-        .copied()
-        .unwrap_or(0);
-    if current_epoch == reset_epoch {
-        let result_clone = result.clone();
-        state.storage.update_session(&repo_path, &target_key, |session| {
-            session.ai_grouping = Some(result_clone);
-            true
-        })?;
-    }
-
-    Ok(result)
-}
-
-#[tauri::command]
-async fn run_ai_explain(
-    state: State<'_, AppState>,
-    repo_path: String,
-    source: CompareSource,
-    path: String,
-    start_line: Option<usize>,
-    end_line: Option<usize>,
-    snippet: Option<String>,
-    question: Option<String>,
-    locale: Option<UiLocale>,
-) -> Result<AiExplainResult, String> {
-    let settings = state.storage.load_settings();
-    let effective_locale = resolve_ai_locale(settings.ai_cli.language, locale, settings.language);
-    let diff_cache = state.diff_cache.clone();
-    let root = PathBuf::from(&repo_path);
-    let root_for_read = root.clone();
-
-    let prompt = tokio::task::spawn_blocking(move || {
-        let (raw, before, after) =
-            read_single_diff_file(&diff_cache, &repo_path, &root_for_read, &source, &path)?;
-        let before_text = std::str::from_utf8(&before).unwrap_or("");
-        let after_text = std::str::from_utf8(&after).unwrap_or("");
-        let unified = similar::TextDiff::from_lines(before_text, after_text)
-            .unified_diff()
-            .header(raw.old_path.as_deref().unwrap_or(&raw.path), &raw.path)
-            .to_string();
-        let excerpt = match snippet.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(sel) => match effective_locale {
-                UiLocale::Ru => format!("Выделенный фрагмент:\n{sel}\n\nКонтекст диффа файла:\n{unified}"),
-                UiLocale::En => format!("Selected excerpt:\n{sel}\n\nFile diff context:\n{unified}"),
-            },
-            None => unified,
-        };
-        Ok::<_, String>(build_explain_prompt(
-            &path,
-            &excerpt,
-            start_line,
-            end_line,
-            question.as_deref(),
-            effective_locale,
-        ))
-    })
-    .await
-    .map_err(|e| format!("Background task failed: {e}"))??;
-
-    run_ai_cli_explain(&settings.ai_cli, &prompt, &root).await
 }
 
 #[tauri::command]
@@ -1382,6 +1230,50 @@ fn open_in_editor(
     Ok(())
 }
 
+fn cli_wrapper_script(exe_path: &Path) -> String {
+    let exe_str = exe_path.to_string_lossy();
+    format!("#!/usr/bin/env bash\nset -euo pipefail\nexec \"{exe_str}\" \"$@\"\n")
+}
+
+fn upgrade_legacy_cli_wrapper_at(script_path: &Path, current_exe: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(script_path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(existing) = std::fs::read_to_string(script_path) else {
+        return false;
+    };
+    let exe_exec = format!("exec \"{}\"", current_exe.to_string_lossy());
+    if !existing.contains("TARGET_REF=\"${2:-}\"")
+        || !existing.contains(&exe_exec)
+        || existing.contains("\"$@\"")
+    {
+        return false;
+    }
+    if std::fs::write(script_path, cli_wrapper_script(current_exe)).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(script_path, std::fs::Permissions::from_mode(0o755));
+    }
+    true
+}
+
+fn upgrade_legacy_cli_wrapper() {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(home) = std::env::var("HOME") else {
+        return;
+    };
+    let script_path = PathBuf::from(home).join(".local").join("bin").join("lgtmaybe");
+    let _ = upgrade_legacy_cli_wrapper_at(&script_path, &current_exe);
+}
+
 #[tauri::command]
 fn install_cli_command() -> Result<CliInstallResult, String> {
     let current_exe = std::env::current_exe()
@@ -1393,10 +1285,7 @@ fn install_cli_command() -> Result<CliInstallResult, String> {
         .map_err(|e| format!("Failed to create {}: {e}", bin_dir.display()))?;
 
     let script_path = bin_dir.join("lgtmaybe");
-    let exe_str = current_exe.to_string_lossy();
-    let script = format!(
-        "#!/usr/bin/env bash\nset -euo pipefail\nTARGET_PATH=\"${{1:-$(pwd)}}\"\nTARGET_REF=\"${{2:-}}\"\nif [ -d \"$TARGET_PATH\" ]; then\n  TARGET_PATH=\"$(cd \"$TARGET_PATH\" && pwd)\"\nfi\nif [ -n \"$TARGET_REF\" ]; then\n  exec \"{exe_str}\" \"$TARGET_PATH\" \"$TARGET_REF\"\nelse\n  exec \"{exe_str}\" \"$TARGET_PATH\"\nfi\n"
-    );
+    let script = cli_wrapper_script(&current_exe);
     std::fs::write(&script_path, script)
         .map_err(|e| format!("Failed to write {}: {e}", script_path.display()))?;
 
@@ -1454,6 +1343,7 @@ fn build_app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    upgrade_legacy_cli_wrapper();
     let cli_args: Vec<String> = std::env::args().collect();
     let initial_target = parse_launch_args(&cli_args, std::env::current_dir().ok().as_deref());
 
@@ -1490,6 +1380,9 @@ pub fn run() {
             if let Some(r) = &target.initial_ref_arg {
                 query_parts.push(format!("ref={}", urlencoding::encode(r)));
             }
+            if let Some(ctx) = &target.context_path {
+                query_parts.push(format!("context={}", urlencoding::encode(ctx)));
+            }
             let url_path = if query_parts.is_empty() {
                 "index.html".to_string()
             } else {
@@ -1510,6 +1403,7 @@ pub fn run() {
             if let Ok(win) = builder.build() {
                 let zoom = clamp_ui_zoom_percent(state.storage.load_settings().ui_zoom_percent);
                 let _ = win.set_zoom(f64::from(zoom) / 100.0);
+                let _ = win.set_focus();
             }
         }))
         .setup(move |app| {
@@ -1531,7 +1425,6 @@ pub fn run() {
                 launch_target: initial_target,
                 window_counter: AtomicUsize::new(1),
                 enrichment_generations: Arc::new(Mutex::new(HashMap::new())),
-                session_reset_epochs: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -1565,13 +1458,7 @@ pub fn run() {
             load_image_diff,
             set_file_reviewed,
             set_files_reviewed,
-            upsert_comment,
-            delete_comment,
-            update_comments_status,
-            clear_comments,
             reset_review_session,
-            run_ai_grouping,
-            run_ai_explain,
             search_diff_text,
             open_in_editor,
             install_cli_command,
@@ -1583,7 +1470,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{AiStage, AiStageFile, FileStatus, ReviewStatus};
+    use crate::models::{FileStatus, ReviewStage, ReviewStageFile, ReviewStatus};
 
     fn make_entry(path: &str) -> DiffFileEntry {
         DiffFileEntry {
@@ -1611,58 +1498,201 @@ mod tests {
         }
     }
 
-    fn make_grouping(scope_key: Option<&str>, paths: &[&str]) -> AiGroupingResult {
-        AiGroupingResult {
+    fn make_context(
+        scope_key: Option<&str>,
+        summary: Option<&str>,
+        paths: &[&str],
+    ) -> ReviewContext {
+        ReviewContext {
             generated_at: 1,
-            preset_name: "Test".to_string(),
+            summary: summary.map(str::to_string),
             scope_key: scope_key.map(str::to_string),
-            stages: vec![AiStage {
-                id: "stage-1".to_string(),
-                title: "Stage 1".to_string(),
-                description: String::new(),
-                order: 1,
-                files: paths
-                    .iter()
-                    .map(|p| AiStageFile {
-                        path: (*p).to_string(),
-                        note: None,
-                        symbol: None,
-                    })
-                    .collect(),
-            }],
+            stages: if paths.is_empty() {
+                Vec::new()
+            } else {
+                vec![ReviewStage {
+                    id: "stage-1".to_string(),
+                    title: "Stage 1".to_string(),
+                    description: String::new(),
+                    order: 1,
+                    files: paths
+                        .iter()
+                        .map(|p| ReviewStageFile {
+                            path: (*p).to_string(),
+                            note: None,
+                            symbol: None,
+                        })
+                        .collect(),
+                }]
+            },
         }
     }
 
     #[test]
-    fn validates_ai_grouping_against_scope_key_and_entries() {
+    fn validates_and_sanitizes_review_context_against_scope_key_and_entries() {
         let entries = vec![make_entry("src/a.ts")];
 
-        let valid = make_grouping(Some("uncommitted:sha1"), &["src/a.ts"]);
-        assert!(is_ai_grouping_valid_for_entries(&valid, "uncommitted:sha1", &entries));
+        let mut valid = make_context(Some("uncommitted:sha1"), None, &["./src/a.ts", "src/a.ts", "hallucinated.ts"]);
+        assert!(validate_and_sanitize_review_context(&mut valid, "uncommitted:sha1", &entries));
+        assert_eq!(valid.stages.len(), 1);
+        assert_eq!(valid.stages[0].files.len(), 1);
+        assert_eq!(valid.stages[0].files[0].path, "src/a.ts");
 
-        let wrong_scope = make_grouping(Some("uncommitted:sha2"), &["src/a.ts"]);
-        assert!(!is_ai_grouping_valid_for_entries(&wrong_scope, "uncommitted:sha1", &entries));
+        let mut wrong_scope = make_context(Some("uncommitted:sha2"), None, &["src/a.ts"]);
+        assert!(!validate_and_sanitize_review_context(&mut wrong_scope, "uncommitted:sha1", &entries));
 
-        let legacy_matching = make_grouping(None, &["src/a.ts", "src/removed.ts"]);
-        assert!(is_ai_grouping_valid_for_entries(&legacy_matching, "uncommitted:sha1", &entries));
+        let mut summary_only = make_context(Some("uncommitted:sha1"), Some("Summary text"), &["other.ts"]);
+        assert!(validate_and_sanitize_review_context(&mut summary_only, "uncommitted:sha1", &entries));
+        assert!(summary_only.stages.is_empty());
 
-        let legacy_unrelated = make_grouping(None, &["other-project/index.ts"]);
-        assert!(!is_ai_grouping_valid_for_entries(&legacy_unrelated, "uncommitted:sha1", &entries));
+        let mut legacy_matching = make_context(None, None, &["./src/a.ts", "src/removed.ts"]);
+        assert!(validate_and_sanitize_review_context(&mut legacy_matching, "uncommitted:sha1", &entries));
+        assert_eq!(legacy_matching.stages[0].files[0].path, "src/a.ts");
 
-        assert!(!is_ai_grouping_valid_for_entries(&valid, "uncommitted:sha1", &[]));
+        let mut legacy_unrelated = make_context(None, None, &["other-project/index.ts"]);
+        assert!(!validate_and_sanitize_review_context(&mut legacy_unrelated, "uncommitted:sha1", &entries));
+
+        assert!(!validate_and_sanitize_review_context(&mut valid, "uncommitted:sha1", &[]));
     }
 
     #[test]
-    fn sanitizes_ai_grouping_paths_and_drops_unknown_entries() {
-        let entry_paths: HashSet<String> = ["src/a.ts".to_string()].into_iter().collect();
-        let mut grouping = make_grouping(None, &["./src/a.ts", "src/a.ts", "hallucinated.ts"]);
-        assert!(sanitize_ai_grouping_for_entries(&mut grouping, &entry_paths));
-        assert_eq!(grouping.stages.len(), 1);
-        assert_eq!(grouping.stages[0].files.len(), 1);
-        assert_eq!(grouping.stages[0].files[0].path, "src/a.ts");
+    fn import_review_context_preserves_existing_context_when_stages_do_not_match_diff() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&repo).unwrap();
+        let storage = Storage::new(data).unwrap();
 
-        let mut unrelated = make_grouping(None, &["other.ts"]);
-        assert!(!sanitize_ai_grouping_for_entries(&mut unrelated, &entry_paths));
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::write(repo.join("real.ts"), "export const a = 1;\n").unwrap();
+        git(&["add", "real.ts"]);
+        git(&["commit", "-m", "init"]);
+        std::fs::write(repo.join("real.ts"), "export const a = 2;\n").unwrap();
+
+        let root_str = repo.to_string_lossy().to_string();
+        let existing_ctx = make_context(
+            Some(&resolve_review_scope_key(&repo, &CompareSource::Uncommitted)),
+            Some("Previous overview"),
+            &["real.ts"],
+        );
+        storage
+            .update_session(&root_str, "uncommitted", |s| {
+                s.review_context = Some(existing_ctx.clone());
+                true
+            })
+            .unwrap();
+
+        let bad_ctx_file = tmp.path().join("bad.json");
+        std::fs::write(
+            &bad_ctx_file,
+            r#"{"stages":[{"title":"Wrong","files":["nonexistent.ts"]}]}"#,
+        )
+        .unwrap();
+
+        let err = import_review_context_file(
+            &storage,
+            &repo,
+            &root_str,
+            &CompareSource::Uncommitted,
+            &bad_ctx_file,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not match any file"));
+
+        let saved = storage.load_session(&root_str, "uncommitted");
+        assert_eq!(
+            saved.review_context.as_ref().and_then(|c| c.summary.as_deref()),
+            Some("Previous overview")
+        );
+
+        let good_ctx_file = tmp.path().join("good.json");
+        std::fs::write(
+            &good_ctx_file,
+            r#"{"stages":[{"title":"Real","files":["./real.ts","missing.ts"]}]}"#,
+        )
+        .unwrap();
+        import_review_context_file(
+            &storage,
+            &repo,
+            &root_str,
+            &CompareSource::Uncommitted,
+            &good_ctx_file,
+        )
+        .unwrap();
+
+        let updated = storage.load_session(&root_str, "uncommitted");
+        let ctx = updated.review_context.unwrap();
+        assert_eq!(ctx.stages.len(), 1);
+        assert_eq!(ctx.stages[0].files.len(), 1);
+        assert_eq!(ctx.stages[0].files[0].path, "real.ts");
+    }
+
+    #[test]
+    fn upgrades_only_legacy_generated_cli_wrapper() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let exe = PathBuf::from("/Applications/lgtmaybe.app/Contents/MacOS/lgtmaybe");
+        let script = tmp.path().join("lgtmaybe");
+
+        let legacy = format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\nTARGET_PATH=\"${{1:-$(pwd)}}\"\nTARGET_REF=\"${{2:-}}\"\nexec \"{}\" \"$TARGET_PATH\" \"$TARGET_REF\"\n",
+            exe.display()
+        );
+        std::fs::write(&script, legacy).unwrap();
+        assert!(upgrade_legacy_cli_wrapper_at(&script, &exe));
+        let upgraded = std::fs::read_to_string(&script).unwrap();
+        assert!(upgraded.contains("\"$@\""));
+        assert!(!upgrade_legacy_cli_wrapper_at(&script, &exe));
+
+        let custom = tmp.path().join("custom");
+        std::fs::write(&custom, "#!/usr/bin/env bash\necho custom\n").unwrap();
+        assert!(!upgrade_legacy_cli_wrapper_at(&custom, &exe));
+    }
+
+    #[test]
+    fn parses_launch_args_with_context_flag_in_any_position() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path();
+        std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        let canonical = resolve_repo_root(repo).unwrap();
+
+        let args = vec![
+            "lgtmaybe".to_string(),
+            "--context".to_string(),
+            "review.json".to_string(),
+            ".".to_string(),
+            "main..HEAD".to_string(),
+        ];
+        let parsed = parse_launch_args(&args, Some(repo));
+        assert_eq!(parsed.repo_path.as_deref(), Some(canonical.to_string_lossy().as_ref()));
+        assert_eq!(parsed.initial_ref_arg.as_deref(), Some("main..HEAD"));
+        assert_eq!(
+            parsed.context_path.as_deref(),
+            Some(repo.join("review.json").to_string_lossy().as_ref())
+        );
+
+        let args_eq = vec![
+            "lgtmaybe".to_string(),
+            "-psn_0_123".to_string(),
+            "--context=/tmp/ctx.json".to_string(),
+        ];
+        let parsed_eq = parse_launch_args(&args_eq, Some(repo));
+        assert_eq!(parsed_eq.repo_path.as_deref(), Some(canonical.to_string_lossy().as_ref()));
+        assert_eq!(parsed_eq.initial_ref_arg, None);
+        assert_eq!(parsed_eq.context_path.as_deref(), Some("/tmp/ctx.json"));
     }
 
     #[test]
@@ -1749,29 +1779,5 @@ mod tests {
         assert_eq!(manual_before, prev_bytes);
         assert!(manual_can_show);
         assert!(manual_used);
-    }
-
-    #[test]
-    fn resolves_ai_locale_with_app_fallback_and_explicit_override() {
-        assert_eq!(
-            resolve_ai_locale(AiLanguagePreference::App, Some(UiLocale::Ru), LanguagePreference::En),
-            UiLocale::Ru
-        );
-        assert_eq!(
-            resolve_ai_locale(AiLanguagePreference::App, None, LanguagePreference::Ru),
-            UiLocale::Ru
-        );
-        assert_eq!(
-            resolve_ai_locale(AiLanguagePreference::App, None, LanguagePreference::En),
-            UiLocale::En
-        );
-        assert_eq!(
-            resolve_ai_locale(AiLanguagePreference::En, Some(UiLocale::Ru), LanguagePreference::Ru),
-            UiLocale::En
-        );
-        assert_eq!(
-            resolve_ai_locale(AiLanguagePreference::Ru, Some(UiLocale::En), LanguagePreference::En),
-            UiLocale::Ru
-        );
     }
 }

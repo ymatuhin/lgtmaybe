@@ -6,10 +6,8 @@ import { setLanguagePreference } from "../i18n";
 import GlobalDiffBar from "./GlobalDiffBar.vue";
 
 function mountBar(options: {
-  hasComments: boolean;
-  onClearComments?: () => void;
   onResetSession?: () => void;
-}) {
+} = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const app = createApp({
@@ -20,8 +18,6 @@ function mountBar(options: {
         collapseImports: false,
         wordWrap: true,
         allFilesCollapsed: false,
-        hasComments: options.hasComments,
-        onClearComments: options.onClearComments,
         onResetSession: options.onResetSession,
       });
     },
@@ -41,8 +37,9 @@ describe("GlobalDiffBar", () => {
   beforeEach(() => setLanguagePreference("ru"));
   afterEach(() => setLanguagePreference("system"));
 
-  it("renders whitespace and imports filters without the Lock/Gen filter and hides clear comments when absent", () => {
-    const view = mountBar({ hasComments: false });
+  it("renders whitespace and imports filters without the Lock/Gen filter and keeps reset session in the more menu", () => {
+    const onResetSession = vi.fn();
+    const view = mountBar({ onResetSession });
 
     try {
       const labels = Array.from(
@@ -59,25 +56,6 @@ describe("GlobalDiffBar", () => {
       ).map((el) => el.getAttribute("aria-label"));
       expect(groupButtons).toEqual(["Одна колонка", "Две колонки"]);
 
-      const menuItems = Array.from(
-        view.container.querySelectorAll(".more-menu button"),
-      ).map((el) => el.textContent?.trim());
-      expect(menuItems).toEqual(["Сбросить сессию…"]);
-    } finally {
-      view.unmount();
-    }
-  });
-
-  it("keeps reset actions in the more menu and emits them", () => {
-    const onClearComments = vi.fn();
-    const onResetSession = vi.fn();
-    const view = mountBar({
-      hasComments: true,
-      onClearComments,
-      onResetSession,
-    });
-
-    try {
       const toolbarButtons = Array.from(
         view.container.querySelectorAll<HTMLButtonElement>(".bar-right > button"),
       ).map((el) => el.getAttribute("aria-label"));
@@ -87,14 +65,9 @@ describe("GlobalDiffBar", () => {
         view.container.querySelectorAll<HTMLButtonElement>(".more-menu button"),
       );
       expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
-        "Сбросить комментарии…",
         "Сбросить сессию…",
       ]);
-
       menuItems[0].click();
-      expect(onClearComments).toHaveBeenCalledTimes(1);
-      expect(onResetSession).not.toHaveBeenCalled();
-      menuItems[1].click();
       expect(onResetSession).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
@@ -102,7 +75,7 @@ describe("GlobalDiffBar", () => {
   });
 
   it("renders help popovers for whitespace and imports filters only and tracks aria-expanded independently", async () => {
-    const view = mountBar({ hasComments: false });
+    const view = mountBar();
 
     try {
       expect(view.container.textContent).not.toContain("Фильтры просмотра");

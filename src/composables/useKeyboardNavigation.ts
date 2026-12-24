@@ -7,7 +7,7 @@ export interface KeyboardActions {
   prevHunk: () => void;
   nextUnreviewed: () => void;
   toggleReviewed: () => void;
-  openComment: () => void;
+  copyLocation: () => void;
   toggleViewMode: () => void;
   openQuickSearch: () => void;
   openDiffSearch: () => void;
@@ -150,7 +150,7 @@ export function useKeyboardNavigation(actions: KeyboardActions): void {
       actions.toggleReviewed();
     } else if (event.key === "c" || event.code === "KeyC") {
       event.preventDefault();
-      actions.openComment();
+      actions.copyLocation();
     } else if (event.key === "s" || event.code === "KeyS") {
       event.preventDefault();
       actions.toggleViewMode();

@@ -175,7 +175,7 @@ describe("fileTree", () => {
     ).toEqual(["dir:src", "dir:src/api"]);
   });
 
-  it("filters by updated and commented files", () => {
+  it("filters by updated files", () => {
     const entries = [
       makeEntry({ path: "src/a.ts", reviewStatus: "updated" }),
       makeEntry({ path: "src/b.ts", reviewStatus: "unreviewed" }),
@@ -189,14 +189,5 @@ describe("fileTree", () => {
     expect(flattenTreeEntries(updatedOnly.mainTree).map((e) => e.path)).toEqual([
       "src/a.ts",
     ]);
-
-    const commentedOnly = buildCompressedFileTree(entries, {
-      query: "",
-      filter: "commented",
-      commentedPaths: new Set(["src/b.ts"]),
-    });
-    expect(
-      flattenTreeEntries(commentedOnly.mainTree).map((e) => e.path),
-    ).toEqual(["src/b.ts"]);
   });
 });

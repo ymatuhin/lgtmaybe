@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguagePreference } from "../i18n";
 import FileTreeSidebar from "./FileTreeSidebar.vue";
-import type { AiStage, DiffFileEntry } from "../types/ipc";
+import type { DiffFileEntry, ReviewStage } from "../types/ipc";
 
 function makeEntry(
   overrides: Partial<DiffFileEntry> & { path: string },
@@ -48,7 +48,6 @@ describe("FileTreeSidebar", () => {
           totalDeletions: 0,
           searchQuery: "",
           fileFilter: "all",
-          commentedPaths: new Set<string>(),
           isSwitching: false,
           iconThemeMode: "dark",
           width: 290,
@@ -78,7 +77,6 @@ describe("FileTreeSidebar", () => {
           totalDeletions: 0,
           searchQuery: "",
           fileFilter: "unreviewed",
-          commentedPaths: new Set<string>(),
           isSwitching: false,
           iconThemeMode: "dark",
           width: 290,
@@ -97,9 +95,7 @@ describe("FileTreeSidebar", () => {
 
   it("renders only narrowing filter segments with all first, keeps the active one and emits updates", async () => {
     const onUpdateFileFilter = vi.fn();
-    const fileFilter = ref<"all" | "unreviewed" | "updated" | "commented">(
-      "unreviewed",
-    );
+    const fileFilter = ref<"all" | "unreviewed" | "updated">("unreviewed");
     const entries = [
       makeEntry({
         path: "src/auto.ts",
@@ -107,7 +103,7 @@ describe("FileTreeSidebar", () => {
         autoAccepted: true,
       }),
       makeEntry({ path: "src/upd.ts", reviewStatus: "updated" }),
-      makeEntry({ path: "src/cmt.ts", reviewStatus: "unreviewed" }),
+      makeEntry({ path: "src/raw.ts", reviewStatus: "unreviewed" }),
     ];
 
     const container = document.createElement("div");
@@ -122,8 +118,6 @@ describe("FileTreeSidebar", () => {
           totalDeletions: 0,
           searchQuery: "",
           fileFilter: fileFilter.value,
-          // Every file has a comment, so "С комментариями" would not narrow the list
-          commentedPaths: new Set(entries.map((e) => e.path)),
           isSwitching: false,
           iconThemeMode: "dark",
           width: 290,
@@ -151,10 +145,6 @@ describe("FileTreeSidebar", () => {
       expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
       buttons[0].click();
       expect(onUpdateFileFilter).toHaveBeenCalledWith("all");
-
-      fileFilter.value = "commented";
-      await nextTick();
-      expect(segmentTexts()).toContain("С комментариями 3");
     } finally {
       app.unmount();
       container.remove();
@@ -162,14 +152,14 @@ describe("FileTreeSidebar", () => {
   });
 
   it("shows next-stage button when nextStage is present, highlights when all reviewed, and hides on last stage", async () => {
-    const stage1: AiStage = {
+    const stage1: ReviewStage = {
       id: "stage-1",
       title: "Перенос ADR",
       description: "",
       order: 1,
       files: [{ path: "a.ts", note: null, symbol: null }],
     };
-    const stage2: AiStage = {
+    const stage2: ReviewStage = {
       id: "stage-2",
       title: "Обновление ссылок",
       description: "",
@@ -180,7 +170,7 @@ describe("FileTreeSidebar", () => {
     const entries = ref<DiffFileEntry[]>([
       makeEntry({ path: "a.ts", reviewStatus: "unreviewed" }),
     ]);
-    const nextStage = ref<AiStage | null>(stage2);
+    const nextStage = ref<ReviewStage | null>(stage2);
     const onSelectNextStage = vi.fn();
 
     const container = document.createElement("div");
@@ -198,7 +188,6 @@ describe("FileTreeSidebar", () => {
           totalDeletions: 0,
           searchQuery: "",
           fileFilter: "all",
-          commentedPaths: new Set<string>(),
           isSwitching: false,
           iconThemeMode: "dark",
           width: 290,

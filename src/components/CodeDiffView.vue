@@ -23,18 +23,15 @@ import {
 import { useI18n } from "../i18n";
 import type {
   CollapsedGap,
-  CommentStatus,
   DiffLine,
   DiffLineKind,
+  DiffSide,
   FileDiffDetail,
   MoveDirection,
-  ReviewComment,
   SplitRow,
   ViewMode,
 } from "../types/ipc";
-import { createDraftComment } from "../utils/createDraftComment";
 import { buildSplitRows } from "../utils/splitRows";
-import CommentThread from "./CommentThread.vue";
 
 const props = defineProps<{
   detail: FileDiffDetail;
@@ -42,22 +39,21 @@ const props = defineProps<{
   shikiTheme: string;
   collapseImports: boolean;
   wordWrap: boolean;
-  comments: ReviewComment[];
 }>();
 
 const emit = defineEmits<{
-  saveComment: [comment: ReviewComment];
-  deleteComment: [commentId: string];
-  updateCommentsStatus: [commentIds: string[], status: CommentStatus];
-  askQuestion: [request: {
-    startLine: number;
-    endLine: number;
-    snippet: string;
-    question: string;
-  }];
+  copyLineReference: [
+    payload: { startLine: number; endLine: number; side: DiffSide },
+  ];
+  copyCodeSnippet: [
+    payload: {
+      startLine: number;
+      endLine: number;
+      side: DiffSide;
+      snippet: string;
+    },
+  ];
 }>();
-
-type DiffSide = "before" | "after";
 
 interface GapExpansionState {
   topLines: DiffLine[];
@@ -96,14 +92,6 @@ type DisplayRow =
       row: SplitRow;
       leftKey: string;
       rightKey: string;
-    }
-  | {
-      kind: "inline-comments";
-      id: string;
-      line: number;
-      side: DiffSide;
-      snippet: string;
-      comments: ReviewComment[];
     };
 
 function countChangedLines(lines: DiffLine[]): { added: number; deleted: number } {
@@ -178,7 +166,7 @@ function mergeCollapsedImportRuns(rawRows: DisplayRow[]): DisplayRow[] {
 
 const ROW_RENDER_STEP = 600;
 const CONTEXT_STEP = 20;
-const POPOVER_CLEARANCE = 180;
+const POPOVER_CLEARANCE = 64;
 
 const { m } = useI18n();
 const containerRef = ref<HTMLElement | null>(null);
@@ -195,8 +183,7 @@ function onDiffWheel(event: WheelEvent) {
     event.shiftKey ||
     event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
     !event.deltaX ||
-    Math.abs(event.deltaY) <= Math.abs(event.deltaX) ||
-    (event.target as Element).closest(".comment-thread")
+    Math.abs(event.deltaY) <= Math.abs(event.deltaX)
   ) return;
 
   const surface = event.currentTarget as HTMLElement;
@@ -241,9 +228,6 @@ interface CodeSelection {
 
 const selection = ref<CodeSelection | null>(null);
 const popover = ref<HTMLElement | null>(null);
-const input = ref<HTMLTextAreaElement | null>(null);
-const action = ref<"comment" | "question">("comment");
-const draft = ref("");
 let selectionTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingMouseUp: ((event: MouseEvent) => void) | null = null;
 let scrollDismissTarget: HTMLElement | null = null;
@@ -299,32 +283,12 @@ function clearSelectionLock() {
 function resetSelectionState() {
   setScrollDismiss(false);
   selection.value = null;
-  action.value = "comment";
-  draft.value = "";
 }
 
 onUnmounted(() => {
   clearSelectionTimer();
   endCodeDrag();
   setScrollDismiss(false);
-});
-
-function anchorKey(side: DiffSide, line: number): string {
-  return `${side}:${line}`;
-}
-
-const commentsByAnchor = computed(() => {
-  const map = new Map<string, ReviewComment[]>();
-  for (const c of props.comments) {
-    if (c.startLine == null) continue;
-    const side: DiffSide = c.side ?? "after";
-    const anchor = c.endLine ?? c.startLine;
-    const key = anchorKey(side, anchor);
-    const list = map.get(key) ?? [];
-    list.push(c);
-    map.set(key, list);
-  }
-  return map;
 });
 
 const fileIdentity = computed(() => {
@@ -357,26 +321,6 @@ watch(() => props.viewMode, () => {
 const displayRows = computed<DisplayRow[]>(() => {
   const rows: DisplayRow[] = [];
 
-  const maybePushInlineComments = (
-    lineNum: number | null,
-    side: DiffSide,
-    text: string,
-  ) => {
-    if (lineNum == null) return;
-    const key = anchorKey(side, lineNum);
-    const existing = commentsByAnchor.value.get(key) ?? [];
-    if (existing.length > 0) {
-      rows.push({
-        kind: "inline-comments",
-        id: `cmt:${key}`,
-        line: lineNum,
-        side,
-        snippet: text,
-        comments: existing,
-      });
-    }
-  };
-
   const pushExpandedLines = (gapId: string, prefix: string, lines: DiffLine[]) => {
     if (props.viewMode === "unified") {
       lines.forEach((line, i) => {
@@ -386,12 +330,6 @@ const displayRows = computed<DisplayRow[]>(() => {
           line,
           tokenKey: `gap:${gapId}:${prefix}:${i}`,
         });
-        if (line.oldLineNumber != null) {
-          maybePushInlineComments(line.oldLineNumber, "before", line.text);
-        }
-        if (line.newLineNumber != null) {
-          maybePushInlineComments(line.newLineNumber, "after", line.text);
-        }
       });
     } else {
       const splitRows = buildSplitRows(lines);
@@ -403,12 +341,6 @@ const displayRows = computed<DisplayRow[]>(() => {
           leftKey: `gap:${gapId}:${prefix}:${i}`,
           rightKey: `gap:${gapId}:${prefix}:${i}`,
         });
-        if (row.left?.oldLineNumber != null) {
-          maybePushInlineComments(row.left.oldLineNumber, "before", row.left.text);
-        }
-        if (row.right?.newLineNumber != null) {
-          maybePushInlineComments(row.right.newLineNumber, "after", row.right.text);
-        }
       });
     }
   };
@@ -491,12 +423,6 @@ const displayRows = computed<DisplayRow[]>(() => {
           line,
           tokenKey: `${hunk.id}:u:${i}`,
         });
-        if (line.oldLineNumber != null) {
-          maybePushInlineComments(line.oldLineNumber, "before", line.text);
-        }
-        if (line.newLineNumber != null) {
-          maybePushInlineComments(line.newLineNumber, "after", line.text);
-        }
       });
     } else {
       const oldKeyMap = new Map<number, string>();
@@ -527,12 +453,6 @@ const displayRows = computed<DisplayRow[]>(() => {
           leftKey,
           rightKey,
         });
-        if (row.left?.oldLineNumber != null) {
-          maybePushInlineComments(row.left.oldLineNumber, "before", row.left.text);
-        }
-        if (row.right?.newLineNumber != null) {
-          maybePushInlineComments(row.right.newLineNumber, "after", row.right.text);
-        }
       });
     }
   });
@@ -563,7 +483,7 @@ const renderedRows = computed(() =>
   displayRows.value.slice(0, visibleRowLimit.value),
 );
 
-// Keep the same grid row on both sides, including gaps and comment threads.
+// Keep the same grid row on both sides, including collapsed gaps.
 const fullWidthRows = computed(() =>
   renderedRows.value.flatMap((row, index) =>
     row.kind === "split-row"
@@ -988,8 +908,8 @@ const selectionLocationLabel = computed(() => {
   if (!selection.value) return "";
   const { startLine, endLine } = selection.value;
   return startLine === endLine
-    ? m.value.commentThread.lineLocation(startLine)
-    : m.value.commentThread.linesLocation(startLine, endLine);
+    ? m.value.codeDiff.lineLocation(startLine)
+    : m.value.codeDiff.linesLocation(startLine, endLine);
 });
 
 function openSelectionMenu(
@@ -997,22 +917,16 @@ function openSelectionMenu(
   x: number,
   y: number,
   placement: "above" | "below" = "below",
-  options?: { focusInput?: boolean },
 ) {
   clearSelectionTimer();
   const menu = popover.value;
   if (!menu) return;
   selection.value = target;
-  action.value = "comment";
-  draft.value = "";
   menu.dataset.placement = placement;
   menu.style.setProperty("--x", `${x}px`);
   menu.style.setProperty("--y", `${y}px`);
-  setScrollDismiss(!options?.focusInput);
+  setScrollDismiss(true);
   menu.showPopover();
-  if (options?.focusInput) {
-    input.value?.focus();
-  }
 }
 
 function openMenuFromTextSelection(x: number, y: number) {
@@ -1021,7 +935,6 @@ function openMenuFromTextSelection(x: number, y: number) {
   const range = selected.getRangeAt(0);
   const container = containerRef.value;
   if (!container?.contains(range.commonAncestorContainer)) return;
-  if (nodeElement(range.startContainer)?.closest(".comment-thread")) return;
 
   const first = codeCell(range.startContainer);
   const last = codeCell(range.endContainer);
@@ -1035,7 +948,7 @@ function openMenuFromTextSelection(x: number, y: number) {
     cells = [first];
     snippet = fragment.textContent ?? "";
   } else {
-    // Keep partial lines, excluding gutters, move links and inline threads.
+    // Keep partial lines, excluding gutters and move links.
     cells = Array.from(fragment.querySelectorAll<HTMLElement>(".diff-code"));
     if (
       cells.length > 1 &&
@@ -1093,7 +1006,7 @@ function onSurfaceMouseDown(event: MouseEvent) {
   if (event.button !== 0) return;
   const target = event.target instanceof Element ? event.target : null;
   const flow = rowsFlowRef.value;
-  if (!target || target.closest(".comment-thread")) {
+  if (!target) {
     if (flow) delete flow.dataset.selectingCode;
     return;
   }
@@ -1129,7 +1042,7 @@ function showSelection(event: MouseEvent) {
   if (
     event.button !== 0 ||
     (event.target instanceof Element &&
-      event.target.closest("button, a, input, textarea, select, .comment-thread, .diff-gap-row, .diff-more-rows-bar"))
+      event.target.closest("button, a, input, textarea, select, .diff-gap-row, .diff-more-rows-bar"))
   ) {
     return;
   }
@@ -1142,54 +1055,35 @@ function onMenuToggle(event: ToggleEvent) {
   }
 }
 
-function setAction(kind: "comment" | "question") {
-  setScrollDismiss(false);
-  action.value = kind;
-  input.value?.focus();
-}
-
-function submitSelection() {
-  const body = draft.value.trim();
-  if (!selection.value || !body) return;
-  const { startLine, endLine, side, snippet } = selection.value;
-  if (action.value === "question") {
-    emit("askQuestion", { startLine, endLine, snippet, question: body });
-  } else {
-    emit("saveComment", createDraftComment({
-      filePath: props.detail.path, startLine, endLine, side, codeSnippet: snippet,
-    }, body));
-  }
+function closeSelectionMenu() {
   window.getSelection()?.removeAllRanges();
   resetSelectionState();
   popover.value?.hidePopover?.();
 }
 
-function openLineMenu(
-  line: DiffLine,
-  event: MouseEvent,
-  side: DiffSide,
-) {
+function copySelectedReference() {
+  if (!selection.value) return;
+  const { startLine, endLine, side } = selection.value;
+  emit("copyLineReference", { startLine, endLine, side });
+  closeSelectionMenu();
+}
+
+function copySelectedSnippet() {
+  if (!selection.value) return;
+  const { startLine, endLine, side, snippet } = selection.value;
+  emit("copyCodeSnippet", { startLine, endLine, side, snippet });
+  closeSelectionMenu();
+}
+
+function copyLineNumber(line: DiffLine, side: DiffSide) {
   const targetNum =
     side === "after" ? line.newLineNumber : line.oldLineNumber;
   if (targetNum == null) return;
-
-  const trigger =
-    event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-  const rect = trigger?.getBoundingClientRect();
-  const hasRect = Boolean(rect && (rect.width || rect.height));
-  const x = hasRect ? rect!.right : event.clientX;
-  const flipAbove =
-    hasRect &&
-    rect!.bottom > window.innerHeight - POPOVER_CLEARANCE &&
-    rect!.top >= POPOVER_CLEARANCE;
-  const y = hasRect ? (flipAbove ? rect!.top : rect!.bottom) : event.clientY;
-  openSelectionMenu(
-    { startLine: targetNum, endLine: targetNum, side, snippet: line.text },
-    x,
-    y,
-    flipAbove ? "above" : "below",
-    { focusInput: true },
-  );
+  emit("copyLineReference", {
+    startLine: targetNum,
+    endLine: targetNum,
+    side,
+  });
 }
 
 function scrollToLine(
@@ -1252,13 +1146,13 @@ function jumpToMoveTarget(targetLine: number, direction: MoveDirection) {
   scrollToLine(targetLine, targetSide);
 }
 
-function openCommentAtSelection(): boolean {
+function copySelectedLocation(): boolean {
   if (!selection.value) return false;
-  setAction("comment");
+  copySelectedReference();
   return true;
 }
 
-defineExpose({ openCommentAtSelection, scrollToLine });
+defineExpose({ copySelectedLocation, scrollToLine });
 </script>
 
 <template>
@@ -1298,9 +1192,9 @@ defineExpose({ openCommentAtSelection, scrollToLine });
                 v-if="line && lineNumber != null"
                 type="button"
                 class="diff-lineno tabular"
-                :title="m.codeDiff.lineActionsTitle"
-                :aria-label="m.codeDiff.lineActionsAria(lineNumber)"
-                @click="openLineMenu(line, $event, side)"
+                :title="m.codeDiff.copyLineTitle"
+                :aria-label="m.codeDiff.copyLineAria(lineNumber)"
+                @click="copyLineNumber(line, side)"
               >
                 {{ lineNumber }}
               </button>
@@ -1430,9 +1324,9 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               v-if="row.line.oldLineNumber != null"
               type="button"
               class="diff-lineno tabular"
-              :title="m.codeDiff.lineActionsTitle"
-              :aria-label="m.codeDiff.lineActionsAria(row.line.oldLineNumber)"
-              @click="openLineMenu(row.line, $event, 'before')"
+              :title="m.codeDiff.copyLineTitle"
+              :aria-label="m.codeDiff.copyLineAria(row.line.oldLineNumber)"
+              @click="copyLineNumber(row.line, 'before')"
             >
               {{ row.line.oldLineNumber }}
             </button>
@@ -1441,9 +1335,9 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               v-if="row.line.newLineNumber != null"
               type="button"
               class="diff-lineno tabular"
-              :title="m.codeDiff.lineActionsTitle"
-              :aria-label="m.codeDiff.lineActionsAria(row.line.newLineNumber)"
-              @click="openLineMenu(row.line, $event, 'after')"
+              :title="m.codeDiff.copyLineTitle"
+              :aria-label="m.codeDiff.copyLineAria(row.line.newLineNumber)"
+              @click="copyLineNumber(row.line, 'after')"
             >
               {{ row.line.newLineNumber }}
             </button>
@@ -1480,20 +1374,6 @@ defineExpose({ openCommentAtSelection, scrollToLine });
               </button>
             </span>
           </div>
-
-          <!-- Inline comment thread -->
-          <CommentThread
-            v-else-if="row.kind === 'inline-comments'"
-            :comments="row.comments"
-            :file-path="detail.path"
-            :start-line="row.line"
-            :end-line="row.line"
-            :side="row.side"
-            :code-snippet="row.snippet"
-            @save="emit('saveComment', $event)"
-            @delete="emit('deleteComment', $event)"
-            @set-status="(ids, st) => emit('updateCommentsStatus', ids, st)"
-          />
         </div>
 
         <div v-if="remainingRowCount > 0" class="diff-more-rows-bar">
@@ -1514,45 +1394,27 @@ defineExpose({ openCommentAtSelection, scrollToLine });
       popover="auto"
       class="selection-menu"
       @beforetoggle="onMenuToggle"
-      @focusin="setScrollDismiss(false)"
     >
-      <form @submit.prevent="submitSelection">
-        <div class="selection-header">
-          <div
-            role="group"
-            :aria-label="m.codeDiff.selectionModeAria"
-            class="segmented"
-          >
-            <button
-              type="button"
-              :aria-pressed="action === 'comment'"
-              @click="setAction('comment')"
-            >
-              {{ m.codeDiff.commentMode }}
-            </button>
-            <button
-              type="button"
-              :aria-pressed="action === 'question'"
-              @click="setAction('question')"
-            >
-              {{ m.codeDiff.questionMode }}
-            </button>
-          </div>
-          <span class="selection-loc tabular">{{ selectionLocationLabel }}</span>
-        </div>
-        <textarea
-          ref="input"
-          v-model="draft"
-          rows="3"
-          :aria-label="action === 'comment' ? m.codeDiff.addCommentBtn : m.codeDiff.askQuestion"
-          :placeholder="action === 'comment' ? m.commentThread.composerPlaceholder : m.codeDiff.askQuestion"
-          @keydown.meta.enter.prevent="submitSelection"
-          @keydown.ctrl.enter.prevent="submitSelection"
-        />
-        <button type="submit" class="btn-primary" :disabled="!draft.trim()">
-          {{ action === 'comment' ? m.commentThread.addDraftBtn : m.codeDiff.sendQuestion }}
+      <div class="selection-actions">
+        <span class="selection-loc tabular">{{ selectionLocationLabel }}</span>
+        <button
+          type="button"
+          class="btn-subtle selection-btn"
+          :title="m.codeDiff.copyReferenceTitle"
+          @click="copySelectedReference"
+        >
+          <AppIcon name="copy" small />
+          <span>{{ m.codeDiff.copyReference }}</span>
         </button>
-      </form>
+        <button
+          type="button"
+          class="btn-primary selection-btn"
+          :title="m.codeDiff.copySnippetTitle"
+          @click="copySelectedSnippet"
+        >
+          <span>{{ m.codeDiff.copySnippet }}</span>
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -1637,7 +1499,7 @@ defineExpose({ openCommentAtSelection, scrollToLine });
   inset: var(--y) auto auto var(--x);
   width: max-content;
   margin: 0;
-  padding: 8px;
+  padding: 5px 6px;
   max-width: calc(100vw - 16px);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -1656,30 +1518,23 @@ defineExpose({ openCommentAtSelection, scrollToLine });
     clamp(8px - var(--y), calc(-100% - 8px), 100vh - var(--y) - 100% - 8px);
 }
 
-.selection-menu form {
-  display: flex;
-  gap: 6px;
-  width: min(340px, calc(100vw - 32px));
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.selection-header {
+.selection-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
+  gap: 6px;
 }
 
 .selection-loc {
+  padding: 0 4px;
   font-size: 11px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
 
-.selection-menu textarea {
-  width: 100%;
-  resize: none;
+.selection-btn {
+  min-block-size: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
+  gap: 4px;
 }
 </style>

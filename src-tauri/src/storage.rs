@@ -184,16 +184,6 @@ impl Storage {
         Self::write_atomic(&path, &json)
     }
 
-    pub fn clear_comments(&self, repo_root: &str, target_key: &str) -> Result<ReviewSession, String> {
-        self.update_session(repo_root, target_key, |session| {
-            if session.comments.is_empty() {
-                return false;
-            }
-            session.comments.clear();
-            true
-        })
-    }
-
     pub fn reset_session(&self, repo_root: &str, target_key: &str) -> Result<ReviewSession, String> {
         let _guard = self.io_lock.lock().unwrap();
         let (repo_hash, path) = self.session_path(repo_root, target_key);
@@ -252,15 +242,6 @@ mod tests {
             .preview_by_file_type
             .insert("markdown".into(), true);
         settings.preview_by_file_type.insert("svg".into(), false);
-        settings.ai_cli.language = crate::models::AiLanguagePreference::Ru;
-        settings.ai_cli.model = Some("gemini-helium".into());
-        settings.ai_cli.effort = Some("low".into());
-        settings.ai_cli.explain_model = Some("gemini-4-neon".into());
-        settings.ai_cli.explain_effort = Some("high".into());
-        settings.ai_cli.codex_explain_model = Some("gpt-6-luna".into());
-        settings.ai_cli.codex_explain_effort = Some("medium".into());
-        settings.ai_cli.include_full_diff = true;
-        settings.ai_cli.auto_run_on_load = true;
         storage.save_settings(&settings).unwrap();
         let reloaded = storage.load_settings();
         assert_eq!(reloaded.language, crate::models::LanguagePreference::En);
@@ -274,18 +255,6 @@ mod tests {
         assert_eq!(reloaded.right_panel_width_px, 420);
         assert_eq!(reloaded.preview_by_file_type.get("markdown"), Some(&true));
         assert_eq!(reloaded.preview_by_file_type.get("svg"), Some(&false));
-        assert_eq!(
-            reloaded.ai_cli.language,
-            crate::models::AiLanguagePreference::Ru
-        );
-        assert_eq!(reloaded.ai_cli.model.as_deref(), Some("gemini-helium"));
-        assert_eq!(reloaded.ai_cli.effort.as_deref(), Some("low"));
-        assert_eq!(reloaded.ai_cli.explain_model.as_deref(), Some("gemini-4-neon"));
-        assert_eq!(reloaded.ai_cli.explain_effort.as_deref(), Some("high"));
-        assert_eq!(reloaded.ai_cli.codex_explain_model.as_deref(), Some("gpt-6-luna"));
-        assert_eq!(reloaded.ai_cli.codex_explain_effort.as_deref(), Some("medium"));
-        assert!(reloaded.ai_cli.include_full_diff);
-        assert!(reloaded.ai_cli.auto_run_on_load);
 
         let mut session = storage.load_session("/repo/a", "uncommitted");
         let hash = sha256_hex(b"const x = 1;\n");
@@ -323,7 +292,13 @@ mod tests {
             "diffEngine": "structural",
             "viewMode": "unified",
             "largeFileLineLimit": 5000,
-            "largeFileByteLimit": 1048576
+            "largeFileByteLimit": 1048576,
+            "aiCli": {
+                "preset": "claude",
+                "customCommand": "claude -p",
+                "delivery": "stdin",
+                "autoRunOnLoad": true
+            }
         }"#;
         fs::write(tmp.path().join("settings.json"), legacy_json).unwrap();
 
@@ -346,18 +321,6 @@ mod tests {
         );
         assert!(loaded.preview_by_file_type.is_empty());
         assert_eq!(loaded.editor.preset, crate::models::EditorPreset::Cursor);
-        assert_eq!(
-            loaded.ai_cli.language,
-            crate::models::AiLanguagePreference::App
-        );
-        assert!(loaded.ai_cli.model.is_none());
-        assert!(loaded.ai_cli.effort.is_none());
-        assert!(loaded.ai_cli.explain_model.is_none());
-        assert!(loaded.ai_cli.explain_effort.is_none());
-        assert!(loaded.ai_cli.codex_explain_model.is_none());
-        assert!(loaded.ai_cli.codex_explain_effort.is_none());
-        assert!(!loaded.ai_cli.include_full_diff);
-        assert!(!loaded.ai_cli.auto_run_on_load);
         assert_eq!(
             loaded.auto_accept_rules.len(),
             crate::auto_accept::default_auto_accept_rules().len()
@@ -506,94 +469,76 @@ mod tests {
     }
 
     #[test]
-    fn clears_comments_while_preserving_rest_of_session() {
-        use crate::models::{AiGroupingResult, AiStage, AiStageFile, CommentStatus, ReviewComment};
-
+    fn loads_legacy_session_with_comments_and_ai_grouping() {
         let tmp = TempDir::new().unwrap();
         let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
-
         let (_, session_file) = storage.session_path("/repo/a", "uncommitted");
-        let empty = storage.clear_comments("/repo/a", "uncommitted").unwrap();
-        assert!(empty.comments.is_empty());
-        assert!(!session_file.exists());
+        let legacy_json = r#"{
+            "repoHash": "abc",
+            "targetKey": "uncommitted",
+            "reviewedFiles": {},
+            "comments": [
+                { "id": "c1", "filePath": "src/a.ts", "body": "old", "status": "draft", "createdAt": 1, "updatedAt": 1 }
+            ],
+            "aiGrouping": {
+                "generatedAt": 200,
+                "presetName": "Claude",
+                "scopeKey": "uncommitted:1",
+                "stages": [
+                    {
+                        "id": "stage-1",
+                        "title": "Stage 1",
+                        "description": "Desc",
+                        "order": 1,
+                        "files": [{ "path": "src/a.ts", "note": null, "symbol": null }]
+                    }
+                ]
+            }
+        }"#;
+        fs::create_dir_all(session_file.parent().unwrap()).unwrap();
+        fs::write(&session_file, legacy_json).unwrap();
 
-        let mut session = storage.load_session("/repo/a", "uncommitted");
-        session.reviewed_files.insert(
-            "src/a.ts".into(),
-            ReviewedFileRecord {
-                content_hash: "hash-a".into(),
-                reviewed_at: 100,
-                auto_accepted: false,
-            },
-        );
-        session
-            .manually_unreviewed_hashes
-            .insert("src/b.ts".into(), "hash-b".into());
-        session.ai_grouping = Some(AiGroupingResult {
-            generated_at: 200,
-            preset_name: "Claude".into(),
-            scope_key: Some("uncommitted:1".into()),
-            stages: vec![AiStage {
-                id: "stage-1".into(),
-                title: "Stage 1".into(),
-                description: String::new(),
-                order: 1,
-                files: vec![AiStageFile {
-                    path: "src/a.ts".into(),
-                    note: None,
-                    symbol: None,
-                }],
-            }],
-        });
-        session.comments = vec![
-            ReviewComment {
-                id: "c1".into(),
-                file_path: "src/a.ts".into(),
-                start_line: Some(10),
-                end_line: Some(10),
-                side: None,
-                code_snippet: None,
-                body: "Draft comment".into(),
-                status: CommentStatus::Draft,
-                created_at: 1,
-                updated_at: 1,
-            },
-            ReviewComment {
-                id: "c2".into(),
-                file_path: "src/b.ts".into(),
-                start_line: None,
-                end_line: None,
-                side: None,
-                code_snippet: None,
-                body: "Sent comment".into(),
-                status: CommentStatus::Sent,
-                created_at: 2,
-                updated_at: 2,
-            },
-        ];
+        let loaded = storage.load_session("/repo/a", "uncommitted");
+        let ctx = loaded.review_context.expect("legacy aiGrouping migrates");
+        assert_eq!(ctx.stages.len(), 1);
+        assert_eq!(ctx.stages[0].title, "Stage 1");
+        assert!(ctx.summary.is_none());
+        assert!(loaded.legacy_comments.is_some());
+
         storage
-            .save_session("/repo/a", "uncommitted", &session)
+            .update_session("/repo/a", "uncommitted", |s| {
+                s.reviewed_files.insert(
+                    "src/a.ts".into(),
+                    ReviewedFileRecord {
+                        content_hash: "h1".into(),
+                        reviewed_at: 201,
+                        auto_accepted: false,
+                    },
+                );
+                true
+            })
             .unwrap();
+        let saved_raw = fs::read_to_string(&session_file).unwrap();
+        let saved_json: serde_json::Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved_json["comments"][0]["id"], "c1");
+        assert_eq!(saved_json["comments"][0]["body"], "old");
 
-        let cleared = storage.clear_comments("/repo/a", "uncommitted").unwrap();
-        assert!(cleared.comments.is_empty());
-        assert_eq!(cleared.reviewed_files.len(), 1);
-        assert_eq!(
-            cleared.manually_unreviewed_hashes.get("src/b.ts").map(String::as_str),
-            Some("hash-b")
-        );
-        assert!(cleared.ai_grouping.is_some());
-
-        let reloaded = storage.load_session("/repo/a", "uncommitted");
-        assert!(reloaded.comments.is_empty());
-        assert_eq!(reloaded.reviewed_files["src/a.ts"].content_hash, "hash-a");
-        assert_eq!(
-            reloaded.manually_unreviewed_hashes.get("src/b.ts").map(String::as_str),
-            Some("hash-b")
-        );
-        assert_eq!(
-            reloaded.ai_grouping.as_ref().map(|g| g.preset_name.as_str()),
-            Some("Claude")
-        );
+        // Fresh sessions without legacy comments do not serialize a comments field
+        storage
+            .update_session("/repo/fresh", "uncommitted", |s| {
+                s.reviewed_files.insert(
+                    "src/b.ts".into(),
+                    ReviewedFileRecord {
+                        content_hash: "h2".into(),
+                        reviewed_at: 202,
+                        auto_accepted: false,
+                    },
+                );
+                true
+            })
+            .unwrap();
+        let (_, fresh_file) = storage.session_path("/repo/fresh", "uncommitted");
+        let fresh_raw = fs::read_to_string(&fresh_file).unwrap();
+        assert!(!fresh_raw.contains("\"comments\""));
     }
 }

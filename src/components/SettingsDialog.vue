@@ -12,7 +12,6 @@ import { resolveAutoAcceptRuleName, useI18n } from "../i18n";
 import { ICON_PACKS } from "../utils/fileIcons";
 import { COLOR_SCHEMES } from "../themes/schemes";
 import type {
-  AiCliSettings,
   AppSettings,
   AutoAcceptRule,
   MechanicalCategory,
@@ -34,7 +33,6 @@ const { locale, m } = useI18n();
 function cloneSettings(value: AppSettings): AppSettings {
   const cloned = JSON.parse(JSON.stringify(value)) as AppSettings;
   cloned.language = cloned.language ?? "system";
-  cloned.aiCli.language = cloned.aiCli.language ?? "app";
   cloned.autoAcceptRules = cloned.autoAcceptRules.map((rule) => ({
     ...rule,
     name: resolveAutoAcceptRuleName(rule, locale.value),
@@ -44,7 +42,7 @@ function cloneSettings(value: AppSettings): AppSettings {
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const resetButtonRef = ref<HTMLButtonElement | null>(null);
-const activeTab = ref<"appearance" | "autoAccept" | "ai" | "cli">("appearance");
+const activeTab = ref<"appearance" | "autoAccept" | "cli">("appearance");
 const draft = ref<AppSettings>(cloneSettings(props.settings));
 const expandedRuleIds = ref<Set<string>>(new Set());
 const cliStatus = ref<string | null>(null);
@@ -127,221 +125,6 @@ function describeRule(rule: AutoAcceptRule): {
     tone: "ok",
   };
 }
-
-const isCodex = computed(() => draft.value.aiCli.preset === "codex");
-const codexModels = [
-  { value: "gpt-6.3-astra", label: "GPT-6.3-Astra" },
-  { value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
-  { value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
-  { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-  { value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
-  { value: "gpt-6-astra", label: "GPT-6-Astra" },
-  { value: "gpt-6-sol", label: "GPT-6-Sol" },
-  { value: "gpt-6-luna", label: "GPT-6-Luna" },
-  { value: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
-];
-
-const antigravityModels = [
-  { value: "gemini-helium", label: "Gemini Helium" },
-  { value: "gemini-4-hydrogen", label: "Gemini Hydrogen" },
-  { value: "gemini-4-carbon", label: "Gemini Carbon" },
-  { value: "gemini-4-neon", label: "Gemini Neon" },
-];
-
-const aiModels = computed(() => [
-  {
-    value: "",
-    label: isCodex.value
-      ? m.value.settings.aiCodexModelDefault
-      : m.value.settings.aiModelDefault,
-  },
-  ...(isCodex.value ? codexModels : antigravityModels),
-]);
-
-const aiExplainModels = computed(() => [
-  { value: "", label: m.value.settings.aiExplainModelInherit },
-  ...(isCodex.value ? codexModels : antigravityModels),
-]);
-
-function isCodexEffortSupported(model: string, effort: string): boolean {
-  if (effort === "persistent") return model === "gpt-6.3-astra";
-  if (effort === "ultra") return !model.endsWith("-luna");
-  return true;
-}
-
-function effortsForModel(model: string, defaultLabel: string) {
-  const labels = m.value.settings;
-  const options = [
-    { value: "", label: defaultLabel },
-    { value: "low", label: labels.aiEffortLow },
-    { value: "medium", label: labels.aiEffortMedium },
-    { value: "high", label: labels.aiEffortHigh },
-    { value: "xhigh", label: isCodex.value ? "XHigh" : labels.aiEffortXHigh },
-  ];
-  if (isCodex.value) {
-    options.push({ value: "max", label: "Max" });
-    if (isCodexEffortSupported(model, "ultra")) {
-      options.push({ value: "ultra", label: "Ultra" });
-    }
-    if (isCodexEffortSupported(model, "persistent")) {
-      options.push({ value: "persistent", label: "Persistent" });
-    }
-  }
-  return options;
-}
-
-const ANTIGRAVITY_MODEL_FAMILIES = new Set([
-  "gemini-helium",
-  "gemini-4-hydrogen",
-  "gemini-4-carbon",
-  "gemini-4-neon",
-]);
-
-const aiModel = computed({
-  get: () => draft.value.aiCli[isCodex.value ? "codexModel" : "model"] ?? "",
-  set: (value: string) => {
-    if (isCodex.value) {
-      draft.value.aiCli.codexModel = value || null;
-      if (
-        draft.value.aiCli.codexEffort &&
-        !isCodexEffortSupported(value, draft.value.aiCli.codexEffort)
-      ) {
-        draft.value.aiCli.codexEffort = null;
-      }
-      if (
-        !draft.value.aiCli.codexExplainModel &&
-        draft.value.aiCli.codexExplainEffort &&
-        !isCodexEffortSupported(value, draft.value.aiCli.codexExplainEffort)
-      ) {
-        draft.value.aiCli.codexExplainEffort = null;
-      }
-      return;
-    }
-    draft.value.aiCli.model = value || null;
-    if (value === "gemini-4-carbon") {
-      if (draft.value.aiCli.effort === "xhigh") {
-        draft.value.aiCli.effort = "high";
-      }
-      if (
-        !draft.value.aiCli.explainModel &&
-        draft.value.aiCli.explainEffort === "xhigh"
-      ) {
-        draft.value.aiCli.explainEffort = "high";
-      }
-    }
-  },
-});
-
-const aiEffort = computed({
-  get: () => draft.value.aiCli[isCodex.value ? "codexEffort" : "effort"] ?? "",
-  set: (value: string) => {
-    if (isCodex.value) {
-      draft.value.aiCli.codexEffort = (value || null) as AiCliSettings["codexEffort"];
-    } else {
-      draft.value.aiCli.effort = (value || null) as AiCliSettings["effort"];
-    }
-  },
-});
-
-const aiExplainModel = computed({
-  get: () =>
-    draft.value.aiCli[isCodex.value ? "codexExplainModel" : "explainModel"] ??
-    "",
-  set: (value: string) => {
-    const effectiveModel = value || aiModel.value;
-    if (isCodex.value) {
-      draft.value.aiCli.codexExplainModel = value || null;
-      if (
-        draft.value.aiCli.codexExplainEffort &&
-        !isCodexEffortSupported(
-          effectiveModel,
-          draft.value.aiCli.codexExplainEffort,
-        )
-      ) {
-        draft.value.aiCli.codexExplainEffort = null;
-      }
-      return;
-    }
-    draft.value.aiCli.explainModel = value || null;
-    if (
-      effectiveModel === "gemini-4-carbon" &&
-      draft.value.aiCli.explainEffort === "xhigh"
-    ) {
-      draft.value.aiCli.explainEffort = "high";
-    }
-  },
-});
-
-const aiExplainEffort = computed({
-  get: () =>
-    draft.value.aiCli[isCodex.value ? "codexExplainEffort" : "explainEffort"] ??
-    "",
-  set: (value: string) => {
-    if (isCodex.value) {
-      draft.value.aiCli.codexExplainEffort = (value ||
-        null) as AiCliSettings["codexExplainEffort"];
-    } else {
-      draft.value.aiCli.explainEffort = (value ||
-        null) as AiCliSettings["explainEffort"];
-    }
-  },
-});
-
-const effectiveExplainModel = computed(
-  () => aiExplainModel.value || aiModel.value,
-);
-
-const aiEfforts = computed(() =>
-  effortsForModel(aiModel.value, m.value.settings.aiEffortDefault),
-);
-
-const aiExplainEfforts = computed(() =>
-  effortsForModel(
-    effectiveExplainModel.value,
-    m.value.settings.aiExplainEffortInherit,
-  ),
-);
-
-function formatCommandPreview(rawModel: string, rawEffort: string): string {
-  const model = rawModel.trim();
-  const effort = rawEffort.trim();
-  if (isCodex.value) {
-    const parts = ["codex", "exec"];
-    if (model) parts.push("--model", model);
-    if (effort && isCodexEffortSupported(model, effort)) {
-      parts.push("--effort", effort);
-    }
-    return [...parts, "-"].join(" ");
-  }
-  const parts = ["agy", "--disable-slash-commands"];
-
-  if (model && ANTIGRAVITY_MODEL_FAMILIES.has(model)) {
-    const effectiveEffort =
-      model === "gemini-4-carbon" && effort === "xhigh"
-        ? "high"
-        : effort || "medium";
-    parts.push("--model", `${model}-${effectiveEffort}`);
-  } else if (model) {
-    parts.push("--model", model);
-    if (effort) parts.push("--effort", effort);
-  } else if (effort) {
-    parts.push("--effort", effort);
-  }
-
-  parts.push("-p", "…");
-  return parts.join(" ");
-}
-
-const aiCommandPreview = computed(() =>
-  formatCommandPreview(aiModel.value, aiEffort.value),
-);
-
-const aiExplainCommandPreview = computed(() =>
-  formatCommandPreview(
-    effectiveExplainModel.value,
-    aiExplainEffort.value || aiEffort.value,
-  ),
-);
 
 const { onDialogClick } = useModalDialog(
   dialogRef,
@@ -521,15 +304,6 @@ async function handleInstallCli() {
         @click="activeTab = 'autoAccept'"
       >
         {{ m.settings.tabAutoAccept(draft.autoAcceptRules.length) }}
-      </button>
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="activeTab === 'ai'"
-        :class="{ active: activeTab === 'ai' }"
-        @click="activeTab = 'ai'"
-      >
-        {{ m.settings.tabAi }}
       </button>
       <button
         type="button"
@@ -822,166 +596,6 @@ async function handleInstallCli() {
         </div>
       </section>
 
-      <!-- AI CLI Settings (FR-21) -->
-      <section v-else-if="activeTab === 'ai'" class="form-grid">
-        <div class="field-row">
-          <label class="field">
-            <span>{{ m.settings.aiPresetLabel }}</span>
-            <select v-model="draft.aiCli.preset">
-              <option value="claude">Claude (claude -p)</option>
-              <option value="codex">Codex / GPT (codex exec)</option>
-              <option value="antigravity">Antigravity (agy -p)</option>
-              <option value="custom">{{ m.settings.aiPresetCustom }}</option>
-            </select>
-          </label>
-
-          <label class="field">
-            <span>{{ m.settings.aiLanguageLabel }}</span>
-            <select v-model="draft.aiCli.language">
-              <option value="app">{{ m.settings.aiLanguageApp }}</option>
-              <option value="ru">Русский</option>
-              <option value="en">English</option>
-            </select>
-          </label>
-        </div>
-
-        <template v-if="isCodex || draft.aiCli.preset === 'antigravity'">
-          <div class="field-row">
-            <label class="field">
-              <span>{{ m.settings.aiModelLabel }}</span>
-              <select v-model="aiModel">
-                <option
-                  v-for="item in aiModels"
-                  :key="item.value || 'default'"
-                  :value="item.value"
-                >
-                  {{ item.label }}
-                </option>
-              </select>
-            </label>
-
-            <label class="field">
-              <span>{{ m.settings.aiEffortLabel }}</span>
-              <select v-model="aiEffort">
-                <option
-                  v-for="e in aiEfforts"
-                  :key="e.value || 'default'"
-                  :value="e.value"
-                  :disabled="
-                    aiModel === 'gemini-4-carbon' && e.value === 'xhigh'
-                  "
-                >
-                  {{ e.label }}
-                </option>
-              </select>
-            </label>
-          </div>
-
-          <p class="muted mono">{{ m.settings.aiCommandPrefix(aiCommandPreview) }}</p>
-
-          <div class="settings-group">
-            <h3>{{ m.settings.aiExplainSection }}</h3>
-            <div class="field-row">
-              <label class="field">
-                <span>{{ m.settings.aiModelLabel }}</span>
-                <select v-model="aiExplainModel">
-                  <option
-                    v-for="item in aiExplainModels"
-                    :key="item.value || 'inherit'"
-                    :value="item.value"
-                  >
-                    {{ item.label }}
-                  </option>
-                </select>
-              </label>
-
-              <label class="field">
-                <span>{{ m.settings.aiEffortLabel }}</span>
-                <select v-model="aiExplainEffort">
-                  <option
-                    v-for="e in aiExplainEfforts"
-                    :key="e.value || 'inherit'"
-                    :value="e.value"
-                    :disabled="
-                      effectiveExplainModel === 'gemini-4-carbon' &&
-                      e.value === 'xhigh'
-                    "
-                  >
-                    {{ e.label }}
-                  </option>
-                </select>
-              </label>
-            </div>
-
-            <p class="muted mono">
-              {{ m.settings.aiCommandPrefix(aiExplainCommandPreview) }}
-            </p>
-          </div>
-        </template>
-
-        <template v-if="draft.aiCli.preset === 'custom'">
-          <label class="field">
-            <span>
-              {{ m.settings.aiCustomCommandLabelBefore }}
-              <code>{prompt}</code>{{ m.settings.aiCustomCommandLabelAfter }}
-            </span>
-            <input
-              v-model="draft.aiCli.customCommand"
-              type="text"
-              class="mono"
-              placeholder="llm -m gpt-4o"
-            />
-          </label>
-
-          <label class="field">
-            <span>
-              {{ m.settings.aiDeliveryLabelBefore }}
-              <code>{prompt}</code>{{ m.settings.aiDeliveryLabelAfter }}
-            </span>
-            <select v-model="draft.aiCli.delivery">
-              <option value="stdin">{{ m.settings.aiDeliveryStdin }}</option>
-              <option value="arg">{{ m.settings.aiDeliveryArg }}</option>
-            </select>
-          </label>
-        </template>
-
-        <label class="checkbox-field">
-          <input v-model="draft.aiCli.includeFullDiff" type="checkbox" />
-          <span class="checkbox-field-body">
-            <span class="checkbox-field-title">{{ m.settings.aiFullDiffTitle }}</span>
-            <small class="field-hint">
-              {{ m.settings.aiFullDiffHint }}
-            </small>
-          </span>
-        </label>
-
-        <label class="checkbox-field">
-          <input v-model="draft.aiCli.autoRunOnLoad" type="checkbox" />
-          <span class="checkbox-field-body">
-            <span class="checkbox-field-title">
-              {{ m.settings.aiAutoRunTitle }}
-            </span>
-            <small class="field-hint">
-              {{ m.settings.aiAutoRunHint }}
-            </small>
-          </span>
-        </label>
-
-        <p v-if="!draft.aiCli.autoRunOnLoad" class="muted">
-          {{ m.settings.aiManualNote }}
-        </p>
-
-        <p class="muted">
-          {{ m.settings.aiAuthNoteBefore }}<code
-            v-if="draft.aiCli.preset === 'claude'"
-            >claude</code
-          ><code v-else-if="draft.aiCli.preset === 'codex'">codex</code
-          ><code v-else-if="draft.aiCli.preset === 'antigravity'">agy</code
-          ><template v-else>{{ m.settings.aiAuthNoteCustom }}</template
-          >{{ m.settings.aiAuthNoteAfter }}
-        </p>
-      </section>
-
       <!-- Large files & CLI launcher (FR-03, FR-11) -->
       <section v-else class="form-grid">
         <div class="field-row">
@@ -1034,7 +648,7 @@ async function handleInstallCli() {
 
         <div class="settings-group">
           <h3>
-            {{ m.settings.cliSectionTitle }} (<code>lgtmaybe [path] [ref]</code>)
+            {{ m.settings.cliSectionTitle }} (<code>lgtmaybe [path] [ref] [--context &lt;file.json&gt;]</code>)
           </h3>
           <p class="muted">
             {{ m.settings.cliSectionDescBefore }}

@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-A local desktop app for reviewing Git changes — built primarily for reviewing AI agent output. Cuts visual noise, highlights syntax-level changes, preserves review progress across iterations, and compiles feedback into a ready-to-paste prompt.
+A local desktop app for reviewing Git changes — built primarily for reviewing AI agent output. Cuts visual noise, highlights syntax-level changes, preserves review progress across iterations, and displays review summary and stages passed from your coding agent.
 
 Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions stay local; repositories open in read-only mode (no `stage`, `discard`, or `commit`).
 
@@ -35,19 +35,16 @@ Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions sta
   - Rename detection (`git -M`), collapsed mode for large/minified files, and metadata cards for binary files.
 - **Mechanical edit classification and auto-accept:**
   - Automatic badges and compact summaries for: pure file rename, formatting only, imports only, comments only, types only, symbol rename, and identifier replace.
-  - Global auto-accept rules by glob pattern, mechanical edit kind, and max changed lines — matching files are grouped into a separate collapsed section in the file tree.
+  - Global auto-accept rules by glob pattern, mechanical edit kind, and max changed lines — matching files are automatically marked reviewed in the file tree and collapsed in the diff feed.
 - **Persistent review progress across iterations:**
   - Marking a file as "Reviewed" saves a snapshot of its version. After new edits, unchanged files stay reviewed, while modified ones get an `Updated` badge and a "Since review" toggle.
-  - Review state, comments, and AI stages are stored locally per repository and comparison target.
+  - Review state and review context (summary and stages) are stored locally per repository and comparison target.
 - **Image and Markdown previews:**
   - Image comparison (PNG, JPEG, WebP, GIF, SVG, etc.) in `Side-by-side` and `Overlay` (onion skin) modes showing resolution, format, and size change.
   - Markdown preview (`After` and `Before / After`).
-- **Comments and prompt export:**
-  - Comments on a line, line range, or whole file with `Draft` and `Sent` statuses.
-  - Compiles drafts into a structured Markdown prompt (path, lines, code snippet, comment text) and copies it to the clipboard.
-- **AI grouping and explanations via local CLI:**
-  - Splits a diff into logical review stages (`Stages (AI)`) and explains changes per file.
-  - Built-in presets: Claude (`claude -p`), Codex (`codex exec`), Antigravity (`agy -p`), or a custom CLI command. External calls run only through the selected local CLI.
+- **Agent review context and quick line references:**
+  - Accepts a `--context <file.json>` payload from an AI coding agent (via the bundled [skills/lgtmaybe/SKILL.md](skills/lgtmaybe/SKILL.md) skill) with a Markdown summary and staged file breakdown.
+  - Click any line number to copy `path:line`, or select lines to copy `path:start-end` (with or without the code snippet) directly into your agent chat.
 - **Navigation and environment:**
   - File tree with single-child folder compaction, quick search for files and changed symbols (`/` or `⌘P`), and diff text search (`⌘F`).
   - Open a file at the target line in an external editor (Cursor, VS Code, Zed, WebStorm, or a custom command).
@@ -67,13 +64,14 @@ Prebuilt binaries (universal `.dmg` for Apple Silicon and Intel) are published o
 ## Launching from the terminal (CLI)
 
 ```bash
-lgtmaybe [path] [ref]
+lgtmaybe [path] [ref] [--context <file.json>]
 ```
 
 - `path` — path to the repository (defaults to the current directory).
 - `ref` — optional comparison target (branch, commit, or `base..head` range).
+- `--context` — optional JSON file with `summary` (Markdown) and `stages` (grouped review files) opened in the Overview panel.
 
-You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app settings (`⌘,` → Files & CLI tab) or use the [bin/lgtmaybe](bin/lgtmaybe) script directly.
+You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app settings (`⌘,` → Files & CLI tab) or use the [bin/lgtmaybe](bin/lgtmaybe) script directly. To let coding agents (Claude Code, Codex, Antigravity, OpenCode) open `lgtmaybe` with a summary and stages automatically, link [skills/lgtmaybe](skills/lgtmaybe/SKILL.md) into your skills directory.
 
 ## Keyboard shortcuts
 
@@ -84,7 +82,7 @@ You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app s
 | `]` / `[` | Next / previous hunk |
 | `n` | Next unreviewed file |
 | `v` | Toggle Reviewed and jump to next file |
-| `c` | Add comment to selected line(s) or file |
+| `c` | Copy path to current file or selected lines |
 | `s` | Toggle Unified / Split view |
 | `/` or `⌘P` (`Ctrl+P`) | Quick jump to file or symbol |
 | `⌘F` (`Ctrl+F`) | Search diff text |

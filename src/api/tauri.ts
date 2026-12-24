@@ -6,26 +6,22 @@ import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-ma
 
 import { getMessages } from "../i18n";
 import type {
-  AiExplainResult,
-  AiGroupingResult,
   AppSettings,
   CliInstallResult,
-  CommentStatus,
   CommitEntry,
   CompareSource,
   ContextExpansion,
   DiffEngineMode,
   DiffEntriesResponse,
-  DiffFileEntry,
   DiffSearchResponse,
   DiffSummariesEnrichedPayload,
   FileDiffDetail,
   GitRefEntry,
   ImageDiffDetail,
   LaunchTarget,
+  OpenRepoResponse,
   RecentRepo,
   RepoContext,
-  ReviewComment,
   ReviewSession,
   UiLocale,
 } from "../types/ipc";
@@ -53,10 +49,12 @@ export async function syncAppLocale(locale: UiLocale): Promise<void> {
 export async function openRepo(
   path: string,
   refArg?: string | null,
-): Promise<[RepoContext, CompareSource | null]> {
-  return invoke<[RepoContext, CompareSource | null]>("open_repo", {
+  contextPath?: string | null,
+): Promise<OpenRepoResponse> {
+  return invoke<OpenRepoResponse>("open_repo", {
     path,
     refArg: refArg ?? null,
+    contextPath: contextPath ?? null,
   });
 }
 
@@ -178,86 +176,11 @@ export async function setFilesReviewed(
   });
 }
 
-export async function upsertComment(
-  repoPath: string,
-  source: CompareSource,
-  comment: ReviewComment,
-): Promise<ReviewSession> {
-  return invoke<ReviewSession>("upsert_comment", { repoPath, source, comment });
-}
-
-export async function deleteComment(
-  repoPath: string,
-  source: CompareSource,
-  commentId: string,
-): Promise<ReviewSession> {
-  return invoke<ReviewSession>("delete_comment", { repoPath, source, commentId });
-}
-
-export async function updateCommentsStatus(
-  repoPath: string,
-  source: CompareSource,
-  commentIds: string[],
-  status: CommentStatus,
-): Promise<ReviewSession> {
-  return invoke<ReviewSession>("update_comments_status", {
-    repoPath,
-    source,
-    commentIds,
-    status,
-  });
-}
-
-export async function clearComments(
-  repoPath: string,
-  source: CompareSource,
-): Promise<ReviewSession> {
-  return invoke<ReviewSession>("clear_comments", { repoPath, source });
-}
-
 export async function resetReviewSession(
   repoPath: string,
   source: CompareSource,
 ): Promise<ReviewSession> {
   return invoke<ReviewSession>("reset_review_session", { repoPath, source });
-}
-
-export async function runAiGrouping(
-  repoPath: string,
-  source: CompareSource,
-  entries: DiffFileEntry[],
-  includeFullDiff: boolean,
-  locale?: UiLocale,
-): Promise<AiGroupingResult> {
-  return invoke<AiGroupingResult>("run_ai_grouping", {
-    repoPath,
-    source,
-    entries,
-    includeFullDiff,
-    locale: locale ?? null,
-  });
-}
-
-export async function runAiExplain(params: {
-  repoPath: string;
-  source: CompareSource;
-  path: string;
-  startLine?: number | null;
-  endLine?: number | null;
-  snippet?: string | null;
-  question?: string | null;
-  locale?: UiLocale;
-}): Promise<AiExplainResult> {
-  return invoke<AiExplainResult>("run_ai_explain", {
-    repoPath: params.repoPath,
-    source: params.source,
-    path: params.path,
-    startLine: params.startLine ?? null,
-    endLine: params.endLine ?? null,
-    snippet: params.snippet ?? null,
-    question: params.question ?? null,
-    locale: params.locale ?? null,
-  });
 }
 
 export async function searchDiffText(

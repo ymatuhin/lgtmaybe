@@ -74,6 +74,8 @@ export interface MechanicalSummary {
   importsRemoved: number | null;
 }
 
+export type DiffSide = "before" | "after";
+
 export interface ChangedDefinitionSummary {
   kind: string;
   changeKind: string;
@@ -81,7 +83,7 @@ export interface ChangedDefinitionSummary {
   qualifiedName: string;
   beforeName: string | null;
   line?: number | null;
-  side?: "before" | "after" | null;
+  side?: DiffSide | null;
 }
 
 export type ReviewStatus = "unreviewed" | "reviewed" | "updated";
@@ -222,39 +224,24 @@ export interface ImageDiffDetail {
   isShowingSinceLastReview: boolean;
 }
 
-export type CommentStatus = "draft" | "sent" | "resolved";
-
-export interface ReviewComment {
-  id: string;
-  filePath: string;
-  startLine: number | null;
-  endLine: number | null;
-  side: "before" | "after" | null;
-  codeSnippet: string | null;
-  body: string;
-  status: CommentStatus;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface AiStageFile {
+export interface ReviewStageFile {
   path: string;
   note: string | null;
   symbol: string | null;
 }
 
-export interface AiStage {
+export interface ReviewStage {
   id: string;
   title: string;
   description: string;
   order: number;
-  files: AiStageFile[];
+  files: ReviewStageFile[];
 }
 
-export interface AiGroupingResult {
+export interface ReviewContext {
   generatedAt: number;
-  presetName: string;
-  stages: AiStage[];
+  summary: string | null;
+  stages: ReviewStage[];
   scopeKey?: string | null;
 }
 
@@ -269,8 +256,7 @@ export interface ReviewSession {
   targetKey: string;
   reviewedFiles: Record<string, ReviewedFileRecord>;
   manuallyUnreviewedHashes: Record<string, string>;
-  comments: ReviewComment[];
-  aiGrouping: AiGroupingResult | null;
+  reviewContext: ReviewContext | null;
 }
 
 export interface DiffEntriesResponse {
@@ -303,37 +289,10 @@ export interface AutoAcceptRule {
   maxChangedLines: number | null;
 }
 
-export type AiCliPreset = "claude" | "codex" | "antigravity" | "custom";
-export type PromptDelivery = "stdin" | "arg";
-export type AiReasoningEffort = "low" | "medium" | "high" | "xhigh";
-
-export interface AiCliSettings {
-  preset: AiCliPreset;
-  customCommand: string;
-  delivery: PromptDelivery;
-  language: AiLanguagePreference;
-  model?: string | null;
-  effort?: AiReasoningEffort | null;
-  codexModel?: string | null;
-  codexEffort?: AiReasoningEffort | "max" | "ultra" | "persistent" | null;
-  explainModel?: string | null;
-  explainEffort?: AiReasoningEffort | null;
-  codexExplainModel?: string | null;
-  codexExplainEffort?: AiReasoningEffort | "max" | "ultra" | "persistent" | null;
-  includeFullDiff: boolean;
-  autoRunOnLoad: boolean;
-}
-
-export interface AiExplainResult {
-  explanation: string;
-  presetName: string;
-  generatedAt: number;
-}
-
 export interface DiffSearchMatch {
   path: string;
   lineNumber: number;
-  side: "before" | "after";
+  side: DiffSide;
   lineKind: DiffLineKind;
   text: string;
   matchStartCol: number;
@@ -355,7 +314,6 @@ export interface EditorSettings {
 
 export type UiLocale = "ru" | "en";
 export type LanguagePreference = "system" | UiLocale;
-export type AiLanguagePreference = "app" | UiLocale;
 export type ThemeMode = "system" | "light" | "dark";
 export type ViewMode = "unified" | "split";
 
@@ -383,7 +341,6 @@ export interface AppSettings {
   largeFileLineLimit: number;
   largeFileByteLimit: number;
   autoAcceptRules: AutoAcceptRule[];
-  aiCli: AiCliSettings;
   editor: EditorSettings;
   recentRepos: RecentRepo[];
 }
@@ -391,6 +348,14 @@ export interface AppSettings {
 export interface LaunchTarget {
   repoPath: string | null;
   initialRefArg: string | null;
+  contextPath: string | null;
+}
+
+export interface OpenRepoResponse {
+  repoContext: RepoContext;
+  compareSource: CompareSource | null;
+  contextApplied: boolean;
+  contextError: string | null;
 }
 
 export interface CliInstallResult {

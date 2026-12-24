@@ -4,7 +4,7 @@ use omnidiff::{DefinitionKind, Diff, Language, Operation, Preset, Side};
 use similar::{ChangeTag, TextDiff};
 
 use crate::models::{
-    ChangedDefinitionSummary, CommentSide, FileStatus, MechanicalCategory, MechanicalSummary,
+    ChangedDefinitionSummary, DiffSide, FileStatus, MechanicalCategory, MechanicalSummary,
 };
 
 pub fn extract_changed_definitions(diff: &Diff) -> Vec<ChangedDefinitionSummary> {
@@ -15,9 +15,9 @@ pub fn extract_changed_definitions(diff: &Diff) -> Vec<ChangedDefinitionSummary>
         .map(|change| {
             let def = change.definition();
             let side = if change.after().is_some() {
-                CommentSide::After
+                DiffSide::After
             } else {
-                CommentSide::Before
+                DiffSide::Before
             };
             ChangedDefinitionSummary {
                 kind: change.definition_kind().as_str().to_string(),
@@ -852,10 +852,10 @@ mod tests {
         let defs = extract_changed_definitions(&diff);
         let added = defs.iter().find(|d| d.name == "newFn").unwrap();
         assert_eq!(added.line, Some(5));
-        assert_eq!(added.side, Some(CommentSide::After));
+        assert_eq!(added.side, Some(DiffSide::After));
         let removed = defs.iter().find(|d| d.name == "oldFn").unwrap();
         assert_eq!(removed.line, Some(5));
-        assert_eq!(removed.side, Some(CommentSide::Before));
+        assert_eq!(removed.side, Some(DiffSide::Before));
     }
 
     #[test]

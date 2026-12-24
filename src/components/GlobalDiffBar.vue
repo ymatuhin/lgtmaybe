@@ -11,7 +11,6 @@ defineProps<{
   collapseImports: boolean;
   wordWrap: boolean;
   allFilesCollapsed: boolean;
-  hasComments: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -21,7 +20,6 @@ const emit = defineEmits<{
   toggleWordWrap: [];
   toggleCollapseAll: [];
   openDiffSearch: [];
-  clearComments: [];
   resetSession: [];
 }>();
 
@@ -224,16 +222,6 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
         <AppIcon name="more" />
       </button>
       <div :id="moreMenuId" popover="auto" class="more-menu">
-        <button
-          v-if="hasComments"
-          type="button"
-          class="more-menu-item"
-          :popovertarget="moreMenuId"
-          popovertargetaction="hide"
-          @click="emit('clearComments')"
-        >
-          {{ m.diffBar.clearComments }}
-        </button>
         <button
           type="button"
           class="more-menu-item"

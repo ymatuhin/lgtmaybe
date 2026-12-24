@@ -18,7 +18,6 @@ const props = defineProps<{
   compareSource: CompareSource;
   commits: CommitEntry[];
   refs: GitRefEntry[];
-  draftCommentCount: number;
   isLoading: boolean;
   loadingLabel: string | null;
   leftPanelOpen: boolean;
@@ -31,7 +30,6 @@ const emit = defineEmits<{
   switchBranch: [payload: { branch: string; isRemote: boolean }];
   browseRepo: [];
   changeSource: [source: CompareSource];
-  openPromptExport: [];
   toggleLeftPanel: [];
   toggleRightPanel: [];
   refresh: [];
@@ -357,18 +355,6 @@ const branchItems = computed(() => {
       </button>
 
       <button
-        v-if="draftCommentCount > 0"
-        type="button"
-        class="btn-primary"
-        @click="emit('openPromptExport')"
-      >
-        {{ m.header.copyPrompt }}
-        <span class="count-chip tabular">
-          {{ draftCommentCount }}
-        </span>
-      </button>
-
-      <button
         type="button"
         class="icon-btn"
         :aria-label="m.header.rightPanelAria"
@@ -482,18 +468,6 @@ const branchItems = computed(() => {
   width: 28px;
   padding: 0;
   justify-content: center;
-}
-
-.count-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-  font-size: 11px;
 }
 
 .is-spinning {

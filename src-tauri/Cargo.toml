@@ -1,6 +1,6 @@
 [package]
 name = "lgtmaybe"
-version = "0.0.6"
+version = "0.0.7"
 description = "Local desktop code review tool for AI agent diffs"
 authors = ["lgtmaybe contributors"]
 license = "AGPL-3.0-only"
@@ -29,7 +29,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 urlencoding = "2"
 
 [dev-dependencies]

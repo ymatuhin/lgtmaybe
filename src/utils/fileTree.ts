@@ -38,12 +38,11 @@ export interface VisibleTreeRow {
   entry?: DiffFileEntry;
 }
 
-export type FileFilter = "all" | "unreviewed" | "updated" | "commented";
+export type FileFilter = "all" | "unreviewed" | "updated";
 
 export interface FileTreeFilterOptions {
   query: string;
   filter?: FileFilter;
-  commentedPaths?: Set<string>;
 }
 
 export function matchesFileSearch(
@@ -61,7 +60,6 @@ export function matchesFileSearch(
 export function matchesFileFilter(
   entry: DiffFileEntry,
   filter: FileFilter,
-  commentedPaths?: Set<string>,
 ): boolean {
   switch (filter) {
     case "all":
@@ -70,8 +68,6 @@ export function matchesFileFilter(
       return entry.reviewStatus !== "reviewed";
     case "updated":
       return entry.reviewStatus === "updated";
-    case "commented":
-      return commentedPaths?.has(entry.path) ?? false;
   }
 }
 
@@ -156,9 +152,7 @@ export function buildCompressedFileTree(
       continue;
     }
 
-    if (
-      !matchesFileFilter(entry, options.filter ?? "all", options.commentedPaths)
-    ) {
+    if (!matchesFileFilter(entry, options.filter ?? "all")) {
       continue;
     }
     mainFiles.push(entry);

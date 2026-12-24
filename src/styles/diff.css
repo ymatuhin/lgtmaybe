@@ -153,7 +153,6 @@
 
 .diff-rows-flow[data-selecting-side="before"] .diff-split-column[data-side="after"],
 .diff-rows-flow[data-selecting-side="after"] .diff-split-column[data-side="before"],
-.diff-rows-flow[data-selecting-code] .comment-thread,
 .diff-rows-flow.is-split[data-selecting-code] > .diff-flow-row {
   -webkit-user-select: none;
   user-select: none;
@@ -268,7 +267,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
-  min-height: calc(var(--font-code-size) * var(--font-code-line-height));
+  /* Avoid min-height here: WebKit caches grid row heights across resizes when a grid item sets min-height.
+     Row height is enforced by .diff-lineno/.diff-marker and align-self: stretch. */
   align-self: stretch;
   cursor: text;
 }

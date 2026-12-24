@@ -15,7 +15,7 @@ function createActions(): KeyboardActions {
     prevHunk: vi.fn(),
     nextUnreviewed: vi.fn(),
     toggleReviewed: vi.fn(),
-    openComment: vi.fn(),
+    copyLocation: vi.fn(),
     toggleViewMode: vi.fn(),
     openQuickSearch: vi.fn(),
     openDiffSearch: vi.fn(),
