@@ -40,8 +40,9 @@ use crate::models::{
     AppSettings, CliInstallResult, CommitEntry, CompareSource, ContextExpansion, DiffEngineMode,
     DiffEntriesResponse, DiffFileEntry, DiffSearchResponse, DiffSummariesEnrichedPayload,
     EditorPreset, EditorSettings, EntryAstSummaryUpdate, FileDiffDetail, GitRefEntry,
-    ImageDiffDetail, LanguagePreference, LaunchTarget, OpenRepoResponse, RecentRepo, RepoContext,
-    ReviewContext, ReviewSession, ReviewedFileRecord, UiLocale, clamp_ui_zoom_percent,
+    ImageDiffDetail, LanguagePreference, LaunchTarget, OpenRepoResponse, OpenTabPayload,
+    RecentRepo, RepoContext, ReviewContext, ReviewSession, ReviewedFileRecord, UiLocale,
+    clamp_ui_zoom_percent,
 };
 use crate::review_context::load_review_context_file;
 use crate::storage::{Storage, now_unix_secs, repo_exists, sha256_hex};
@@ -363,6 +364,20 @@ fn settings_menu_label(locale: UiLocale) -> &'static str {
     }
 }
 
+fn new_tab_menu_label(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ru => "Новая вкладка",
+        UiLocale::En => "New Tab",
+    }
+}
+
+fn close_tab_menu_label(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ru => "Закрыть вкладку",
+        UiLocale::En => "Close Tab",
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn update_about_menu_item(
     app: &AppHandle,
@@ -395,13 +410,18 @@ fn update_menu_locale(app: &AppHandle, locale: UiLocale) {
         return;
     };
     for kind in items {
-        if let MenuItemKind::Submenu(submenu) = kind
-            && let Some(MenuItemKind::MenuItem(item)) = submenu.get(MENU_OPEN_SETTINGS_ID)
-        {
-            let _ = item.set_text(settings_menu_label(locale));
-            #[cfg(target_os = "macos")]
-            let _ = update_about_menu_item(app, &submenu, locale);
-            break;
+        if let MenuItemKind::Submenu(submenu) = kind {
+            if let Some(MenuItemKind::MenuItem(item)) = submenu.get(MENU_OPEN_SETTINGS_ID) {
+                let _ = item.set_text(settings_menu_label(locale));
+                #[cfg(target_os = "macos")]
+                let _ = update_about_menu_item(app, &submenu, locale);
+            }
+            if let Some(MenuItemKind::MenuItem(item)) = submenu.get(MENU_NEW_TAB_ID) {
+                let _ = item.set_text(new_tab_menu_label(locale));
+            }
+            if let Some(MenuItemKind::MenuItem(item)) = submenu.get(MENU_CLOSE_TAB_ID) {
+                let _ = item.set_text(close_tab_menu_label(locale));
+            }
         }
     }
 }
@@ -1307,23 +1327,55 @@ fn install_cli_command() -> Result<CliInstallResult, String> {
 }
 
 const MENU_OPEN_SETTINGS_ID: &str = "open-settings";
+const MENU_NEW_TAB_ID: &str = "new-tab";
+const MENU_CLOSE_TAB_ID: &str = "close-tab";
 
 fn build_app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::default(app)?;
+    let locale = detect_env_locale();
     let settings_item = MenuItem::with_id(
         app,
         MENU_OPEN_SETTINGS_ID,
-        settings_menu_label(detect_env_locale()),
+        settings_menu_label(locale),
         true,
         Some("CmdOrCtrl+,"),
+    )?;
+    let new_tab_item = MenuItem::with_id(
+        app,
+        MENU_NEW_TAB_ID,
+        new_tab_menu_label(locale),
+        true,
+        Some("CmdOrCtrl+T"),
+    )?;
+    let close_tab_item = MenuItem::with_id(
+        app,
+        MENU_CLOSE_TAB_ID,
+        close_tab_menu_label(locale),
+        true,
+        Some("CmdOrCtrl+W"),
     )?;
 
     #[cfg(target_os = "macos")]
     {
-        if let Some(MenuItemKind::Submenu(app_submenu)) = menu.items()?.into_iter().next() {
+        let top_items = menu.items()?;
+        if let Some(MenuItemKind::Submenu(app_submenu)) = top_items.first() {
             let separator = PredefinedMenuItem::separator(app)?;
             let insert_pos = app_submenu.items()?.len().min(2);
             app_submenu.insert_items(&[&settings_item, &separator], insert_pos)?;
+        }
+        // Replace default Close Window (Cmd+W) in File submenu with New Tab / Close Tab
+        if let Some(MenuItemKind::Submenu(file_submenu)) = top_items.get(1) {
+            if let Ok(file_items) = file_submenu.items() {
+                for (idx, item) in file_items.iter().enumerate() {
+                    if let MenuItemKind::Predefined(pre) = item
+                        && pre.text().ok().as_deref() == Some("Close Window")
+                    {
+                        let _ = file_submenu.remove_at(idx);
+                        break;
+                    }
+                }
+            }
+            let _ = file_submenu.insert_items(&[&new_tab_item, &close_tab_item], 0);
         }
     }
 
@@ -1332,13 +1384,102 @@ fn build_app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R
         if let Some(MenuItemKind::Submenu(first_submenu)) = menu.items()?.into_iter().next() {
             let separator = PredefinedMenuItem::separator(app)?;
             #[cfg(target_os = "windows")]
-            first_submenu.insert_items(&[&settings_item, &separator], 0)?;
+            first_submenu.insert_items(
+                &[&new_tab_item, &close_tab_item, &settings_item, &separator],
+                0,
+            )?;
             #[cfg(not(target_os = "windows"))]
-            first_submenu.append_items(&[&separator, &settings_item])?;
+            first_submenu.append_items(
+                &[&separator, &new_tab_item, &close_tab_item, &settings_item],
+            )?;
         }
     }
 
     Ok(menu)
+}
+
+fn find_target_window(app: &AppHandle) -> Option<WebviewWindow> {
+    let windows = app.webview_windows();
+    windows
+        .values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| windows.get("main"))
+        .or_else(|| windows.values().next())
+        .cloned()
+}
+
+fn prepare_open_tab_payload(storage: &Storage, target: LaunchTarget) -> OpenTabPayload {
+    let Some(raw_path) = target.repo_path else {
+        return OpenTabPayload {
+            repo_path: None,
+            display_name: None,
+            current_branch: None,
+            compare_source: None,
+            initial_ref_arg: target.initial_ref_arg,
+            context_applied: false,
+            context_error: None,
+        };
+    };
+
+    let Ok(root) = resolve_repo_root(Path::new(&raw_path)) else {
+        return OpenTabPayload {
+            repo_path: Some(raw_path),
+            display_name: None,
+            current_branch: None,
+            compare_source: None,
+            initial_ref_arg: target.initial_ref_arg,
+            context_applied: false,
+            context_error: None,
+        };
+    };
+
+    let root_str = root.to_string_lossy().to_string();
+    let name = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| root_str.clone());
+    let settings = storage.record_recent_repo(&root_str, &name);
+    let repo_ctx = get_repo_context(&root, &settings.recent_repos).ok();
+    let parsed_source = target
+        .initial_ref_arg
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|r| parse_cli_ref(&root, r).ok());
+
+    let mut context_applied = false;
+    let mut context_error = None;
+    if let Some(ctx_file) = target
+        .context_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let effective_source = parsed_source
+            .clone()
+            .unwrap_or(CompareSource::Uncommitted);
+        match import_review_context_file(
+            storage,
+            &root,
+            &root_str,
+            &effective_source,
+            Path::new(ctx_file),
+        ) {
+            Ok(()) => context_applied = true,
+            Err(err) => context_error = Some(err),
+        }
+    }
+
+    OpenTabPayload {
+        repo_path: Some(root_str),
+        display_name: repo_ctx
+            .as_ref()
+            .map(|c| c.display_name.clone())
+            .or(Some(name)),
+        current_branch: repo_ctx.map(|c| c.current_branch),
+        compare_source: parsed_source,
+        initial_ref_arg: target.initial_ref_arg,
+        context_applied,
+        context_error,
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1350,18 +1491,14 @@ pub fn run() {
     tauri::Builder::default()
         .menu(build_app_menu)
         .on_menu_event(|app, event| {
-            if event.id() == MENU_OPEN_SETTINGS_ID {
-                let windows = app.webview_windows();
-                let target = windows
-                    .values()
-                    .find(|w| w.is_focused().unwrap_or(false))
-                    .or_else(|| windows.get("main"))
-                    .or_else(|| windows.values().next())
-                    .cloned();
-                if let Some(window) = target {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                    let _ = app.emit_to(window.label(), MENU_OPEN_SETTINGS_ID, ());
+            let id = event.id().as_ref();
+            if id == MENU_OPEN_SETTINGS_ID || id == MENU_NEW_TAB_ID || id == MENU_CLOSE_TAB_ID {
+                if let Some(window) = find_target_window(app) {
+                    if id == MENU_OPEN_SETTINGS_ID {
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                    let _ = app.emit_to(window.label(), id, ());
                 }
             }
         })
@@ -1369,6 +1506,22 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let target = parse_launch_args(&args, Some(Path::new(&cwd)));
+            if let Some(window) = find_target_window(app) {
+                if target.repo_path.is_none() {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    return;
+                }
+                let app_handle = app.clone();
+                let window_label = window.label().to_string();
+                let storage = app.state::<AppState>().storage.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let payload = prepare_open_tab_payload(&storage, target);
+                    let _ = app_handle.emit_to(&window_label, "open-tab", payload);
+                });
+                return;
+            }
+
             let state = app.state::<AppState>();
             let id = state.window_counter.fetch_add(1, Ordering::SeqCst);
             let label = format!("repo-{id}");

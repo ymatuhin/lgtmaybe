@@ -3,9 +3,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import {
+  closeCurrentWindow,
   confirmDestructiveAction,
   isMacOsTauri,
+  listenCloseTab,
+  listenNewTab,
   listenOpenSettings,
+  listenOpenTab,
   watchWindowFullscreen,
 } from "./api/tauri";
 
@@ -21,6 +25,7 @@ import MarkdownDiffView from "./components/MarkdownDiffView.vue";
 import QuickSearchDialog from "./components/QuickSearchDialog.vue";
 import ReviewContextPanel from "./components/ReviewContextPanel.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
+import TabBar from "./components/TabBar.vue";
 import { useKeyboardNavigation } from "./composables/useKeyboardNavigation";
 import { useResizablePane } from "./composables/useResizablePane";
 import {
@@ -28,18 +33,25 @@ import {
   PANEL_WIDTH_BOUNDS,
   useReviewWorkspace,
 } from "./composables/useReviewWorkspace";
+import {
+  type TabUiSnapshot,
+  type WorkspaceTab,
+  useWorkspaceTabs,
+} from "./composables/useWorkspaceTabs";
 import { useI18n } from "./i18n";
 import type {
   ChangedDefinitionSummary,
   DiffFileEntry,
   DiffSearchMatch,
   DiffSide,
+  OpenTabPayload,
 } from "./types/ipc";
 import { groupReplacements } from "./utils/changeBadges";
 import { buildCompressedFileTree, flattenTreeEntries } from "./utils/fileTree";
 import { pickDefaultBaseRef } from "./utils/gitRefs";
 
 const workspace = useReviewWorkspace();
+const tabState = useWorkspaceTabs();
 const { m } = useI18n();
 
 const leftPane = useResizablePane({
@@ -974,6 +986,119 @@ function openSettingsDialog() {
   settingsOpen.value = true;
 }
 
+let tabSwitchSeq = 0;
+
+function captureTabSnapshot(): TabUiSnapshot {
+  return {
+    selectedFilePath: workspace.selectedFilePath.value,
+    selectedStageId: workspace.selectedStageId.value,
+    scrollTop: feedScrollRef.value?.scrollTop ?? 0,
+    collapsedFilePaths: [...collapsedFilePaths.value],
+    fileFilter: workspace.fileFilter.value,
+    searchQuery: workspace.searchQuery.value,
+  };
+}
+
+async function loadTabIntoWorkspace(tab: WorkspaceTab) {
+  const seq = ++tabSwitchSeq;
+  const savedSnapshot = tab.snapshot;
+  if (!tab.repoPath) {
+    workspace.clearRepo();
+    return;
+  }
+
+  const openReviewPanel = tab.openReviewPanelOnActivate;
+  const pendingRefArg = tab.pendingRefArg;
+  tab.pendingRefArg = null;
+  tab.openReviewPanelOnActivate = false;
+
+  await workspace.openRepo(tab.repoPath, pendingRefArg, null, {
+    compareSource: pendingRefArg ? null : tab.compareSource,
+    openReviewPanel,
+  });
+  if (seq !== tabSwitchSeq || tabState.activeTabId.value !== tab.id) return;
+
+  if (savedSnapshot) {
+    workspace.fileFilter.value = savedSnapshot.fileFilter;
+    workspace.searchQuery.value = savedSnapshot.searchQuery;
+    if (savedSnapshot.selectedStageId) {
+      workspace.selectStage(savedSnapshot.selectedStageId);
+    }
+    collapsedFilePaths.value = new Set(savedSnapshot.collapsedFilePaths);
+    if (
+      savedSnapshot.selectedFilePath &&
+      workspace.entries.value.some(
+        (e) => e.path === savedSnapshot.selectedFilePath,
+      )
+    ) {
+      workspace.selectedFilePath.value = savedSnapshot.selectedFilePath;
+    }
+    await nextTick();
+    if (seq !== tabSwitchSeq || tabState.activeTabId.value !== tab.id) return;
+    if (feedScrollRef.value && savedSnapshot.scrollTop > 0) {
+      feedScrollRef.value.scrollTop = savedSnapshot.scrollTop;
+    }
+  }
+}
+
+function handleNewTab() {
+  tabSwitchSeq += 1;
+  tabState.createTab(captureTabSnapshot());
+  workspace.clearRepo();
+}
+
+function handleSelectTab(tabId: string) {
+  const next = tabState.activateTab(tabId, captureTabSnapshot());
+  if (next) {
+    void loadTabIntoWorkspace(next);
+  }
+}
+
+function handleSelectTabIndex(index: number) {
+  const effectiveIndex =
+    index === 8 ? tabState.tabs.value.length - 1 : index;
+  const next = tabState.activateTabByIndex(effectiveIndex, captureTabSnapshot());
+  if (next) {
+    void loadTabIntoWorkspace(next);
+  }
+}
+
+function handleRelativeTab(delta: 1 | -1) {
+  const next = tabState.activateRelativeTab(delta, captureTabSnapshot());
+  if (next) {
+    void loadTabIntoWorkspace(next);
+  }
+}
+
+function handleCloseTab(tabId: string) {
+  const result = tabState.closeTab(tabId);
+  if (result.closedLast) {
+    void closeCurrentWindow();
+    return;
+  }
+  if (result.nextActive) {
+    void loadTabIntoWorkspace(result.nextActive);
+  }
+}
+
+function handleIncomingOpenTab(payload: OpenTabPayload) {
+  const outcome = tabState.receiveIncomingLaunch(payload);
+  if (outcome.kind === "load-active") {
+    void loadTabIntoWorkspace(outcome.tab).then(() => {
+      if (outcome.contextError) {
+        workspace.notify(m.value.workspace.contextLoadError(outcome.contextError));
+      }
+    });
+  }
+}
+
+watch(
+  [() => workspace.repoContext.value, () => workspace.compareSource.value],
+  ([ctx, source]) => {
+    tabState.syncActiveFromWorkspace(ctx, source);
+  },
+);
+
 useKeyboardNavigation({
   nextFile: () => selectRelativeFile(1),
   prevFile: () => selectRelativeFile(-1),
@@ -1028,6 +1153,11 @@ useKeyboardNavigation({
   resetZoom: () => {
     void workspace.setUiZoom(100);
   },
+  newTab: handleNewTab,
+  closeTab: () => handleCloseTab(tabState.activeTabId.value),
+  selectTabIndex: handleSelectTabIndex,
+  nextTab: () => handleRelativeTab(1),
+  prevTab: () => handleRelativeTab(-1),
 });
 
 function onWindowKeyDownForScroll(event: KeyboardEvent) {
@@ -1045,6 +1175,9 @@ function onWindowKeyDownForScroll(event: KeyboardEvent) {
 
 let isUnmounted = false;
 let unlistenOpenSettings: UnlistenFn | null = null;
+let unlistenOpenTab: UnlistenFn | null = null;
+let unlistenNewTab: UnlistenFn | null = null;
+let unlistenCloseTab: UnlistenFn | null = null;
 let unlistenWindowFullscreen: UnlistenFn | null = null;
 const hasOverlayTitlebar = ref(isMacOsTauri());
 
@@ -1056,6 +1189,39 @@ onMounted(() => {
         unlisten();
       } else {
         unlistenOpenSettings = unlisten;
+      }
+    })
+    .catch(() => {
+      // Non-Tauri preview
+    });
+  void listenOpenTab(handleIncomingOpenTab)
+    .then((unlisten) => {
+      if (isUnmounted) {
+        unlisten();
+      } else {
+        unlistenOpenTab = unlisten;
+      }
+    })
+    .catch(() => {
+      // Non-Tauri preview
+    });
+  void listenNewTab(handleNewTab)
+    .then((unlisten) => {
+      if (isUnmounted) {
+        unlisten();
+      } else {
+        unlistenNewTab = unlisten;
+      }
+    })
+    .catch(() => {
+      // Non-Tauri preview
+    });
+  void listenCloseTab(() => handleCloseTab(tabState.activeTabId.value))
+    .then((unlisten) => {
+      if (isUnmounted) {
+        unlisten();
+      } else {
+        unlistenCloseTab = unlisten;
       }
     })
     .catch(() => {
@@ -1083,6 +1249,12 @@ onUnmounted(() => {
   isUnmounted = true;
   unlistenOpenSettings?.();
   unlistenOpenSettings = null;
+  unlistenOpenTab?.();
+  unlistenOpenTab = null;
+  unlistenNewTab?.();
+  unlistenNewTab = null;
+  unlistenCloseTab?.();
+  unlistenCloseTab = null;
   unlistenWindowFullscreen?.();
   unlistenWindowFullscreen = null;
   window.removeEventListener("keydown", onWindowKeyDownForScroll);
@@ -1096,8 +1268,17 @@ onUnmounted(() => {
 
 <template>
   <div class="app-shell">
-    <AppHeader
+    <TabBar
+      :tabs="tabState.tabs.value"
+      :active-tab-id="tabState.activeTabId.value"
       :overlay-titlebar="hasOverlayTitlebar"
+      @select="handleSelectTab($event)"
+      @close="handleCloseTab($event)"
+      @new-tab="handleNewTab()"
+    />
+
+    <AppHeader
+      v-if="workspace.repoContext.value"
       :repo-context="workspace.repoContext.value"
       :compare-source="workspace.compareSource.value"
       :commits="workspace.commits.value"
@@ -1631,6 +1812,10 @@ onUnmounted(() => {
 
 .diff-file-section.is-active-file {
   --file-border: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+
+.diff-file-section:hover :deep(.hover-actions) {
+  display: inline-flex;
 }
 
 .diff-file-section.is-collapsed-file {

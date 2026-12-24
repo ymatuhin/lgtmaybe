@@ -89,6 +89,15 @@ export const enMessages: Messages = {
     hideRightPanel: "Hide right panel",
     showRightPanel: "Show right panel",
   },
+  tabs: {
+    tablistAria: "Open tabs",
+    newTab: "New tab",
+    newTabTitle: "New tab (⌘T)",
+    closeTab: "Close tab",
+    closeTabAria: (title: string) => `Close tab “${title}”`,
+    untitledTab: "New tab",
+    updatedBadgeTitle: "Updated by agent",
+  },
   diffBar: {
     toolbarAria: "Global diff view settings",
     viewModeAria: "View mode",

@@ -22,7 +22,6 @@ const props = defineProps<{
   loadingLabel: string | null;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
-  overlayTitlebar?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -212,7 +211,6 @@ const branchItems = computed(() => {
 <template>
   <header
     class="app-header"
-    :class="{ 'has-overlay-titlebar': overlayTitlebar }"
     data-tauri-drag-region="deep"
   >
     <div class="header-left">
@@ -260,9 +258,6 @@ const branchItems = computed(() => {
           <AppIcon name="branch" small />
         </HeaderPicker>
       </template>
-      <button v-else type="button" class="btn-subtle" @click="emit('browseRepo')">
-        {{ m.header.openRepo }}
-      </button>
     </div>
 
     <div v-if="repoContext" class="header-center">
@@ -380,17 +375,6 @@ const branchItems = computed(() => {
   border-bottom: 1px solid var(--border-subtle);
   user-select: none;
   flex-shrink: 0;
-}
-
-.app-header.has-overlay-titlebar {
-  min-height: calc(44px / var(--ui-zoom));
-  /* Keep single-row height pinned to the 44pt native titlebar up to 150% zoom. */
-  padding-block: clamp(
-    0px,
-    calc((44px / var(--ui-zoom) - 30px) / 2),
-    calc(6px / var(--ui-zoom))
-  );
-  padding-left: calc(92px / var(--ui-zoom));
 }
 
 .header-left,

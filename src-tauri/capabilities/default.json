@@ -5,6 +5,7 @@
   "windows": ["main", "repo-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-close",
     "core:window:allow-start-dragging",
     "dialog:default",
     "clipboard-manager:allow-write-text",

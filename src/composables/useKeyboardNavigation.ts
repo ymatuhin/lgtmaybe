@@ -16,6 +16,11 @@ export interface KeyboardActions {
   zoomIn: () => void;
   zoomOut: () => void;
   resetZoom: () => void;
+  newTab?: () => void;
+  closeTab?: () => void;
+  selectTabIndex?: (index: number) => void;
+  nextTab?: () => void;
+  prevTab?: () => void;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -67,6 +72,93 @@ export function useKeyboardNavigation(actions: KeyboardActions): void {
     ) {
       event.preventDefault();
       actions.openSettings();
+      return;
+    }
+
+    // Cmd/Ctrl + T opens a new tab
+    if (
+      hasMetaOrCtrl &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !document.querySelector("dialog[open]") &&
+      (event.code === "KeyT" || event.key.toLowerCase() === "t")
+    ) {
+      if (actions.newTab) {
+        event.preventDefault();
+        actions.newTab();
+      }
+      return;
+    }
+
+    // Cmd/Ctrl + W closes the current tab (or window if last tab)
+    if (
+      hasMetaOrCtrl &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !document.querySelector("dialog[open]") &&
+      (event.code === "KeyW" || event.key.toLowerCase() === "w")
+    ) {
+      if (actions.closeTab) {
+        event.preventDefault();
+        actions.closeTab();
+      }
+      return;
+    }
+
+    // Ctrl + Tab / Ctrl + Shift + Tab switches tabs
+    if (
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !document.querySelector("dialog[open]") &&
+      event.key === "Tab"
+    ) {
+      if (event.shiftKey ? actions.prevTab : actions.nextTab) {
+        event.preventDefault();
+        if (event.shiftKey) {
+          actions.prevTab?.();
+        } else {
+          actions.nextTab?.();
+        }
+      }
+      return;
+    }
+
+    // Cmd/Ctrl + Shift + [ / ] switches tabs
+    if (
+      hasMetaOrCtrl &&
+      event.shiftKey &&
+      !event.altKey &&
+      !document.querySelector("dialog[open]")
+    ) {
+      if (event.code === "BracketLeft") {
+        if (actions.prevTab) {
+          event.preventDefault();
+          actions.prevTab();
+        }
+        return;
+      }
+      if (event.code === "BracketRight") {
+        if (actions.nextTab) {
+          event.preventDefault();
+          actions.nextTab();
+        }
+        return;
+      }
+    }
+
+    // Cmd/Ctrl + 1..9 activates tab by position (9 = last tab)
+    if (
+      hasMetaOrCtrl &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !document.querySelector("dialog[open]") &&
+      /^Digit[1-9]$/.test(event.code)
+    ) {
+      if (actions.selectTabIndex) {
+        event.preventDefault();
+        actions.selectTabIndex(Number(event.code.slice(5)) - 1);
+      }
       return;
     }
 

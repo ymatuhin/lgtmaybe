@@ -20,6 +20,7 @@ import type {
   ImageDiffDetail,
   LaunchTarget,
   OpenRepoResponse,
+  OpenTabPayload,
   RecentRepo,
   RepoContext,
   ReviewSession,
@@ -284,6 +285,35 @@ export async function listenOpenSettings(
   return getCurrentWebviewWindow().listen("open-settings", () => {
     handler();
   });
+}
+
+export async function listenOpenTab(
+  handler: (payload: OpenTabPayload) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWebviewWindow().listen<OpenTabPayload>("open-tab", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenNewTab(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return getCurrentWebviewWindow().listen("new-tab", () => {
+    handler();
+  });
+}
+
+export async function listenCloseTab(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return getCurrentWebviewWindow().listen("close-tab", () => {
+    handler();
+  });
+}
+
+export async function closeCurrentWindow(): Promise<void> {
+  if (!isTauri()) return;
+  await getCurrentWebviewWindow().close();
 }
 
 export function formatError(err: unknown): string {

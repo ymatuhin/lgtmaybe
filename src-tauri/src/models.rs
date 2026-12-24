@@ -685,6 +685,18 @@ pub struct LaunchTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OpenTabPayload {
+    pub repo_path: Option<String>,
+    pub display_name: Option<String>,
+    pub current_branch: Option<String>,
+    pub compare_source: Option<CompareSource>,
+    pub initial_ref_arg: Option<String>,
+    pub context_applied: bool,
+    pub context_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenRepoResponse {
     pub repo_context: RepoContext,
     pub compare_source: Option<CompareSource>,

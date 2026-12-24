@@ -19,6 +19,7 @@ const paths = {
   copy: "M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2ZM5 16q-2 0-2-2V5q0-2 2-2h9q2 0 2 2",
   external: "M10 4H5q-2 0-2 2v13q0 2 2 2h13q2 0 2-2v-5M14 3h7v7M21 3l-10 10",
   close: "M5 5l14 14M19 5 5 19",
+  plus: "M12 5v14M5 12h14",
   up: "M12 21V3m-7 7 7-7 7 7",
   down: "M12 3v18m-7-7 7 7 7-7",
   check: "m4 12 5 5L20 6",

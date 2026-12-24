@@ -352,6 +352,16 @@ export interface LaunchTarget {
   contextPath: string | null;
 }
 
+export interface OpenTabPayload {
+  repoPath: string | null;
+  displayName: string | null;
+  currentBranch: string | null;
+  compareSource: CompareSource | null;
+  initialRefArg: string | null;
+  contextApplied: boolean;
+  contextError: string | null;
+}
+
 export interface OpenRepoResponse {
   repoContext: RepoContext;
   compareSource: CompareSource | null;

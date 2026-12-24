@@ -816,6 +816,10 @@ export function useReviewWorkspace() {
     path: string,
     refArg?: string | null,
     contextPath?: string | null,
+    options?: {
+      compareSource?: CompareSource | null;
+      openReviewPanel?: boolean;
+    },
   ) {
     const repoName = path.replace(/\/+$/, "").split("/").pop() || path;
     const msg = getMessages().workspace;
@@ -825,11 +829,13 @@ export function useReviewWorkspace() {
         const res = await invokeOpenRepo(path, refArg, contextPath);
         return {
           ctx: res.repoContext,
-          nextSource: res.compareSource ?? { kind: "uncommitted" },
+          nextSource:
+            options?.compareSource ??
+            res.compareSource ?? { kind: "uncommitted" },
           scanLabel: getMessages().workspace.scanningChanges(
             res.repoContext.displayName,
           ),
-          openReviewPanel: res.contextApplied,
+          openReviewPanel: res.contextApplied || Boolean(options?.openReviewPanel),
           warningMessage: res.contextError
             ? getMessages().workspace.contextLoadError(res.contextError)
             : null,
@@ -840,6 +846,27 @@ export function useReviewWorkspace() {
         void refreshRecentRepos();
       },
     });
+  }
+
+  function clearRepo() {
+    if (refreshDebounceTimer) {
+      clearTimeout(refreshDebounceTimer);
+      refreshDebounceTimer = null;
+    }
+    repoSwitchSeq += 1;
+    contextLoadingSeq += 1;
+    entriesRequestSeq += 1;
+    repoContextSeq += 1;
+    refsRequestSeq += 1;
+    repoContext.value = null;
+    compareSource.value = { kind: "uncommitted" };
+    commits.value = [];
+    refs.value = [];
+    isRightPanelOpen.value = false;
+    loadingContextLabel.value = null;
+    isLoadingEntries.value = false;
+    resetDiffState();
+    void refreshRecentRepos();
   }
 
   async function switchBranch(branch: string, isRemote = false) {
@@ -1587,6 +1614,7 @@ export function useReviewWorkspace() {
     init,
     dispose,
     openRepo,
+    clearRepo,
     switchBranch,
     browseAndOpenRepo,
     setCompareSource,

@@ -29,10 +29,17 @@ const apiMocks = vi.hoisted(() => ({
   copyTextToClipboard: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
+  closeCurrentWindow: vi.fn(),
 }));
 
 let openSettingsHandler: (() => void) | null = null;
 const unlistenOpenSettings = vi.fn();
+let openTabHandler: ((payload: import("./types/ipc").OpenTabPayload) => void) | null = null;
+const unlistenOpenTab = vi.fn();
+let newTabHandler: (() => void) | null = null;
+const unlistenNewTab = vi.fn();
+let closeTabHandler: (() => void) | null = null;
+const unlistenCloseTab = vi.fn();
 let macOsTauri = false;
 let fullscreenHandler: ((isFullscreen: boolean) => void) | null = null;
 const unlistenWindowFullscreen = vi.fn();
@@ -62,6 +69,21 @@ vi.mock("./api/tauri", async (importOriginal) => {
       openSettingsHandler = handler;
       return unlistenOpenSettings;
     }),
+    listenOpenTab: vi.fn(
+      async (handler: (payload: import("./types/ipc").OpenTabPayload) => void) => {
+        openTabHandler = handler;
+        return unlistenOpenTab;
+      },
+    ),
+    listenNewTab: vi.fn(async (handler: () => void) => {
+      newTabHandler = handler;
+      return unlistenNewTab;
+    }),
+    listenCloseTab: vi.fn(async (handler: () => void) => {
+      closeTabHandler = handler;
+      return unlistenCloseTab;
+    }),
+    closeCurrentWindow: apiMocks.closeCurrentWindow,
     watchWindowFullscreen: vi.fn(
       async (handler: (isFullscreen: boolean) => void) => {
         fullscreenHandler = handler;
@@ -306,17 +328,18 @@ describe("App mount", () => {
     }
   });
 
-  it("mounts without settings button in header and opens settings on menubar event", async () => {
+  it("mounts with tab bar on welcome screen and opens settings on menubar event", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const app = createApp(App);
     app.mount(container);
 
     try {
-      const header = container.querySelector(".app-header");
-      expect(header).not.toBeNull();
-      expect(header?.classList.contains("has-overlay-titlebar")).toBe(false);
-      expect(header?.textContent).not.toContain("Настройки");
+      const tabBar = container.querySelector(".tab-bar");
+      expect(tabBar).not.toBeNull();
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(false);
+      expect(container.querySelectorAll(".tab-item")).toHaveLength(1);
+      expect(container.querySelector(".app-header")).toBeNull();
       expect(container.querySelector(".welcome-screen")).not.toBeNull();
 
       await nextTick();
@@ -348,19 +371,19 @@ describe("App mount", () => {
     app.mount(container);
 
     try {
-      const header = container.querySelector(".app-header");
-      expect(header?.classList.contains("has-overlay-titlebar")).toBe(true);
+      const tabBar = container.querySelector(".tab-bar");
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(true);
 
       await nextTick();
       expect(fullscreenHandler).not.toBeNull();
 
       fullscreenHandler?.(true);
       await nextTick();
-      expect(header?.classList.contains("has-overlay-titlebar")).toBe(false);
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(false);
 
       fullscreenHandler?.(false);
       await nextTick();
-      expect(header?.classList.contains("has-overlay-titlebar")).toBe(true);
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(true);
     } finally {
       app.unmount();
       container.remove();
@@ -1094,6 +1117,58 @@ describe("App stages switcher and stage advancement", () => {
         );
       });
     } finally {
+      unmount();
+    }
+  });
+
+  it("keeps tab bar and overlay titlebar visible across single and multiple tabs", async () => {
+    macOsTauri = true;
+    const { container, unmount } = await mountAppWithFiles([makeEntry("src/a.ts")]);
+    try {
+      const tabBar = container.querySelector(".tab-bar");
+      expect(tabBar).not.toBeNull();
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(true);
+      expect(container.querySelectorAll(".tab-item")).toHaveLength(1);
+      expect(
+        container.querySelector(".app-header")?.classList.contains("has-overlay-titlebar"),
+      ).toBe(false);
+
+      openTabHandler?.({
+        repoPath: "/repo/other",
+        displayName: "other",
+        currentBranch: "feat/bg",
+        compareSource: null,
+        initialRefArg: null,
+        contextApplied: true,
+        contextError: null,
+      });
+      await nextTick();
+
+      expect(container.querySelector(".tab-bar")).toBe(tabBar);
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(true);
+
+      const tabItems = container.querySelectorAll(".tab-item");
+      expect(tabItems.length).toBe(2);
+      expect(tabItems[0].classList.contains("is-active")).toBe(true);
+      expect(tabItems[1].querySelector(".tab-update-dot")).not.toBeNull();
+
+      // Closing the background tab keeps the tab bar and overlay titlebar visible
+      tabItems[1].querySelector<HTMLButtonElement>(".tab-close-btn")?.click();
+      await nextTick();
+      expect(container.querySelector(".tab-bar")).toBe(tabBar);
+      expect(tabBar?.classList.contains("has-overlay-titlebar")).toBe(true);
+      expect(container.querySelectorAll(".tab-item")).toHaveLength(1);
+
+      // Menu events for new-tab / close-tab work too
+      newTabHandler?.();
+      await nextTick();
+      expect(container.querySelectorAll(".tab-item")).toHaveLength(2);
+      closeTabHandler?.();
+      await nextTick();
+      expect(container.querySelector(".tab-bar")).toBe(tabBar);
+      expect(container.querySelectorAll(".tab-item")).toHaveLength(1);
+    } finally {
+      macOsTauri = false;
       unmount();
     }
   });

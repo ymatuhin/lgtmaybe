@@ -19,7 +19,6 @@ function mountHeader(options: {
   repoContext: RepoContext | null;
   refs?: GitRefEntry[];
   loadingLabel?: string | null;
-  overlayTitlebar?: boolean;
   onOpenRepo?: (path: string) => void;
   onSwitchBranch?: (payload: { branch: string; isRemote: boolean }) => void;
   onOpenSettings?: () => void;
@@ -39,7 +38,6 @@ function mountHeader(options: {
         loadingLabel: options.loadingLabel ?? null,
         leftPanelOpen: true,
         rightPanelOpen: false,
-        overlayTitlebar: options.overlayTitlebar,
         onOpenRepo: options.onOpenRepo,
         onSwitchBranch: options.onSwitchBranch,
         onOpenSettings: options.onOpenSettings,
@@ -62,10 +60,11 @@ function mountHeader(options: {
 describe("AppHeader", () => {
   beforeEach(() => setLanguagePreference("ru"));
   afterEach(() => setLanguagePreference("system"));
-  it("does not render the right section without a repo", () => {
+  it("does not render the right section or open-repo button without a repo", () => {
     const view = mountHeader({ repoContext: null });
     try {
       expect(view.container.querySelector(".header-right")).toBeNull();
+      expect(view.container.querySelectorAll("button")).toHaveLength(0);
     } finally {
       view.unmount();
     }
@@ -203,28 +202,15 @@ describe("AppHeader", () => {
     }
   });
 
-  it("marks header as deep drag region and toggles overlay titlebar class", () => {
-    const defaultView = mountHeader({
+  it("marks header as deep drag region", () => {
+    const view = mountHeader({
       repoContext: SAMPLE_REPO,
     });
     try {
-      const header = defaultView.container.querySelector(".app-header");
+      const header = view.container.querySelector(".app-header");
       expect(header?.getAttribute("data-tauri-drag-region")).toBe("deep");
-      expect(header?.classList.contains("has-overlay-titlebar")).toBe(false);
     } finally {
-      defaultView.unmount();
-    }
-
-    const overlayView = mountHeader({
-      repoContext: SAMPLE_REPO,
-      overlayTitlebar: true,
-    });
-    try {
-      const header = overlayView.container.querySelector(".app-header");
-      expect(header?.getAttribute("data-tauri-drag-region")).toBe("deep");
-      expect(header?.classList.contains("has-overlay-titlebar")).toBe(true);
-    } finally {
-      overlayView.unmount();
+      view.unmount();
     }
   });
 });

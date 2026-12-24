@@ -93,6 +93,15 @@ export const ruMessages = {
     hideRightPanel: "Скрыть правую панель",
     showRightPanel: "Показать правую панель",
   },
+  tabs: {
+    tablistAria: "Открытые вкладки",
+    newTab: "Новая вкладка",
+    newTabTitle: "Новая вкладка (⌘T)",
+    closeTab: "Закрыть вкладку",
+    closeTabAria: (title: string) => `Закрыть вкладку «${title}»`,
+    untitledTab: "Новая вкладка",
+    updatedBadgeTitle: "Обновлено агентом",
+  },
   diffBar: {
     toolbarAria: "Общие настройки просмотра диффа",
     viewModeAria: "Режим отображения",
