@@ -2,15 +2,15 @@
 
 **English** | [Русский](README.ru.md)
 
-A local desktop app for reviewing Git changes — built primarily for reviewing AI agent output. Cuts visual noise, highlights syntax-level changes, preserves review progress across iterations, and displays review summary and stages passed from your coding agent.
+A local desktop app for reviewing Git changes — built primarily for reviewing AI agent output. Cuts visual noise, highlights syntax-level changes, preserves review progress across iterations, supports multiple projects in tabs, and displays review summary and stages passed from your coding agent.
 
 Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions stay local; repositories open in read-only mode (no `stage`, `discard`, or `commit`).
 
 ## Screenshots
 
-### Uncommitted changes, Split view, and Stages panel (dark theme)
+### Split view, Agent Overview panel, and multi-project tabs (dark theme)
 
-![Uncommitted changes in Split view, dark theme](docs/screenshots/review-split-dark.png)
+![Split view with Agent Overview panel and multi-project tabs, dark theme](docs/screenshots/review-split-dark.png)
 
 ### Viewing a commit in Unified mode (light theme)
 
@@ -20,12 +20,17 @@ Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions sta
 
 ![Comparing a commit range in Split view](docs/screenshots/review-compare-dark.png)
 
+### Markdown preview with diff highlights (`Before / After`)
+
+![Markdown preview with diff highlights in Before / After mode](docs/screenshots/review-markdown-preview.png)
+
 ## Features
 
-- **Git comparison sources:**
+- **Git comparison sources and multi-project tabs:**
   - `Uncommitted` — uncommitted working tree changes (staged, unstaged, and untracked).
-  - `History` — inspect individual commits from local history.
+  - `Commit` — inspect individual commits from local history.
   - `Compare` — compare two refs (`base..head`: branches, tags, commits).
+  - Work with multiple repositories side by side in tabs inside one window (`⌘T`, `⌘W`, `⌘1–⌘9`); launching `lgtmaybe` from the CLI or an agent while the app is open adds or updates a background tab with an update indicator without interrupting your active review.
   - Switch between recent repositories and `git worktree`, with automatic diff refresh when files change (live reload).
 - **Structural and line-based diffs:**
   - Built-in Tree-sitter AST engine [`omnidiff`](https://crates.io/crates/omnidiff): fine-grained highlighting of changed syntax nodes and markers for moved blocks within a file.
@@ -41,9 +46,10 @@ Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions sta
   - Review state and review context (summary and stages) are stored locally per repository and comparison target.
 - **Image and Markdown previews:**
   - Image comparison (PNG, JPEG, WebP, GIF, SVG, etc.) in `Side-by-side` and `Overlay` (onion skin) modes showing resolution, format, and size change.
-  - Markdown preview (`After` and `Before / After`).
+  - Rendered Markdown preview (`After` and `Before / After`) with inline diff highlights, Shiki syntax highlighting and copy buttons for code blocks, and GitHub-style alerts. The selected preview mode persists across Markdown files and defaults to match `Unified` / `Split`.
 - **Agent review context and quick line references:**
-  - Accepts a `--context <file.json>` payload from an AI coding agent (via the bundled [skills/lgtmaybe/SKILL.md](skills/lgtmaybe/SKILL.md) skill) with a Markdown summary and staged file breakdown.
+  - Accepts a `--context <file.json>` payload from an AI coding agent (via the bundled [skills/lgtmaybe/SKILL.md](skills/lgtmaybe/SKILL.md) skill) with a Markdown summary and staged file breakdown, automatically opening the Overview panel for that session.
+  - Filter the file tree by stage, mark whole stages as reviewed with automatic advance to the next stage, and keep the right panel state per window.
   - Click any line number to copy `path:line`, or select lines to copy `path:start-end` (with or without the code snippet) directly into your agent chat.
 - **Navigation and environment:**
   - File tree with single-child folder compaction, quick search for files and changed symbols (`/` or `⌘P`), and diff text search (`⌘F`).
@@ -71,7 +77,7 @@ lgtmaybe [path] [ref] [--context <file.json>]
 - `ref` — optional comparison target (branch, commit, or `base..head` range).
 - `--context` — optional JSON file with `summary` (Markdown) and `stages` (grouped review files) opened in the Overview panel.
 
-You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app settings (`⌘,` → Files & CLI tab) or use the [bin/lgtmaybe](bin/lgtmaybe) script directly. To let coding agents (Claude Code, Codex, Antigravity, OpenCode) open `lgtmaybe` with a summary and stages automatically, link [skills/lgtmaybe](skills/lgtmaybe/SKILL.md) into your skills directory.
+You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app settings (`⌘,` → Files & CLI tab) or use the [bin/lgtmaybe](bin/lgtmaybe) script directly. If `lgtmaybe` is already running, a new CLI invocation opens the repository in a background tab (or updates its existing tab with an update dot) so it does not interrupt your current review. To let coding agents (Claude Code, Codex, Antigravity, OpenCode) open `lgtmaybe` with a summary and stages automatically, link [skills/lgtmaybe](skills/lgtmaybe/SKILL.md) into your skills directory.
 
 ## Keyboard shortcuts
 
@@ -84,6 +90,10 @@ You can install the `lgtmaybe` command to `~/.local/bin/lgtmaybe` from the app s
 | `v` | Toggle Reviewed and jump to next file |
 | `c` | Copy path to current file or selected lines |
 | `s` | Toggle Unified / Split view |
+| `⌘T` (`Ctrl+T`) | New tab |
+| `⌘W` (`Ctrl+W`) | Close current tab |
+| `⌘1`–`⌘9` (`Ctrl+1`–`9`) | Switch to tab by position |
+| `⌘⇧[` / `⌘⇧]` or `Ctrl+Tab` | Previous / next tab |
 | `/` or `⌘P` (`Ctrl+P`) | Quick jump to file or symbol |
 | `⌘F` (`Ctrl+F`) | Search diff text |
 | `⌘,` (`Ctrl+,`) | Open settings |
