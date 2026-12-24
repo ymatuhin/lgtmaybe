@@ -241,7 +241,7 @@ mod tests {
             .preview_by_file_type
             .insert("markdown".into(), true);
         settings.preview_by_file_type.insert("svg".into(), false);
-        settings.markdown_preview_mode = crate::models::MarkdownPreviewMode::Split;
+        settings.markdown_preview_mode = Some(crate::models::MarkdownPreviewMode::Split);
         storage.save_settings(&settings).unwrap();
         let reloaded = storage.load_settings();
         assert_eq!(reloaded.language, crate::models::LanguagePreference::En);
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(reloaded.preview_by_file_type.get("svg"), Some(&false));
         assert_eq!(
             reloaded.markdown_preview_mode,
-            crate::models::MarkdownPreviewMode::Split
+            Some(crate::models::MarkdownPreviewMode::Split)
         );
 
         let mut session = storage.load_session("/repo/a", "uncommitted");
@@ -323,10 +323,7 @@ mod tests {
             crate::models::DEFAULT_RIGHT_PANEL_WIDTH_PX
         );
         assert!(loaded.preview_by_file_type.is_empty());
-        assert_eq!(
-            loaded.markdown_preview_mode,
-            crate::models::MarkdownPreviewMode::After
-        );
+        assert_eq!(loaded.markdown_preview_mode, None);
         assert_eq!(loaded.editor.preset, crate::models::EditorPreset::Cursor);
         assert_eq!(
             loaded.auto_accept_rules.len(),

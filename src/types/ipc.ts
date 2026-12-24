@@ -338,7 +338,7 @@ export interface AppSettings {
   leftPanelWidthPx: number;
   rightPanelWidthPx: number;
   previewByFileType: Record<string, boolean>;
-  markdownPreviewMode: MarkdownPreviewMode;
+  markdownPreviewMode: MarkdownPreviewMode | null;
   largeFileLineLimit: number;
   largeFileByteLimit: number;
   autoAcceptRules: AutoAcceptRule[];

@@ -68,6 +68,10 @@ function defaultPreviewForFileType(fileType: PreviewFileType): boolean {
   return fileType === "svg";
 }
 
+function defaultMarkdownPreviewMode(viewMode: ViewMode): MarkdownPreviewMode {
+  return viewMode === "split" ? "split" : "after";
+}
+
 export function formatFileLocation(
   path: string,
   startLine?: number | null,
@@ -126,7 +130,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
   rightPanelWidthPx: PANEL_WIDTH_BOUNDS.right.default,
   previewByFileType: {},
-  markdownPreviewMode: "after",
+  markdownPreviewMode: null,
   largeFileLineLimit: 5000,
   largeFileByteLimit: 1048576,
   autoAcceptRules: createDefaultAutoAcceptRules(),
@@ -184,7 +188,10 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     leftPanelWidthPx: clampPanelWidthPx("left", raw.leftPanelWidthPx),
     rightPanelWidthPx: clampPanelWidthPx("right", raw.rightPanelWidthPx),
     previewByFileType: { ...(raw.previewByFileType ?? {}) },
-    markdownPreviewMode: raw.markdownPreviewMode === "split" ? "split" : "after",
+    markdownPreviewMode:
+      raw.markdownPreviewMode === "after" || raw.markdownPreviewMode === "split"
+        ? raw.markdownPreviewMode
+        : null,
     editor: {
       ...DEFAULT_SETTINGS.editor,
       ...(raw.editor ?? {}),
@@ -1303,8 +1310,14 @@ export function useReviewWorkspace() {
     patchSettings({ viewMode: mode });
   }
 
+  const markdownPreviewMode = computed<MarkdownPreviewMode>(
+    () =>
+      settings.value.markdownPreviewMode ??
+      defaultMarkdownPreviewMode(settings.value.viewMode),
+  );
+
   function setMarkdownPreviewMode(mode: MarkdownPreviewMode) {
-    if (settings.value.markdownPreviewMode === mode) return;
+    if (markdownPreviewMode.value === mode) return;
     patchSettings({ markdownPreviewMode: mode });
   }
 
@@ -1585,6 +1598,7 @@ export function useReviewWorkspace() {
     updateSettings,
     resetSettings,
     setViewMode,
+    markdownPreviewMode,
     setMarkdownPreviewMode,
     setUiZoom,
     stepUiZoom,

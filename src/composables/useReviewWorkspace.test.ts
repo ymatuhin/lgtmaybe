@@ -1106,22 +1106,45 @@ describe("useReviewWorkspace preview preference by file type", () => {
     ws2.dispose();
   });
 
-  it("persists markdown preview mode across reloads and skips redundant saves", async () => {
+  it("inherits markdown preview mode from viewMode by default and persists explicit choice", async () => {
     const ws = useReviewWorkspace();
     await ws.init();
 
-    expect(ws.settings.value.markdownPreviewMode).toBe("after");
+    // Default (null): follows viewMode
+    expect(ws.settings.value.markdownPreviewMode).toBeNull();
+    expect(ws.markdownPreviewMode.value).toBe("after");
 
+    await ws.setViewMode("split");
+    expect(ws.settings.value.markdownPreviewMode).toBeNull();
+    expect(ws.markdownPreviewMode.value).toBe("split");
+
+    await ws.setViewMode("unified");
+    expect(ws.settings.value.markdownPreviewMode).toBeNull();
+    expect(ws.markdownPreviewMode.value).toBe("after");
+
+    await ws.setViewMode("split");
+
+    // Clicking the already-active inherited mode does not pin or save
     apiMocks.saveSettings.mockClear();
-    ws.setMarkdownPreviewMode("after");
+    ws.setMarkdownPreviewMode("split");
+    expect(ws.settings.value.markdownPreviewMode).toBeNull();
     expect(apiMocks.saveSettings).not.toHaveBeenCalled();
 
-    ws.setMarkdownPreviewMode("split");
-    expect(ws.settings.value.markdownPreviewMode).toBe("split");
+    // Explicit choice persists and stays independent of subsequent viewMode changes
+    ws.setMarkdownPreviewMode("after");
+    expect(ws.settings.value.markdownPreviewMode).toBe("after");
+    expect(ws.markdownPreviewMode.value).toBe("after");
     expect(apiMocks.saveSettings).toHaveBeenCalledTimes(1);
     expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
-      expect.objectContaining({ markdownPreviewMode: "split" }),
+      expect.objectContaining({ markdownPreviewMode: "after" }),
     );
+
+    await ws.setViewMode("unified");
+    ws.setMarkdownPreviewMode("split");
+    await ws.setViewMode("split");
+    await ws.setViewMode("unified");
+    expect(ws.settings.value.markdownPreviewMode).toBe("split");
+    expect(ws.markdownPreviewMode.value).toBe("split");
 
     const savedSettings = ws.settings.value;
     ws.dispose();
@@ -1129,7 +1152,9 @@ describe("useReviewWorkspace preview preference by file type", () => {
     apiMocks.getSettings.mockResolvedValueOnce(savedSettings);
     const ws2 = useReviewWorkspace();
     await ws2.init();
+    expect(ws2.settings.value.viewMode).toBe("unified");
     expect(ws2.settings.value.markdownPreviewMode).toBe("split");
+    expect(ws2.markdownPreviewMode.value).toBe("split");
     ws2.dispose();
   });
 });

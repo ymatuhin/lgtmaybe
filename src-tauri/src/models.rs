@@ -489,10 +489,9 @@ pub enum ViewMode {
     Split,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MarkdownPreviewMode {
-    #[default]
     After,
     Split,
 }
@@ -613,7 +612,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub preview_by_file_type: BTreeMap<String, bool>,
     #[serde(default)]
-    pub markdown_preview_mode: MarkdownPreviewMode,
+    pub markdown_preview_mode: Option<MarkdownPreviewMode>,
     pub large_file_line_limit: usize,
     pub large_file_byte_limit: usize,
     #[serde(default = "crate::auto_accept::default_auto_accept_rules")]
@@ -664,7 +663,7 @@ impl Default for AppSettings {
             left_panel_width_px: DEFAULT_LEFT_PANEL_WIDTH_PX,
             right_panel_width_px: DEFAULT_RIGHT_PANEL_WIDTH_PX,
             preview_by_file_type: BTreeMap::new(),
-            markdown_preview_mode: MarkdownPreviewMode::After,
+            markdown_preview_mode: None,
             large_file_line_limit: 5_000,
             large_file_byte_limit: 1_048_576,
             auto_accept_rules: crate::auto_accept::default_auto_accept_rules(),
