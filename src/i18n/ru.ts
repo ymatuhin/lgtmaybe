@@ -272,10 +272,10 @@ export const ruMessages = {
     showAll: (remaining: number) => `Показать все (${remaining})`,
   },
   reviewContext: {
-    summaryTitle: "Что сделано",
+    summaryTitle: "Описание",
     stagesTitle: "Этапы ревью",
     emptyMain:
-      "Резюме и этапы появятся здесь, когда агент откроет дифф через скилл.",
+      "Описание и этапы появятся здесь, когда агент откроет дифф через скилл.",
     emptyHint: "Запуск из CLI: lgtmaybe . --context <file.json>",
     allFiles: "Все файлы",
     expandStageAria: (title: string) => `Развернуть этап «${title}»`,

@@ -1,6 +1,6 @@
 # Review changes in lgtmaybe
 
-Open a `lgtmaybe` window on the current repository and pass context from your work: a concise summary and a logical breakdown of changed files into review stages.
+Open a `lgtmaybe` window on the current repository and pass context from your work: the original task, a concise summary, and a logical breakdown of changed files into review stages.
 
 ## Steps
 
@@ -13,7 +13,7 @@ Open a `lgtmaybe` window on the current repository and pass context from your wo
 2. **Write a review context JSON file in the temp directory** (for example `/tmp/lgtmaybe-context-<timestamp>.json`):
    ```json
    {
-     "summary": "Brief Markdown summary in the user's language: what changed and why, key decisions, trade-offs, or risks.",
+     "summary": "**Task:** original request or goal in 1–2 sentences.\n\nBrief Markdown summary: what changed, key decisions, trade-offs, or risks.",
      "stages": [
        {
          "title": "Short stage title",
@@ -32,6 +32,7 @@ Open a `lgtmaybe` window on the current repository and pass context from your wo
 
    Content rules:
    - Write `summary`, stage titles, descriptions, notes, and your chat reply in the user's language (English by default, or the language used in the AI tool). Keep it concise and skip long code blocks.
+   - Start `summary` with the original task from the user's request (for example, `**Task:** …`), then briefly cover what changed, key decisions, trade-offs, or risks. When reviewing a commit or range without a prior request, state the goal inferred from commit messages and the diff.
    - Order stages in reading order: from contracts, models, and core logic to UI, helpers, and tests.
    - Include only real relative paths present in the diff (without a `./` prefix). Each item in `files` can be a string path or `{ path, symbol?, note? }`.
    - A single stage is fine: do not split changes into a second, third, or further stages if they would be small or the task is compact. For 1–2 files, one stage or only `summary` (without `stages`) is enough.
