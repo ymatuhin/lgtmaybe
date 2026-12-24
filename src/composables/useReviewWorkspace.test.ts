@@ -375,6 +375,283 @@ describe("useReviewWorkspace AI grouping", () => {
     expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(1);
     ws.dispose();
   });
+
+  it("excludes reviewed, auto-accepted, and filter-hidden files when splitting into stages", async () => {
+    const entries: DiffFileEntry[] = [
+      { ...makeEntry("src/reviewed.ts"), reviewStatus: "reviewed" },
+      {
+        ...makeEntry("src/auto.test.ts"),
+        reviewStatus: "reviewed",
+        autoAccepted: true,
+      },
+      { ...makeEntry("src/core.ts"), reviewStatus: "unreviewed" },
+      { ...makeEntry("src/updated.ts"), reviewStatus: "updated" },
+    ];
+    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("hash-r", "uncommitted", entries),
+    );
+    apiMocks.runAiGrouping.mockResolvedValue({
+      generatedAt: 100,
+      presetName: "Claude",
+      scopeKey: "uncommitted:head123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Core",
+          description: "",
+          order: 1,
+          files: [{ path: "src/core.ts", note: null, symbol: null }],
+        },
+      ],
+    });
+
+    const ws = useReviewWorkspace();
+    await ws.openRepo("/repo");
+
+    // Default filter ("all"): skips both manually reviewed and auto-accepted files
+    await ws.triggerAiGrouping();
+    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
+      "/repo",
+      { kind: "uncommitted" },
+      [
+        expect.objectContaining({ path: "src/core.ts" }),
+        expect.objectContaining({ path: "src/updated.ts" }),
+      ],
+      false,
+      "en",
+    );
+
+    // Sidebar filter ("updated"): keeps only visible updated files
+    ws.fileFilter.value = "updated";
+    await ws.triggerAiGrouping();
+    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
+      "/repo",
+      { kind: "uncommitted" },
+      [expect.objectContaining({ path: "src/updated.ts" })],
+      false,
+      "en",
+    );
+
+    // Search query hides non-matching files
+    ws.fileFilter.value = "all";
+    ws.searchQuery.value = "core";
+    await ws.triggerAiGrouping();
+    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
+      "/repo",
+      { kind: "uncommitted" },
+      [expect.objectContaining({ path: "src/core.ts" })],
+      false,
+      "en",
+    );
+
+    // When filter hides every unreviewed file, grouping does not invoke AI
+    ws.searchQuery.value = "reviewed";
+    expect(ws.groupingCandidateEntries.value).toEqual([]);
+    const skipped = await ws.triggerAiGrouping();
+    expect(skipped).toBeNull();
+    expect(apiMocks.runAiGrouping).toHaveBeenCalledTimes(3);
+    ws.dispose();
+  });
+
+  it("resets stale searchQuery and non-unreviewed filters on source switch before autoRunOnLoad", async () => {
+    apiMocks.getSettings.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      language: "en",
+      aiCli: {
+        ...DEFAULT_SETTINGS.aiCli,
+        autoRunOnLoad: true,
+      },
+    });
+    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.loadDiffEntries.mockImplementation(
+      async (_repoPath: string, source: CompareSource) => {
+        if (source.kind === "commit") {
+          return makeDiffResponse("hash-r", `commit:${source.sha}`, [
+            makeEntry("src/next.ts"),
+          ]);
+        }
+        return makeDiffResponse("hash-r", "uncommitted", [
+          makeEntry("src/first.ts"),
+        ]);
+      },
+    );
+    apiMocks.runAiGrouping.mockResolvedValue({
+      generatedAt: 1,
+      presetName: "Claude",
+      scopeKey: "scope",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Stage",
+          description: "",
+          order: 1,
+          files: [{ path: "src/next.ts", note: null, symbol: null }],
+        },
+      ],
+    });
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repo");
+
+    ws.searchQuery.value = "nonexistent";
+    ws.fileFilter.value = "updated";
+
+    await ws.setCompareSource({ kind: "commit", sha: "abc1234" });
+    expect(ws.searchQuery.value).toBe("");
+    expect(ws.fileFilter.value).toBe("all");
+    expect(apiMocks.runAiGrouping).toHaveBeenLastCalledWith(
+      "/repo",
+      { kind: "commit", sha: "abc1234" },
+      [expect.objectContaining({ path: "src/next.ts" })],
+      false,
+      "en",
+    );
+    ws.dispose();
+  });
+
+  it("strips auto-accepted files from cached stages while preserving manually reviewed stages", async () => {
+    const cachedGrouping: AiGroupingResult = {
+      generatedAt: 10,
+      presetName: "Claude",
+      scopeKey: "uncommitted:head123",
+      stages: [
+        {
+          id: "stage-auto",
+          title: "Auto-accepted only",
+          description: "",
+          order: 1,
+          files: [{ path: "pnpm-lock.yaml", note: null, symbol: null }],
+        },
+        {
+          id: "stage-manual",
+          title: "Manually reviewed",
+          description: "",
+          order: 2,
+          files: [{ path: "src/manual.ts", note: null, symbol: null }],
+        },
+      ],
+    };
+    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse(
+        "hash-r",
+        "uncommitted",
+        [
+          {
+            ...makeEntry("pnpm-lock.yaml"),
+            reviewStatus: "reviewed",
+            autoAccepted: true,
+          },
+          {
+            ...makeEntry("src/manual.ts"),
+            reviewStatus: "reviewed",
+            autoAccepted: false,
+          },
+        ],
+        cachedGrouping,
+      ),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.openRepo("/repo");
+    expect(ws.activeAiGrouping.value?.stages.map((s) => s.id)).toEqual([
+      "stage-manual",
+    ]);
+    ws.dispose();
+  });
+
+  it("skips autoRunOnLoad when all files are already reviewed or auto-accepted", async () => {
+    apiMocks.getSettings.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      language: "en",
+      aiCli: {
+        ...DEFAULT_SETTINGS.aiCli,
+        autoRunOnLoad: true,
+      },
+    });
+    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse("hash-r", "uncommitted", [
+        {
+          ...makeEntry("pnpm-lock.yaml"),
+          reviewStatus: "reviewed",
+          autoAccepted: true,
+        },
+        { ...makeEntry("src/done.ts"), reviewStatus: "reviewed" },
+      ]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo("/repo");
+
+    expect(apiMocks.runAiGrouping).not.toHaveBeenCalled();
+    expect(ws.settings.value.rightPanelOpen).toBe(false);
+    ws.dispose();
+  });
+
+  it("finds the next unreviewed stage skipping completed stages and wrapping around", async () => {
+    const grouping: AiGroupingResult = {
+      generatedAt: 10,
+      presetName: "Claude",
+      scopeKey: "uncommitted:head123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Stage 1",
+          description: "",
+          order: 1,
+          files: [{ path: "a.ts", note: null, symbol: null }],
+        },
+        {
+          id: "stage-2",
+          title: "Stage 2",
+          description: "",
+          order: 2,
+          files: [{ path: "b.ts", note: null, symbol: null }],
+        },
+        {
+          id: "stage-3",
+          title: "Stage 3",
+          description: "",
+          order: 3,
+          files: [{ path: "c.ts", note: null, symbol: null }],
+        },
+      ],
+    };
+
+    apiMocks.openRepo.mockResolvedValue([makeRepoContext("/repo"), null]);
+    apiMocks.loadDiffEntries.mockResolvedValue(
+      makeDiffResponse(
+        "hash-r",
+        "uncommitted",
+        [
+          { ...makeEntry("a.ts"), reviewStatus: "unreviewed" },
+          { ...makeEntry("b.ts"), reviewStatus: "reviewed" },
+          { ...makeEntry("c.ts"), reviewStatus: "unreviewed" },
+        ],
+        grouping,
+      ),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.openRepo("/repo");
+
+    // Skips already-reviewed stage 2
+    expect(ws.findNextUnreviewedStage("stage-1")?.id).toBe("stage-3");
+    // Wraps around from stage 3 to stage 1
+    expect(ws.findNextUnreviewedStage("stage-3")?.id).toBe("stage-1");
+
+    // Returns null once all stages are reviewed
+    ws.entries.value = ws.entries.value.map((e) => ({
+      ...e,
+      reviewStatus: "reviewed",
+    }));
+    expect(ws.findNextUnreviewedStage("stage-1")).toBeNull();
+    ws.dispose();
+  });
 });
 
 describe("useReviewWorkspace repo context and settings", () => {

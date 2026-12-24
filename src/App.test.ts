@@ -3,6 +3,7 @@ import { createApp, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  AiGroupingResult,
   DiffEntriesResponse,
   DiffFileEntry,
   FileDiffDetail,
@@ -25,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   loadFileDiff: vi.fn(),
   setFileReviewed: vi.fn(),
   setFilesReviewed: vi.fn(),
+  runAiGrouping: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
 }));
@@ -52,6 +54,7 @@ vi.mock("./api/tauri", async (importOriginal) => {
     loadFileDiff: apiMocks.loadFileDiff,
     setFileReviewed: apiMocks.setFileReviewed,
     setFilesReviewed: apiMocks.setFilesReviewed,
+    runAiGrouping: apiMocks.runAiGrouping,
     listenRepoChanged: apiMocks.listenRepoChanged,
     listenDiffSummariesEnriched: apiMocks.listenDiffSummariesEnriched,
     isMacOsTauri: vi.fn(() => macOsTauri),
@@ -123,14 +126,14 @@ function makeFileDiff(path: string): FileDiffDetail {
   };
 }
 
-function makeSession(): ReviewSession {
+function makeSession(aiGrouping: AiGroupingResult | null = null): ReviewSession {
   return {
     repoHash: "repo-hash",
-    targetKey: "workingTree",
+    targetKey: "uncommitted",
     reviewedFiles: {},
     manuallyUnreviewedHashes: {},
     comments: [],
-    aiGrouping: null,
+    aiGrouping,
   };
 }
 
@@ -145,12 +148,15 @@ function makeRepoContext(): RepoContext {
   };
 }
 
-function makeDiffResponse(entries: DiffFileEntry[]): DiffEntriesResponse {
+function makeDiffResponse(
+  entries: DiffFileEntry[],
+  aiGrouping: AiGroupingResult | null = null,
+): DiffEntriesResponse {
   return {
     entries,
     totalAdditions: entries.reduce((sum, e) => sum + e.additions, 0),
     totalDeletions: entries.reduce((sum, e) => sum + e.deletions, 0),
-    session: makeSession(),
+    session: makeSession(aiGrouping),
   };
 }
 
@@ -185,12 +191,17 @@ function setupDefaultApiMocks() {
   apiMocks.listenDiffSummariesEnriched.mockResolvedValue(() => {});
 }
 
-async function mountAppWithFiles(entries: DiffFileEntry[]) {
+async function mountAppWithFiles(
+  entries: DiffFileEntry[],
+  aiGrouping: AiGroupingResult | null = null,
+) {
   apiMocks.getLaunchTarget.mockResolvedValue({
     repoPath: "/repo",
     initialRefArg: null,
   });
-  apiMocks.loadDiffEntries.mockResolvedValue(makeDiffResponse(entries));
+  apiMocks.loadDiffEntries.mockResolvedValue(
+    makeDiffResponse(entries, aiGrouping),
+  );
 
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -773,6 +784,210 @@ describe("App sidebar persistence", () => {
       expect(container.querySelector(".sidebar")).toBeNull();
       expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ leftPanelOpen: false, leftPanelWidthPx: 400 }),
+      );
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe("App stages switcher and stage advancement", () => {
+  beforeEach(() => {
+    macOsTauri = false;
+    setupDefaultApiMocks();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("does not show a spinner inside the right-panel Stages switcher while AI grouping runs", async () => {
+    let resolveGrouping!: (value: AiGroupingResult) => void;
+    apiMocks.runAiGrouping.mockImplementationOnce(
+      () =>
+        new Promise<AiGroupingResult>((resolve) => {
+          resolveGrouping = resolve;
+        }),
+    );
+    apiMocks.getSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      language: "ru",
+      rightPanelOpen: true,
+    });
+
+    const { container, unmount } = await mountAppWithFiles([makeEntry("a.ts")]);
+    try {
+      const runBtn = container.querySelector<HTMLButtonElement>(".ai-run-btn");
+      expect(runBtn).not.toBeNull();
+      runBtn!.click();
+      await nextTick();
+
+      // Only the run button shows a spinner; switcher and panel body do not duplicate it
+      expect(container.querySelectorAll(".right-sidebar .spinner")).toHaveLength(1);
+      expect(container.querySelector(".ai-run-btn .spinner")).not.toBeNull();
+      expect(
+        container.querySelector(".right-sidebar-header .segmented .spinner"),
+      ).toBeNull();
+
+      resolveGrouping({
+        generatedAt: 1,
+        presetName: "Claude",
+        scopeKey: "uncommitted:abc123",
+        stages: [
+          {
+            id: "stage-1",
+            title: "Этап 1",
+            description: "",
+            order: 1,
+            files: [{ path: "a.ts", note: null, symbol: null }],
+          },
+        ],
+      });
+      await vi.waitFor(() => {
+        expect(container.querySelectorAll(".stage-card")).toHaveLength(1);
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it("advances to the next unreviewed stage immediately after accepting the current stage", async () => {
+    const grouping: AiGroupingResult = {
+      generatedAt: 10,
+      presetName: "Claude",
+      scopeKey: "uncommitted:abc123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Первый этап",
+          description: "",
+          order: 1,
+          files: [
+            { path: "a.ts", note: null, symbol: null },
+            { path: "b.ts", note: null, symbol: null },
+          ],
+        },
+        {
+          id: "stage-2",
+          title: "Второй этап",
+          description: "",
+          order: 2,
+          files: [{ path: "c.ts", note: null, symbol: null }],
+        },
+        {
+          id: "stage-3",
+          title: "Третий этап",
+          description: "",
+          order: 3,
+          files: [{ path: "d.ts", note: null, symbol: null }],
+        },
+      ],
+    };
+
+    apiMocks.getSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      language: "ru",
+      rightPanelOpen: true,
+    });
+    apiMocks.setFileReviewed.mockImplementation(async () => makeSession(grouping));
+    apiMocks.setFilesReviewed.mockImplementation(async () => makeSession(grouping));
+
+    const { container, unmount } = await mountAppWithFiles(
+      [
+        makeEntry("a.ts", "unreviewed"),
+        makeEntry("b.ts", "unreviewed"),
+        makeEntry("c.ts", "unreviewed"),
+        makeEntry("d.ts", "unreviewed"),
+      ],
+      grouping,
+    );
+
+    try {
+      const stageSelectBtns = () =>
+        container.querySelectorAll<HTMLButtonElement>(".stage-select-btn");
+      const stageCheckboxes = () =>
+        container.querySelectorAll<HTMLInputElement>(".stage-card input.review-check");
+
+      // Accepting a stage in the right panel while no stage is selected does not enter stage filter mode
+      stageCheckboxes()[2].dispatchEvent(new Event("change"));
+      await vi.waitFor(() => {
+        expect(stageCheckboxes()[2].checked).toBe(true);
+      });
+      expect(container.querySelector(".stage-filter-banner")).toBeNull();
+
+      // Uncheck Stage 3 again so all 3 stages are unreviewed for the sequential flow
+      stageCheckboxes()[2].dispatchEvent(new Event("change"));
+      await vi.waitFor(() => {
+        expect(stageCheckboxes()[2].checked).toBe(false);
+      });
+
+      // Select Stage 1 from right panel
+      stageSelectBtns()[0].click();
+      await nextTick();
+      expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
+        "Первый этап",
+      );
+
+      // Accepting a different stage (Stage 3) in the right panel keeps Stage 1 selected
+      stageCheckboxes()[2].dispatchEvent(new Event("change"));
+      await vi.waitFor(() => {
+        expect(stageCheckboxes()[2].checked).toBe(true);
+      });
+      expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
+        "Первый этап",
+      );
+
+      // Uncheck Stage 3 back to unreviewed
+      stageCheckboxes()[2].dispatchEvent(new Event("change"));
+      await vi.waitFor(() => {
+        expect(stageCheckboxes()[2].checked).toBe(false);
+      });
+
+      // Accept Stage 1 via sidebar banner button -> immediately advances to Stage 2
+      container
+        .querySelector<HTMLButtonElement>(".stage-accept-btn")!
+        .click();
+      await vi.waitFor(() => {
+        expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
+          "Второй этап",
+        );
+      });
+      expect(sectionFor(container, "c.ts")).not.toBeNull();
+      expect(sectionFor(container, "a.ts")).toBeNull();
+
+      // Accept Stage 2 via right-panel checkbox -> immediately advances to Stage 3
+      stageCheckboxes()[1].dispatchEvent(new Event("change"));
+      await vi.waitFor(() => {
+        expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
+          "Третий этап",
+        );
+      });
+      expect(sectionFor(container, "d.ts")).not.toBeNull();
+
+      // Accept Stage 3 (last remaining stage) -> stays on Stage 3 and shows reviewed state
+      container
+        .querySelector<HTMLButtonElement>(".stage-accept-btn")!
+        .click();
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector(".stage-accept-btn")?.classList.contains("is-accepted"),
+        ).toBe(true);
+      });
+      expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
+        "Третий этап",
+      );
+
+      // Unmarking Stage 3 does not jump away
+      container
+        .querySelector<HTMLButtonElement>(".stage-accept-btn")!
+        .click();
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector(".stage-accept-btn")?.classList.contains("is-accepted"),
+        ).toBe(false);
+      });
+      expect(container.querySelector(".stage-filter-title")?.textContent?.trim()).toBe(
+        "Третий этап",
       );
     } finally {
       unmount();

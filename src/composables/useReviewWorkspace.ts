@@ -41,7 +41,11 @@ import {
   setLanguagePreference,
 } from "../i18n";
 import { resolveScheme } from "../themes/schemes";
-import type { FileFilter } from "../utils/fileTree";
+import {
+  matchesFileFilter,
+  matchesFileSearch,
+  type FileFilter,
+} from "../utils/fileTree";
 import type {
   AiExplainResult,
   AiGroupingResult,
@@ -336,7 +340,12 @@ export function useReviewWorkspace() {
     for (const stage of grouping.stages) {
       const seenPaths = new Set<string>();
       const validFiles = stage.files.filter((file) => {
-        if (!existing.has(file.path) || seenPaths.has(file.path)) {
+        const entry = existing.get(file.path);
+        if (
+          !entry ||
+          (entry.autoAccepted && entry.reviewStatus === "reviewed") ||
+          seenPaths.has(file.path)
+        ) {
           return false;
         }
         seenPaths.add(file.path);
@@ -351,6 +360,23 @@ export function useReviewWorkspace() {
     }
     return { ...grouping, stages };
   });
+
+  const commentedPaths = computed(() => {
+    const set = new Set<string>();
+    for (const comment of session.value?.comments ?? []) {
+      set.add(comment.filePath);
+    }
+    return set;
+  });
+
+  const groupingCandidateEntries = computed<DiffFileEntry[]>(() =>
+    entries.value.filter(
+      (entry) =>
+        entry.reviewStatus !== "reviewed" &&
+        matchesFileSearch(entry, searchQuery.value) &&
+        matchesFileFilter(entry, fileFilter.value, commentedPaths.value),
+    ),
+  );
 
   const selectedStageIndex = computed<number>(() => {
     if (!selectedStageId.value || !activeAiGrouping.value) return -1;
@@ -373,6 +399,33 @@ export function useReviewWorkspace() {
     if (selectedStageIndex.value < 0 || !activeAiGrouping.value) return null;
     return activeAiGrouping.value.stages[selectedStageIndex.value + 1] ?? null;
   });
+
+  function isStageFullyReviewed(stage: AiStage): boolean {
+    let hasAny = false;
+    for (const file of stage.files) {
+      const entry = entriesByPath.value.get(file.path);
+      if (!entry) continue;
+      hasAny = true;
+      if (entry.reviewStatus !== "reviewed") {
+        return false;
+      }
+    }
+    return hasAny;
+  }
+
+  function findNextUnreviewedStage(fromStageId: string): AiStage | null {
+    const stages = activeAiGrouping.value?.stages;
+    if (!stages || stages.length <= 1) return null;
+    const startIdx = stages.findIndex((s) => s.id === fromStageId);
+    if (startIdx < 0) return null;
+    for (let step = 1; step < stages.length; step++) {
+      const candidate = stages[(startIdx + step) % stages.length];
+      if (!isStageFullyReviewed(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
 
   const scopedEntries = computed<DiffFileEntry[]>(() => {
     if (!selectedStage.value) return entries.value;
@@ -719,6 +772,10 @@ export function useReviewWorkspace() {
     totalDeletions.value = 0;
     selectedFilePath.value = null;
     selectedStageId.value = null;
+    searchQuery.value = "";
+    if (fileFilter.value !== "unreviewed") {
+      fileFilter.value = "all";
+    }
     temporaryCodeViewPaths.value = new Set();
     explanationsByFile.value = {};
     clearLoadedDiffs();
@@ -1705,28 +1762,33 @@ export function useReviewWorkspace() {
   }
 
   function maybeAutoRunAiGrouping() {
-    if (
-      !settings.value.aiCli.autoRunOnLoad ||
-      !repoContext.value ||
-      entries.value.length === 0
-    ) {
+    if (!settings.value.aiCli.autoRunOnLoad || !repoContext.value) {
+      return;
+    }
+    if (activeAiGrouping.value) {
+      openRightPanel("ai");
+      return;
+    }
+    if (groupingCandidateEntries.value.length === 0) {
       return;
     }
     openRightPanel("ai");
-    if (!activeAiGrouping.value && !isRunningAi.value) {
+    if (!isRunningAi.value) {
       void triggerAiGrouping();
     }
   }
 
   async function triggerAiGrouping(): Promise<AiGroupingResult | null> {
-    if (!repoContext.value || entries.value.length === 0) return null;
+    if (!repoContext.value || groupingCandidateEntries.value.length === 0) {
+      return null;
+    }
     const reqRepoPath = repoContext.value.rootPath;
     const reqSource = compareSource.value;
     const reqTargetKey = workspaceTargetKey(repoContext.value, reqSource);
     if (inFlightAiTargets.value.has(reqTargetKey)) return null;
 
     const reqEpoch = sessionResetEpochs.get(reqTargetKey) ?? 0;
-    const reqEntries = entries.value;
+    const reqEntries = groupingCandidateEntries.value;
     const includeFullDiff = settings.value.aiCli.includeFullDiff;
     const aiLocale = resolveAiLocale(settings.value.aiCli.language, getLocale());
 
@@ -1791,6 +1853,8 @@ export function useReviewWorkspace() {
     refs,
     entries,
     scopedEntries,
+    commentedPaths,
+    groupingCandidateEntries,
     totalAdditions,
     totalDeletions,
     scopedAdditions,
@@ -1861,6 +1925,7 @@ export function useReviewWorkspace() {
     setPanelWidth,
     selectStage,
     toggleStageSelection,
+    findNextUnreviewedStage,
     triggerAiGrouping,
   };
 }

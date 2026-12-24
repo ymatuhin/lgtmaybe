@@ -56,6 +56,7 @@ const emit = defineEmits<{
   selectFile: [path: string];
   toggleReviewed: [path: string];
   togglePathsReviewed: [paths: string[], reviewed: boolean];
+  toggleStageReviewed: [paths: string[], reviewed: boolean, stageId: string];
   clearStageSelection: [];
   selectNextStage: [];
 }>();
@@ -117,11 +118,12 @@ function resetTreeCollapseState() {
 }
 
 function handleToggleStageReviewed() {
-  if (props.entries.length === 0) return;
+  if (!props.selectedStage || props.entries.length === 0) return;
   emit(
-    "togglePathsReviewed",
+    "toggleStageReviewed",
     props.entries.map((e) => e.path),
     !isStageAllReviewed.value,
+    props.selectedStage.id,
   );
 }
 

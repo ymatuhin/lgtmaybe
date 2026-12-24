@@ -1079,7 +1079,11 @@ async fn run_ai_grouping(
         .get(&(repo_path.clone(), target_key.clone()))
         .copied()
         .unwrap_or(0);
+    if entries.is_empty() {
+        return Err("No files to group into stages".to_string());
+    }
     let entry_paths: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
+    let entry_paths_for_prompt = entry_paths.clone();
     let settings = state.storage.load_settings();
     let effective_locale = resolve_ai_locale(settings.ai_cli.language, locale, settings.language);
     let diff_cache = state.diff_cache.clone();
@@ -1090,7 +1094,10 @@ async fn run_ai_grouping(
     let byte_limit = settings.large_file_byte_limit;
 
     let (prompt, scope_key) = tokio::task::spawn_blocking(move || {
-        let raw_files = list_changed_files(&root_for_prompt, &source_clone)?;
+        let raw_files: Vec<RawChangedFile> = list_changed_files(&root_for_prompt, &source_clone)?
+            .into_iter()
+            .filter(|raw| entry_paths_for_prompt.contains(&raw.path))
+            .collect();
         let scope_key = resolve_ai_scope_key(&root_for_prompt, &source_clone);
         let raw_by_path: HashMap<&str, &RawChangedFile> =
             raw_files.iter().map(|r| (r.path.as_str(), r)).collect();

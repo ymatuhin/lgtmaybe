@@ -25,6 +25,7 @@ const props = defineProps<{
   selectedFilePath: string | null;
   aiGrouping: AiGroupingResult | null;
   selectedStageId: string | null;
+  canRunGrouping: boolean;
   isRunning: boolean;
   error: string | null;
 }>();
@@ -33,7 +34,7 @@ const emit = defineEmits<{
   selectFile: [path: string, stageId: string, symbol?: string | null];
   toggleStageSelection: [stageId: string];
   clearStageSelection: [];
-  toggleStageReviewed: [paths: string[], reviewed: boolean];
+  toggleStageReviewed: [paths: string[], reviewed: boolean, stageId: string];
   runGrouping: [];
 }>();
 
@@ -100,7 +101,7 @@ function toggleStageCollapse(stageId: string) {
 
 function handleToggleStageReviewed(item: StageViewItem) {
   if (item.paths.length === 0) return;
-  emit("toggleStageReviewed", item.paths, !item.allReviewed);
+  emit("toggleStageReviewed", item.paths, !item.allReviewed, item.stage.id);
 }
 </script>
 
@@ -110,7 +111,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
       <button
         type="button"
         class="btn-subtle ai-run-btn"
-        :disabled="isRunning || entries.length === 0"
+        :disabled="isRunning || !canRunGrouping"
         @click="emit('runGrouping')"
       >
         <span v-if="isRunning" class="spinner spinner-sm" aria-hidden="true" />
@@ -131,12 +132,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
       <p>{{ error }}</p>
     </div>
 
-    <div v-if="!aiGrouping && isRunning" class="ai-loading" role="status">
-      <span class="spinner spinner-sm" aria-hidden="true" />
-      <span>{{ m.aiStages.loadingText }}</span>
-    </div>
-
-    <div v-else-if="!aiGrouping" class="ai-empty">
+    <div v-if="!aiGrouping && !isRunning" class="ai-empty">
       <p>
         {{ m.aiStages.emptyMain }}
       </p>
@@ -145,7 +141,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
       </p>
     </div>
 
-    <div v-else class="stages-list">
+    <div v-else-if="aiGrouping" class="stages-list">
       <div class="stages-meta">
         <span class="stages-meta-cli">{{ m.aiStages.cliPrefix(aiGrouping.presetName) }}</span>
         <button
@@ -311,15 +307,6 @@ function handleToggleStageReviewed(item: StageViewItem) {
   margin: 4px 0 0;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.ai-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 18px 12px;
-  color: var(--text-secondary);
-  font-size: 12px;
 }
 
 .ai-empty {

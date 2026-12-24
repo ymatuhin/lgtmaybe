@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -133,12 +134,16 @@ Changed files:\n",
     }
 
     if include_full_diff {
+        let entry_paths: HashSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
         prompt.push_str(match locale {
             UiLocale::Ru => "\nПолный текст изменений (усечён при превышении лимита):\n",
             UiLocale::En => "\nFull diff text (truncated if over limit):\n",
         });
         let mut budget = 120_000usize;
         for raw in raw_files {
+            if !entry_paths.contains(raw.path.as_str()) {
+                continue;
+            }
             if budget == 0 {
                 break;
             }
@@ -803,5 +808,74 @@ mod tests {
 
         let truncated_en = build_explain_prompt("src/big.ts", &big, None, None, None, UiLocale::En);
         assert!(truncated_en.contains("Diff truncated to 24 KB"));
+    }
+
+    #[test]
+    fn grouping_prompt_full_diff_excludes_files_not_in_entries() {
+        use crate::models::{FileStatus, ReviewStatus};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "lgtmaybe-grouping-prompt-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("visible.ts"), "export const kept = 1;\n").unwrap();
+        std::fs::write(tmp.join("hidden.ts"), "export const secretHidden = 2;\n").unwrap();
+
+        let entry = DiffFileEntry {
+            path: "visible.ts".to_string(),
+            old_path: None,
+            status: FileStatus::Untracked,
+            additions: 1,
+            deletions: 0,
+            is_binary: false,
+            is_image: false,
+            is_large: false,
+            is_minified: false,
+            before_size_bytes: 0,
+            after_size_bytes: 23,
+            before_line_count: 0,
+            after_line_count: 1,
+            content_hash: "h".to_string(),
+            change_badge: None,
+            mechanical: None,
+            auto_accepted: false,
+            auto_accept_rule_id: None,
+            auto_accept_rule_name: None,
+            review_status: ReviewStatus::Unreviewed,
+            changed_definitions: Vec::new(),
+        };
+        let raw_files = vec![
+            RawChangedFile {
+                path: "visible.ts".to_string(),
+                old_path: None,
+                status: FileStatus::Untracked,
+                old_oid: None,
+                new_oid: None,
+            },
+            RawChangedFile {
+                path: "hidden.ts".to_string(),
+                old_path: None,
+                status: FileStatus::Untracked,
+                old_oid: None,
+                new_oid: None,
+            },
+        ];
+
+        let prompt = build_grouping_prompt(
+            &[entry],
+            &tmp,
+            &CompareSource::Uncommitted,
+            &raw_files,
+            true,
+            UiLocale::En,
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(prompt.contains("visible.ts"));
+        assert!(prompt.contains("kept = 1"));
+        assert!(!prompt.contains("hidden.ts"));
+        assert!(!prompt.contains("secretHidden"));
     }
 }

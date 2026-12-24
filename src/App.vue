@@ -110,19 +110,11 @@ function setCodeDiffRef(path: string, instance: unknown) {
   }
 }
 
-const commentedPaths = computed(() => {
-  const set = new Set<string>();
-  for (const comment of workspace.session.value?.comments ?? []) {
-    set.add(comment.filePath);
-  }
-  return set;
-});
-
 const treeData = computed(() =>
   buildCompressedFileTree(workspace.scopedEntries.value, {
     query: workspace.searchQuery.value,
     filter: workspace.fileFilter.value,
-    commentedPaths: commentedPaths.value,
+    commentedPaths: workspace.commentedPaths.value,
   }),
 );
 
@@ -364,6 +356,7 @@ function resetFeedPosition() {
   pinnedFeedPaths.value = new Set();
   pinnedScrollTarget = null;
   viewportAnchor = null;
+  programmaticScrollUntil = 0;
   if (feedScrollRef.value) {
     feedScrollRef.value.scrollTop = 0;
   }
@@ -873,9 +866,12 @@ async function handleToggleReviewed(
   }
 }
 
-async function handleSetPathsReviewed(paths: string[], reviewed: boolean) {
+async function handleSetPathsReviewed(
+  paths: string[],
+  reviewed: boolean,
+): Promise<boolean> {
   const ok = await workspace.setPathsReviewed(paths, reviewed);
-  if (!ok) return;
+  if (!ok) return false;
   const nextCollapsed = new Set(collapsedFilePaths.value);
   const nextManual = new Set(manuallyExpandedPaths.value);
   const containerRect = !reviewed
@@ -915,6 +911,20 @@ async function handleSetPathsReviewed(paths: string[], reviewed: boolean) {
     void nextTick(() => restoreFeedScrollAnchor());
   }
   manuallyExpandedPaths.value = nextManual;
+  return true;
+}
+
+async function handleToggleStageReviewed(
+  paths: string[],
+  reviewed: boolean,
+  stageId: string,
+) {
+  const ok = await handleSetPathsReviewed(paths, reviewed);
+  if (!ok || !reviewed || workspace.selectedStageId.value !== stageId) return;
+  const next = workspace.findNextUnreviewedStage(stageId);
+  if (!next) return;
+  workspace.selectStage(next.id);
+  resetFeedPosition();
 }
 
 function selectRelativeFile(delta: 1 | -1) {
@@ -1241,7 +1251,7 @@ onUnmounted(() => {
         <FileTreeSidebar
           v-model:search-query="workspace.searchQuery.value"
           v-model:file-filter="workspace.fileFilter.value"
-          :commented-paths="commentedPaths"
+          :commented-paths="workspace.commentedPaths.value"
           :entries="workspace.scopedEntries.value"
           :tree-data="treeData"
           :selected-file-path="workspace.selectedFilePath.value"
@@ -1257,6 +1267,7 @@ onUnmounted(() => {
           @select-file="scrollToFile($event, { expand: true })"
           @toggle-reviewed="handleToggleReviewed($event)"
           @toggle-paths-reviewed="handleSetPathsReviewed"
+          @toggle-stage-reviewed="handleToggleStageReviewed"
           @clear-stage-selection="handleClearStageSelection()"
           @select-next-stage="handleSelectNextStage()"
         />
@@ -1591,11 +1602,6 @@ onUnmounted(() => {
                 :aria-pressed="workspace.rightPanelTab.value === 'ai'"
                 @click="workspace.openRightPanel('ai')"
               >
-                <span
-                  v-if="workspace.isRunningAi.value"
-                  class="spinner spinner-sm"
-                  aria-hidden="true"
-                />
                 <span>{{ m.app.stagesTab }}</span>
                 <span
                   v-if="(workspace.activeAiGrouping.value?.stages.length ?? 0) > 0"
@@ -1631,12 +1637,13 @@ onUnmounted(() => {
               :selected-file-path="workspace.selectedFilePath.value"
               :ai-grouping="workspace.activeAiGrouping.value"
               :selected-stage-id="workspace.selectedStageId.value"
+              :can-run-grouping="workspace.groupingCandidateEntries.value.length > 0"
               :is-running="workspace.isRunningAi.value"
               :error="workspace.aiError.value"
               @select-file="handleSelectStageFile"
               @toggle-stage-selection="handleToggleStageSelection($event)"
               @clear-stage-selection="handleClearStageSelection()"
-              @toggle-stage-reviewed="handleSetPathsReviewed"
+              @toggle-stage-reviewed="handleToggleStageReviewed"
               @run-grouping="workspace.triggerAiGrouping()"
             />
           </div>

@@ -69,6 +69,7 @@ describe("AiStagesPanel", () => {
       makeEntry({ path: "src/main.ts", additions: 20, deletions: 5, reviewStatus: "reviewed" }),
     ]);
     const selectedStageId = ref<string | null>(null);
+    const canRunGrouping = ref(true);
     const onToggleStageSelection = vi.fn((stageId: string) => {
       selectedStageId.value = selectedStageId.value === stageId ? null : stageId;
     });
@@ -85,6 +86,7 @@ describe("AiStagesPanel", () => {
           selectedFilePath: "vite.config.ts",
           aiGrouping: makeGrouping(),
           selectedStageId: selectedStageId.value,
+          canRunGrouping: canRunGrouping.value,
           isRunning: false,
           error: null,
           onToggleStageSelection,
@@ -123,9 +125,14 @@ describe("AiStagesPanel", () => {
     expect(onToggleStageReviewed).toHaveBeenLastCalledWith(
       ["package.json", "vite.config.ts"],
       true,
+      "stage-1",
     );
     checkboxes[1].dispatchEvent(new Event("change"));
-    expect(onToggleStageReviewed).toHaveBeenLastCalledWith(["src/main.ts"], false);
+    expect(onToggleStageReviewed).toHaveBeenLastCalledWith(
+      ["src/main.ts"],
+      false,
+      "stage-2",
+    );
 
     // Selecting and deselecting a stage
     const selectBtns = container.querySelectorAll<HTMLButtonElement>(".stage-select-btn");
@@ -154,6 +161,16 @@ describe("AiStagesPanel", () => {
     // Clicking a file emits path, stageId, and optional symbol
     container.querySelector<HTMLButtonElement>(".stage-file-btn")?.click();
     expect(onSelectFile).toHaveBeenCalledWith("package.json", "stage-1", null);
+
+    // Disables grouping button when canRunGrouping is false (even with unreviewed entries)
+    expect(
+      container.querySelector<HTMLButtonElement>(".ai-run-btn")?.disabled,
+    ).toBe(false);
+    canRunGrouping.value = false;
+    await nextTick();
+    expect(
+      container.querySelector<HTMLButtonElement>(".ai-run-btn")?.disabled,
+    ).toBe(true);
 
     app.unmount();
     container.remove();

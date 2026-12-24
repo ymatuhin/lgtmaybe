@@ -325,7 +325,6 @@ export const ruMessages = {
     rerunBtn: "Разбить на этапы заново (ИИ)",
     runBtn: "Разбить на этапы (ИИ)",
     errorTitle: "Не удалось разбить на этапы:",
-    loadingText: "ИИ разбивает изменения на этапы…",
     emptyMain: "ИИ сгруппирует связанные изменения для ревью.",
     emptyHint: "Полный дифф и автозапуск — в настройках этапов.",
     cliPrefix: (presetName: string) => `CLI: ${presetName}`,

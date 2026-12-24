@@ -46,6 +46,18 @@ export interface FileTreeFilterOptions {
   commentedPaths?: Set<string>;
 }
 
+export function matchesFileSearch(
+  entry: DiffFileEntry,
+  query: string,
+): boolean {
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery) return true;
+  return (
+    entry.path.toLowerCase().includes(normalizedQuery) ||
+    (entry.oldPath?.toLowerCase().includes(normalizedQuery) ?? false)
+  );
+}
+
 export function matchesFileFilter(
   entry: DiffFileEntry,
   filter: FileFilter,
@@ -137,15 +149,10 @@ export function buildCompressedFileTree(
   mainTree: TreeNode[];
   visibleMainCount: number;
 } {
-  const normalizedQuery = options.query.trim().toLowerCase();
   const mainFiles: DiffFileEntry[] = [];
 
   for (const entry of entries) {
-    if (
-      normalizedQuery &&
-      !entry.path.toLowerCase().includes(normalizedQuery) &&
-      !(entry.oldPath?.toLowerCase().includes(normalizedQuery) ?? false)
-    ) {
+    if (!matchesFileSearch(entry, options.query)) {
       continue;
     }
 

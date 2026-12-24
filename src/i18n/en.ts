@@ -319,7 +319,6 @@ export const enMessages: Messages = {
     rerunBtn: "Split into stages again (AI)",
     runBtn: "Split into stages (AI)",
     errorTitle: "Failed to split into stages:",
-    loadingText: "AI is grouping changes into stages…",
     emptyMain: "AI groups related changes for review.",
     emptyHint: "Manage full diff sharing and auto-run in Stages (AI) settings.",
     cliPrefix: (presetName: string) => `CLI: ${presetName}`,
