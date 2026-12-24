@@ -1353,6 +1353,7 @@ onUnmounted(() => {
                     workspace.isFileInPreview(entry.path)
                   "
                   :detail="workspace.fileDiffsByPath.value[entry.path]"
+                  :shiki-theme="workspace.activeScheme.value.shikiTheme"
                 />
 
                 <FileSummaryCard

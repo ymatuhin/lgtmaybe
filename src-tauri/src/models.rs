@@ -598,8 +598,6 @@ pub struct AppSettings {
     pub word_wrap: bool,
     #[serde(default = "default_true")]
     pub left_panel_open: bool,
-    #[serde(default)]
-    pub right_panel_open: bool,
     #[serde(default = "default_left_panel_width_px")]
     pub left_panel_width_px: u16,
     #[serde(default = "default_right_panel_width_px")]
@@ -653,7 +651,6 @@ impl Default for AppSettings {
             collapse_imports: false,
             word_wrap: true,
             left_panel_open: true,
-            right_panel_open: false,
             left_panel_width_px: DEFAULT_LEFT_PANEL_WIDTH_PX,
             right_panel_width_px: DEFAULT_RIGHT_PANEL_WIDTH_PX,
             preview_by_file_type: BTreeMap::new(),

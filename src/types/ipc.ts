@@ -334,7 +334,6 @@ export interface AppSettings {
   collapseImports: boolean;
   wordWrap: boolean;
   leftPanelOpen: boolean;
-  rightPanelOpen: boolean;
   leftPanelWidthPx: number;
   rightPanelWidthPx: number;
   previewByFileType: Record<string, boolean>;

@@ -681,7 +681,7 @@ describe("App sidebar persistence", () => {
     vi.clearAllMocks();
   });
 
-  it("restores saved sidebar widths and open states and persists resize and toggle actions", async () => {
+  it("restores saved sidebar widths and left panel state and persists resize and toggle actions", async () => {
     apiMocks.getSettings.mockResolvedValueOnce({
       ...DEFAULT_SETTINGS,
       language: "ru",
@@ -722,7 +722,8 @@ describe("App sidebar persistence", () => {
         expect.objectContaining({ leftPanelWidthPx: 400 }),
       );
 
-      // Show right sidebar -> restores persisted 410px width and saves rightPanelOpen: true
+      // Show right sidebar -> restores persisted 410px width without persisting open state
+      apiMocks.saveSettings.mockClear();
       const rightToggle = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Правая панель"]',
       );
@@ -733,9 +734,7 @@ describe("App sidebar persistence", () => {
       const rightSidebar = container.querySelector<HTMLElement>(".right-sidebar");
       expect(rightSidebar).not.toBeNull();
       expect(rightSidebar?.style.width).toBe("410px");
-      expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ rightPanelOpen: true, rightPanelWidthPx: 410 }),
-      );
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
 
       // Drag right sidebar sash left by 30px -> widens to 440px and commits on pointerup
       const rightSash = container.querySelector<HTMLElement>(
@@ -860,6 +859,34 @@ describe("App stages switcher and stage advancement", () => {
     }
   });
 
+  it("keeps the right panel closed on normal open even when cached review context exists", async () => {
+    const context: ReviewContext = {
+      generatedAt: 1,
+      summary: "Кэшированное резюме",
+      scopeKey: "uncommitted:abc123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Этап 1",
+          description: "",
+          order: 1,
+          files: [{ path: "a.ts", note: null, symbol: null }],
+        },
+      ],
+    };
+
+    const { container, unmount } = await mountAppWithFiles(
+      [makeEntry("a.ts")],
+      context,
+    );
+
+    try {
+      expect(container.querySelector(".right-sidebar")).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
   it("advances to the next unreviewed stage immediately after accepting the current stage", async () => {
     const context: ReviewContext = {
       generatedAt: 10,
@@ -893,11 +920,6 @@ describe("App stages switcher and stage advancement", () => {
       ],
     };
 
-    apiMocks.getSettings.mockResolvedValueOnce({
-      ...DEFAULT_SETTINGS,
-      language: "ru",
-      rightPanelOpen: true,
-    });
     apiMocks.setFileReviewed.mockImplementation(async () => makeSession(context));
     apiMocks.setFilesReviewed.mockImplementation(async () => makeSession(context));
 
@@ -912,6 +934,11 @@ describe("App stages switcher and stage advancement", () => {
     );
 
     try {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Правая панель"]')!
+        .click();
+      await nextTick();
+
       const stageSelectBtns = () =>
         container.querySelectorAll<HTMLButtonElement>(".stage-select-btn");
       const stageCheckboxes = () =>

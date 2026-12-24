@@ -35,7 +35,7 @@ const emit = defineEmits<{
   toggleStageReviewed: [paths: string[], reviewed: boolean, stageId: string];
 }>();
 
-const { m } = useI18n();
+const { locale, m } = useI18n();
 const collapsedStageIds = ref(new Set<string>());
 const summaryRef = ref<HTMLElement | null>(null);
 
@@ -86,14 +86,14 @@ watch(
 );
 
 watch(
-  [summaryRef, summaryMarkdown],
+  [summaryRef, summaryMarkdown, locale],
   ([el, markdown], _prev, onCleanup) => {
     if (!el || !markdown) return;
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
     });
-    void safeRenderMarkdown(el, markdown, () => cancelled);
+    void safeRenderMarkdown(el, markdown, () => cancelled, { mode: "compact" });
   },
   { flush: "post", immediate: true },
 );
@@ -128,7 +128,7 @@ function handleToggleStageReviewed(item: StageViewItem) {
     <div v-else class="review-scroll">
       <section v-if="summaryMarkdown" class="summary-card">
         <h2 class="section-heading">{{ m.reviewContext.summaryTitle }}</h2>
-        <div ref="summaryRef" class="summary-markdown" />
+        <div ref="summaryRef" class="summary-markdown md-prose md-prose--compact" />
       </section>
 
       <div v-if="stageItems.length > 0" class="stages-section">
@@ -329,102 +329,6 @@ function handleToggleStageReviewed(item: StageViewItem) {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.summary-markdown {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-primary);
-  word-break: break-word;
-}
-
-.summary-markdown :deep(p) {
-  margin: 0 0 6px;
-}
-
-.summary-markdown :deep(p:last-child),
-.summary-markdown :deep(ul:last-child),
-.summary-markdown :deep(ol:last-child),
-.summary-markdown :deep(pre:last-child) {
-  margin-bottom: 0;
-}
-
-.summary-markdown :deep(ul),
-.summary-markdown :deep(ol) {
-  margin: 0 0 6px;
-  padding-left: 18px;
-}
-
-.summary-markdown :deep(li) {
-  margin: 2px 0;
-}
-
-.summary-markdown :deep(code) {
-  font-family: var(--font-code);
-  font-size: 11px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.summary-markdown :deep(pre) {
-  margin: 0 0 6px;
-  padding: 6px 8px;
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.summary-markdown :deep(pre code) {
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.summary-markdown :deep(h1),
-.summary-markdown :deep(h2),
-.summary-markdown :deep(h3) {
-  margin: 8px 0 4px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.summary-markdown :deep(a) {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.summary-markdown :deep(blockquote) {
-  margin: 0 0 6px;
-  padding: 2px 8px;
-  border-left: 2px solid var(--border-strong);
-  color: var(--text-secondary);
-}
-
-.summary-markdown :deep(hr) {
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  margin: 8px 0;
-}
-
-.summary-markdown :deep(.md-table-wrapper) {
-  overflow-x: auto;
-  margin-bottom: 6px;
-}
-
-.summary-markdown :deep(table) {
-  border-collapse: collapse;
-  font-size: 11px;
-  width: 100%;
-}
-
-.summary-markdown :deep(th),
-.summary-markdown :deep(td) {
-  padding: 3px 6px;
-  border: 1px solid var(--border-subtle);
-  text-align: left;
 }
 
 .stages-section {

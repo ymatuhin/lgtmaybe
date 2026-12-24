@@ -4,10 +4,18 @@ import { computed, ref, watch } from "vue";
 import { loadFileLines } from "../api/tauri";
 import { useI18n } from "../i18n";
 import type { FileDiffDetail } from "../types/ipc";
-import { safeRenderMarkdown } from "../utils/markdownPreview";
+import {
+  safeRenderMarkdownDiff,
+  type MarkdownDiffRenderResult,
+} from "../utils/markdownDiff";
+import {
+  highlightRenderedCodeBlocks,
+  safeRenderMarkdown,
+} from "../utils/markdownPreview";
 
 const props = defineProps<{
   detail: FileDiffDetail;
+  shikiTheme?: string;
 }>();
 
 const { locale, m } = useI18n();
@@ -17,6 +25,8 @@ const afterText = ref<string | null>(null);
 const isLoading = ref(false);
 const beforeEl = ref<HTMLElement | null>(null);
 const afterEl = ref<HTMLElement | null>(null);
+const renderVersion = ref(0);
+let diffRenderResult: MarkdownDiffRenderResult | null = null;
 
 const hasBothSides = computed(
   () =>
@@ -31,6 +41,8 @@ watch(
       cancelled = true;
     });
     isLoading.value = true;
+    renderVersion.value = 0;
+    diffRenderResult = null;
     try {
       const [beforeLines, afterLines] = await Promise.all([
         beforeHash && props.detail.beforeLineCount > 0
@@ -56,31 +68,109 @@ watch(
 );
 
 watch(
-  [beforeEl, beforeText, previewMode, locale],
-  async ([el, text, mode], _prev, onCleanup) => {
+  [
+    beforeEl,
+    afterEl,
+    beforeText,
+    afterText,
+    previewMode,
+    () => props.detail.hunks,
+    locale,
+  ],
+  async ([bEl, aEl, before, after, mode, hunks], _prev, onCleanup) => {
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
     });
-    if (!el || mode !== "split" || text == null) return;
-    await safeRenderMarkdown(el, text, () => cancelled);
+
+    const isCancelled = () => cancelled;
+    const canDiff =
+      before != null &&
+      before.length > 0 &&
+      after != null &&
+      after.length > 0 &&
+      hunks.length > 0;
+
+    if (canDiff) {
+      const targetBefore = mode === "split" ? bEl : null;
+      const targetAfter = aEl;
+      if (!targetBefore && !targetAfter) return;
+      const result = await safeRenderMarkdownDiff({
+        beforeEl: targetBefore,
+        afterEl: targetAfter,
+        beforeMarkdown: before,
+        afterMarkdown: after,
+        hunks,
+        isCancelled,
+      });
+      if (cancelled) return;
+      diffRenderResult = result;
+    } else {
+      diffRenderResult = null;
+      const tasks: Promise<void>[] = [];
+      if (mode === "split" && bEl && before != null) {
+        tasks.push(safeRenderMarkdown(bEl, before, isCancelled));
+      }
+      const afterContent = mode === "after" ? (after ?? before) : after;
+      if (aEl && afterContent != null) {
+        tasks.push(safeRenderMarkdown(aEl, afterContent, isCancelled));
+      }
+      if (tasks.length === 0) return;
+      await Promise.all(tasks);
+    }
+
+    if (!cancelled) {
+      renderVersion.value += 1;
+    }
   },
   { immediate: true, flush: "post" },
 );
 
 watch(
-  [afterEl, afterText, beforeText, previewMode, locale],
-  async ([el, after, before, mode], _prev, onCleanup) => {
+  [beforeEl, afterEl, renderVersion, () => props.shikiTheme],
+  async ([bEl, aEl, version, theme], _prev, onCleanup) => {
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
     });
-    if (!el) return;
-    const text = mode === "after" ? (after ?? before) : after;
-    if (text == null) return;
-    await safeRenderMarkdown(el, text, () => cancelled);
+    if (version === 0 || !theme) return;
+    const isCancelled = () => cancelled;
+    const tasks: Promise<void>[] = [];
+    if (bEl && previewMode.value === "split") {
+      tasks.push(
+        highlightRenderedCodeBlocks(bEl, {
+          shikiTheme: theme,
+          cacheKeyPrefix: `${props.detail.beforeHash ?? props.detail.path}:before`,
+          isCancelled,
+        }).then(() => {
+          if (!cancelled) diffRenderResult?.reapplyBefore();
+        }),
+      );
+    }
+    if (aEl) {
+      const showingBeforeInAfterPane =
+        previewMode.value === "after" && afterText.value == null;
+      const hash = showingBeforeInAfterPane
+        ? props.detail.beforeHash || props.detail.path
+        : props.detail.afterHash ||
+          props.detail.beforeHash ||
+          props.detail.path;
+      const side = showingBeforeInAfterPane ? "before" : "after";
+      tasks.push(
+        highlightRenderedCodeBlocks(aEl, {
+          shikiTheme: theme,
+          cacheKeyPrefix: `${hash}:${side}`,
+          isCancelled,
+        }).then(() => {
+          if (!cancelled) diffRenderResult?.reapplyAfter();
+        }),
+      );
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
   },
-  { immediate: true, flush: "post" },
+  { flush: "post" },
 );
 </script>
 
@@ -116,11 +206,11 @@ watch(
     >
       <article class="md-pane">
         <header class="md-pane-title">{{ m.markdownDiff.before }}</header>
-        <div ref="beforeEl" class="md-prose" />
+        <div ref="beforeEl" class="md-prose md-prose--split" />
       </article>
       <article class="md-pane">
         <header class="md-pane-title">{{ m.markdownDiff.after }}</header>
-        <div ref="afterEl" class="md-prose" />
+        <div ref="afterEl" class="md-prose md-prose--split" />
       </article>
     </div>
 
@@ -159,26 +249,27 @@ watch(
 }
 
 .md-single {
-  --md-content-width: 860px;
-  padding: 24px 28px;
+  --md-content-width: 760px;
+  padding: 28px clamp(20px, 4%, 56px) 48px;
 }
 
 .md-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  padding: 12px 16px;
+  padding: 12px 16px 20px;
 }
 
 .md-pane {
+  min-inline-size: 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .md-pane-title {
-  padding: 5px 12px;
+  padding: 6px 14px;
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -187,7 +278,7 @@ watch(
 }
 
 .md-pane .md-prose {
-  padding: 16px 18px;
+  padding: 18px 20px 24px;
 }
 
 .md-empty {
@@ -200,108 +291,6 @@ watch(
   margin-inline: auto;
 }
 
-.md-prose {
-  font-size: 15px;
-  line-height: 1.65;
-  color: var(--text-primary);
-  overflow-wrap: break-word;
-}
-
-.md-prose :deep(h1),
-.md-prose :deep(h2),
-.md-prose :deep(h3),
-.md-prose :deep(h4) {
-  margin-block: 1.15em 0.45em;
-  line-height: 1.3;
-}
-
-.md-prose :deep(h1:first-child),
-.md-prose :deep(h2:first-child),
-.md-prose :deep(p:first-child),
-.md-prose :deep(.md-table-wrapper:first-child) {
-  margin-block-start: 0;
-}
-
-.md-prose :deep(h1) {
-  font-size: 1.45em;
-  padding-bottom: 0.25em;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.md-prose :deep(h2) {
-  font-size: 1.2em;
-  padding-bottom: 0.2em;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.md-prose :deep(code) {
-  font-family: var(--font-code);
-  font-size: 0.9em;
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--bg-elevated);
-}
-
-.md-prose :deep(pre) {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  overflow: auto;
-}
-
-.md-prose :deep(pre code) {
-  padding: 0;
-  background: transparent;
-}
-
-.md-prose :deep(blockquote) {
-  margin: 0.85em 0;
-  padding: 2px 12px;
-  border-left: 3px solid var(--border-strong);
-  color: var(--text-secondary);
-}
-
-.md-prose :deep(.md-table-wrapper) {
-  max-inline-size: 100%;
-  overflow-x: auto;
-  margin-block: 0.9em;
-}
-
-.md-prose :deep(.md-table-wrapper:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
-.md-prose :deep(table) {
-  border-collapse: collapse;
-  inline-size: 100%;
-  margin: 0;
-  font-size: 14px;
-}
-
-.md-prose :deep(th),
-.md-prose :deep(td) {
-  border: 1px solid var(--border-subtle);
-  padding: 6px 10px;
-  text-align: left;
-  word-break: normal;
-  overflow-wrap: normal;
-}
-
-.md-prose :deep(th) {
-  background: var(--bg-elevated);
-}
-
-.md-prose :deep(a) {
-  color: var(--accent);
-}
-
-.md-prose :deep(img) {
-  max-inline-size: 100%;
-}
-
 .md-single .md-prose :deep(> *) {
   max-inline-size: var(--md-content-width);
   margin-inline: auto;
@@ -310,7 +299,7 @@ watch(
 .md-single .md-prose :deep(> .md-table-wrapper) {
   inline-size: max-content;
   min-inline-size: min(100%, var(--md-content-width));
-  max-inline-size: min(100%, calc(var(--md-content-width) * 1.5));
+  max-inline-size: min(100%, calc(var(--md-content-width) * 1.45));
   margin-inline: auto;
 }
 </style>

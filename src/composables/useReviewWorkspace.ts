@@ -122,7 +122,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   collapseImports: false,
   wordWrap: true,
   leftPanelOpen: true,
-  rightPanelOpen: false,
   leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
   rightPanelWidthPx: PANEL_WIDTH_BOUNDS.right.default,
   previewByFileType: {},
@@ -230,7 +229,7 @@ export function useReviewWorkspace() {
   const fileFilter = ref<FileFilter>("all");
   const searchQuery = ref("");
   const selectedStageId = ref<string | null>(null);
-  const windowRightPanelOpen = ref(false);
+  const isRightPanelOpen = ref(false);
 
   // Loading & error states
   const isLoadingEntries = ref(false);
@@ -272,10 +271,6 @@ export function useReviewWorkspace() {
     repoContext.value
       ? workspaceTargetKey(repoContext.value, compareSource.value)
       : null,
-  );
-
-  const isRightPanelOpen = computed(
-    () => windowRightPanelOpen.value || settings.value.rightPanelOpen,
   );
 
   const activeReviewContext = computed<ReviewContext | null>(() => {
@@ -379,14 +374,7 @@ export function useReviewWorkspace() {
   });
 
   function toggleRightPanel() {
-    if (isRightPanelOpen.value) {
-      windowRightPanelOpen.value = false;
-      if (settings.value.rightPanelOpen) {
-        patchSettings({ rightPanelOpen: false });
-      }
-    } else {
-      patchSettings({ rightPanelOpen: true });
-    }
+    isRightPanelOpen.value = !isRightPanelOpen.value;
   }
 
   function toggleLeftPanel() {
@@ -764,6 +752,7 @@ export function useReviewWorkspace() {
       commits.value = [];
       refs.value = [];
       resetDiffState();
+      isRightPanelOpen.value = false;
       loadingContextLabel.value = scanLabel;
 
       // Load commits and refs in parallel with diff entries so git log doesn't block diff display
@@ -783,9 +772,9 @@ export function useReviewWorkspace() {
         loadingContextLabel.value = null;
       }
       if (switchId === repoSwitchSeq && loadToken === contextLoadingSeq) {
-        windowRightPanelOpen.value = Boolean(
-          openReviewPanel && activeReviewContext.value,
-        );
+        if (openReviewPanel && activeReviewContext.value) {
+          isRightPanelOpen.value = true;
+        }
         if (warningMessage) {
           notify(warningMessage);
         }
@@ -1251,17 +1240,17 @@ export function useReviewWorkspace() {
     options: {
       getSavedLabel: () => string;
       getErrorPrefix: () => string;
-      clearTemporaryCodeViews?: boolean;
+      resetWindowUi?: boolean;
     },
   ) {
     settingsSaveSeq += 1;
     try {
       settings.value = normalizeSettings(await saveSettings(next));
-      if (
-        options.clearTemporaryCodeViews &&
-        temporaryCodeViewPaths.value.size > 0
-      ) {
-        temporaryCodeViewPaths.value = new Set();
+      if (options.resetWindowUi) {
+        isRightPanelOpen.value = false;
+        if (temporaryCodeViewPaths.value.size > 0) {
+          temporaryCodeViewPaths.value = new Set();
+        }
       }
       applyThemeAndTypography();
       if (repoContext.value) {
@@ -1290,13 +1279,12 @@ export function useReviewWorkspace() {
   }
 
   async function resetSettings() {
-    windowRightPanelOpen.value = false;
     await saveAndApplySettings(
       createDefaultSettings(settings.value.recentRepos),
       {
         getSavedLabel: () => getMessages().workspace.settingsReset,
         getErrorPrefix: () => getMessages().workspace.resetSettingsError,
-        clearTemporaryCodeViews: true,
+        resetWindowUi: true,
       },
     );
   }

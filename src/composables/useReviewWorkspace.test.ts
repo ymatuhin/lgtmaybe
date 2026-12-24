@@ -191,7 +191,7 @@ function setupWorkspaceTestEnv() {
 describe("useReviewWorkspace review context and stages", () => {
   beforeEach(setupWorkspaceTestEnv);
 
-  it("opens the right panel for the current window when context is applied without changing global settings", async () => {
+  it("opens the right panel on open only when context is applied and has displayable info", async () => {
     const context: ReviewContext = {
       generatedAt: 10,
       summary: "Refactored CLI",
@@ -209,13 +209,56 @@ describe("useReviewWorkspace review context and stages", () => {
     await ws.init();
     expect(ws.isRightPanelOpen.value).toBe(false);
 
+    // Opened from AI with displayable context -> opens right panel without persisting to settings
     await ws.openRepo("/repo", null, "/tmp/ctx.json");
     expect(apiMocks.openRepo).toHaveBeenCalledWith("/repo", null, "/tmp/ctx.json");
     expect(ws.activeReviewContext.value?.summary).toBe("Refactored CLI");
     expect(ws.isRightPanelOpen.value).toBe(true);
-    expect(ws.settings.value.rightPanelOpen).toBe(false);
+    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
 
-    // Switching to another repo without --context resets the window-only panel open flag
+    // Opened without --context even when cached review context exists -> stays closed
+    apiMocks.openRepo.mockResolvedValueOnce(
+      makeOpenRepoResponse(makeRepoContext("/repo"), { contextApplied: false }),
+    );
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("hash-r", "uncommitted", [makeEntry("a.ts")], context),
+    );
+    await ws.openRepo("/repo");
+    expect(ws.activeReviewContext.value?.summary).toBe("Refactored CLI");
+    expect(ws.isRightPanelOpen.value).toBe(false);
+
+    // Opened from AI when context has no displayable info (e.g. only auto-accepted files and no summary) -> stays closed
+    apiMocks.openRepo.mockResolvedValueOnce(
+      makeOpenRepoResponse(makeRepoContext("/repo"), { contextApplied: true }),
+    );
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse(
+        "hash-r",
+        "uncommitted",
+        [{ ...makeEntry("pnpm-lock.yaml"), reviewStatus: "reviewed", autoAccepted: true }],
+        {
+          generatedAt: 11,
+          summary: null,
+          scopeKey: "uncommitted:head123",
+          stages: [
+            {
+              id: "stage-1",
+              title: "Lockfile",
+              description: "",
+              order: 1,
+              files: [{ path: "pnpm-lock.yaml", note: null, symbol: null }],
+            },
+          ],
+        },
+      ),
+    );
+    await ws.openRepo("/repo", null, "/tmp/auto-only.json");
+    expect(ws.activeReviewContext.value).toBeNull();
+    expect(ws.isRightPanelOpen.value).toBe(false);
+
+    // Switching to another repo without --context resets the panel open flag
+    await ws.openRepo("/repo", null, "/tmp/ctx.json");
+    expect(ws.isRightPanelOpen.value).toBe(true);
     apiMocks.openRepo.mockResolvedValueOnce(
       makeOpenRepoResponse(makeRepoContext("/repo-other")),
     );
@@ -1182,10 +1225,9 @@ describe("useReviewWorkspace batch review", () => {
 describe("useReviewWorkspace sidebar layout persistence", () => {
   beforeEach(setupWorkspaceTestEnv);
 
-  it("persists sidebar widths and visibility across repo switches and restarts", async () => {
+  it("persists sidebar widths and left panel visibility without persisting right panel open state", async () => {
     apiMocks.getSettings.mockResolvedValueOnce({
       ...DEFAULT_SETTINGS,
-      rightPanelOpen: true,
     });
     let lastSaved: AppSettings | null = null;
     apiMocks.saveSettings.mockImplementation(async (next: AppSettings) => {
@@ -1206,34 +1248,33 @@ describe("useReviewWorkspace sidebar layout persistence", () => {
     ws.setPanelWidth("left", 374.6);
     ws.setPanelWidth("right", 999);
     ws.toggleLeftPanel();
-    ws.toggleRightPanel();
 
-    const expectedHidden = {
+    const expectedLayout = {
       leftPanelWidthPx: 375,
       rightPanelWidthPx: 540,
       leftPanelOpen: false,
-      rightPanelOpen: false,
     };
-    expect(ws.settings.value).toMatchObject(expectedHidden);
-    expect(lastSaved).toMatchObject(expectedHidden);
+    expect(ws.settings.value).toMatchObject(expectedLayout);
+    expect(lastSaved).toMatchObject(expectedLayout);
 
-    // Switching to another repository keeps sidebar state intact
-    await ws.openRepo("/repos/project-b");
-    expect(ws.settings.value).toMatchObject(expectedHidden);
-
-    // Opening right panel persists rightPanelOpen: true
-    ws.toggleRightPanel();
-    expect(ws.settings.value.rightPanelOpen).toBe(true);
-    expect(apiMocks.saveSettings).toHaveBeenLastCalledWith(
-      expect.objectContaining({ rightPanelOpen: true }),
-    );
+    // Manually opening right panel only affects current window and does not write settings
     apiMocks.saveSettings.mockClear();
+    ws.toggleRightPanel();
+    expect(ws.isRightPanelOpen.value).toBe(true);
+    expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+    // Switching to another repository keeps persisted sidebar layout and closes right panel
+    await ws.openRepo("/repos/project-b");
+    expect(ws.settings.value).toMatchObject(expectedLayout);
+    expect(ws.isRightPanelOpen.value).toBe(false);
 
     // Setting the same width again is a no-op
     ws.setPanelWidth("left", 375);
     expect(apiMocks.saveSettings).not.toHaveBeenCalled();
 
-    // Fresh workspace instance (app restart / new window) restores the last saved payload
+    // Fresh workspace instance (app restart / new window) restores persisted widths & left panel, right panel starts closed
+    ws.toggleRightPanel();
+    expect(ws.isRightPanelOpen.value).toBe(true);
     ws.dispose();
     expect(lastSaved).not.toBeNull();
     apiMocks.getSettings.mockResolvedValueOnce(lastSaved!);
@@ -1244,8 +1285,8 @@ describe("useReviewWorkspace sidebar layout persistence", () => {
       leftPanelWidthPx: 375,
       rightPanelWidthPx: 540,
       leftPanelOpen: false,
-      rightPanelOpen: true,
     });
+    expect(ws2.isRightPanelOpen.value).toBe(false);
     ws2.dispose();
   });
 
@@ -1296,7 +1337,6 @@ describe("useReviewWorkspace resetSettings", () => {
       collapseImports: true,
       wordWrap: false,
       leftPanelOpen: false,
-      rightPanelOpen: false,
       leftPanelWidthPx: 420,
       rightPanelWidthPx: 460,
       previewByFileType: { markdown: true, svg: false },
@@ -1358,6 +1398,7 @@ describe("useReviewWorkspace resetSettings", () => {
 
     const ws = useReviewWorkspace();
     await ws.init();
+    ws.toggleRightPanel();
     ws.showFileCodeTemporarily("icon.svg");
     apiMocks.saveSettings.mockRejectedValueOnce(new Error("disk full"));
 
@@ -1365,6 +1406,7 @@ describe("useReviewWorkspace resetSettings", () => {
 
     expect(ws.settings.value.fontSizePx).toBe(18);
     expect(ws.settings.value.leftPanelOpen).toBe(false);
+    expect(ws.isRightPanelOpen.value).toBe(true);
     expect(ws.isFileInPreview("icon.svg")).toBe(false);
     expect(ws.statusMessage.value).toBe("Failed to reset settings: disk full");
     ws.dispose();
