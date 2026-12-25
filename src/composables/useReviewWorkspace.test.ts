@@ -1487,3 +1487,180 @@ describe("formatFileLocation and clipboard helpers", () => {
     ws.dispose();
   });
 });
+
+describe("useReviewWorkspace live git updates and updated badge acknowledgement", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("preserves gitChanged across debounced events, reloads when beforeHash changes, and refreshes on external focus change", async () => {
+    vi.useFakeTimers();
+    try {
+      let repoChangedHandler!: (payload: {
+        repoPath: string;
+        gitChanged: boolean;
+      }) => void;
+      apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
+        repoChangedHandler = handler;
+        return () => {};
+      });
+
+      const initialCtx = makeRepoContext("/repos/live");
+      apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(initialCtx));
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse("r1", "uncommitted", [
+          { ...makeEntry("src/a.ts"), beforeHash: "before-v1", contentHash: "after-v1" },
+        ]),
+      );
+
+      const ws = useReviewWorkspace();
+      await ws.init();
+      await ws.openRepo("/repos/live");
+      ws.setPathVisible("src/a.ts", true);
+      ws.ensureFileLoaded("src/a.ts", { priority: "high" });
+      await vi.waitFor(() => {
+        expect(ws.fileDiffsByPath.value["src/a.ts"]).toBeDefined();
+      });
+
+      apiMocks.loadFileDiff.mockClear();
+      apiMocks.loadRepoContext.mockClear();
+      apiMocks.loadCommits.mockClear();
+      apiMocks.loadRefs.mockClear();
+
+      // gitChanged=true followed quickly by gitChanged=false must NOT lose gitChanged=true,
+      // and a beforeHash-only change (e.g. git reset --soft) must still reload the file diff.
+      apiMocks.loadRepoContext.mockResolvedValueOnce({
+        ...initialCtx,
+        currentBranch: "feat/external",
+        headSha: "head-2",
+      });
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse("r1", "uncommitted", [
+          { ...makeEntry("src/a.ts"), beforeHash: "before-v0", contentHash: "after-v1" },
+        ]),
+      );
+
+      repoChangedHandler({ repoPath: "/repos/live", gitChanged: true });
+      await vi.advanceTimersByTimeAsync(100);
+      repoChangedHandler({ repoPath: "/repos/live", gitChanged: false });
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(apiMocks.loadRepoContext).toHaveBeenCalledTimes(1);
+      expect(apiMocks.loadCommits).toHaveBeenCalledTimes(1);
+      expect(apiMocks.loadRefs).toHaveBeenCalledTimes(1);
+      expect(ws.repoContext.value?.currentBranch).toBe("feat/external");
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/a.ts" }),
+      );
+
+      // Window focus with unchanged branch/HEAD does not re-scan entries,
+      // whereas a changed HEAD/branch refreshes entries and commits.
+      apiMocks.loadDiffEntries.mockClear();
+      apiMocks.loadCommits.mockClear();
+      apiMocks.loadRepoContext.mockResolvedValueOnce({
+        ...initialCtx,
+        currentBranch: "feat/external",
+        headSha: "head-2",
+      });
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(apiMocks.loadDiffEntries).not.toHaveBeenCalled();
+
+      apiMocks.loadRepoContext.mockResolvedValueOnce({
+        ...initialCtx,
+        currentBranch: "main",
+        headSha: "head-3",
+      });
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse("r1", "uncommitted", [makeEntry("src/b.ts")]),
+      );
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => {
+        expect(ws.entries.value.map((e) => e.path)).toEqual(["src/b.ts"]);
+      });
+      expect(apiMocks.loadCommits).toHaveBeenCalledTimes(1);
+
+      // Switching repo clears per-file overrides (expanded mechanical, forced full view, sinceLastReview)
+      ws.revealMechanicalDiff("src/b.ts");
+      expect(ws.expandedMechanicalPaths.value.has("src/b.ts")).toBe(true);
+      apiMocks.openRepo.mockResolvedValueOnce(
+        makeOpenRepoResponse(makeRepoContext("/repos/other")),
+      );
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse("r2", "uncommitted", [makeEntry("src/b.ts")]),
+      );
+      await ws.openRepo("/repos/other");
+      expect(ws.expandedMechanicalPaths.value.has("src/b.ts")).toBe(false);
+
+      ws.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears updated badge on acknowledgement and restores it on any new update or revert", async () => {
+    const repo = makeRepoContext("/repos/updates");
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repo));
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("r1", "uncommitted", [
+        {
+          ...makeEntry("src/a.ts"),
+          beforeHash: "b1",
+          contentHash: "h2",
+          reviewStatus: "updated",
+        },
+      ]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+    expect(ws.entries.value[0].reviewStatus).toBe("updated");
+
+    // Acknowledge h2 -> becomes unreviewed and stays unreviewed across refresh with same h2
+    expect(ws.acknowledgeUpdatedFile("src/a.ts")).toBe(true);
+    expect(ws.entries.value[0].reviewStatus).toBe("unreviewed");
+
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("r1", "uncommitted", [
+        {
+          ...makeEntry("src/a.ts"),
+          beforeHash: "b1",
+          contentHash: "h2",
+          reviewStatus: "updated",
+        },
+      ]),
+    );
+    await ws.refreshRepo();
+    expect(ws.entries.value[0].reviewStatus).toBe("unreviewed");
+
+    // New update h3 -> badge returns!
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("r1", "uncommitted", [
+        {
+          ...makeEntry("src/a.ts"),
+          beforeHash: "b1",
+          contentHash: "h3",
+          reviewStatus: "updated",
+        },
+      ]),
+    );
+    await ws.refreshRepo();
+    expect(ws.entries.value[0].reviewStatus).toBe("updated");
+
+    // Reverting back to h2 after h3 also shows updated badge (not stuck acknowledged)
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("r1", "uncommitted", [
+        {
+          ...makeEntry("src/a.ts"),
+          beforeHash: "b1",
+          contentHash: "h2",
+          reviewStatus: "updated",
+        },
+      ]),
+    );
+    await ws.refreshRepo();
+    expect(ws.entries.value[0].reviewStatus).toBe("updated");
+
+    ws.dispose();
+  });
+});

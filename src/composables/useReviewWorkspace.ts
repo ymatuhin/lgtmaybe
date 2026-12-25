@@ -203,6 +203,30 @@ function sameRecentRepoPaths(a: RecentRepo[], b: RecentRepo[]): boolean {
   return a.length === b.length && a.every((item, idx) => item.path === b[idx]?.path);
 }
 
+function entryVersionKey(
+  entry: Pick<DiffFileEntry, "beforeHash" | "contentHash">,
+): string {
+  return `${entry.beforeHash ?? ""}\0${entry.contentHash}`;
+}
+
+function hasEntryDiffChanged(prev: DiffFileEntry, next: DiffFileEntry): boolean {
+  return (
+    prev.contentHash !== next.contentHash ||
+    prev.beforeHash !== next.beforeHash ||
+    prev.status !== next.status ||
+    prev.oldPath !== next.oldPath ||
+    prev.additions !== next.additions ||
+    prev.deletions !== next.deletions ||
+    prev.beforeSizeBytes !== next.beforeSizeBytes ||
+    prev.afterSizeBytes !== next.afterSizeBytes ||
+    prev.reviewStatus !== next.reviewStatus ||
+    prev.isBinary !== next.isBinary ||
+    prev.isImage !== next.isImage ||
+    prev.isLarge !== next.isLarge ||
+    prev.isMinified !== next.isMinified
+  );
+}
+
 export function useReviewWorkspace() {
   const settings = ref<AppSettings>(createDefaultSettings());
   const prefersDark = ref(
@@ -250,6 +274,7 @@ export function useReviewWorkspace() {
   let unlistenWatcher: UnlistenFn | null = null;
   let unlistenEnrichment: UnlistenFn | null = null;
   let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingGitChanged = false;
   let mediaQueryList: MediaQueryList | null = null;
   let mediaChangeHandler: ((ev: MediaQueryListEvent) => void) | null = null;
   let entriesRequestSeq = 0;
@@ -260,6 +285,7 @@ export function useReviewWorkspace() {
   let isSwitchingBranch = false;
   let feedGeneration = 0;
   const pathRequestSeq = new Map<string, number>();
+  const seenUpdatedVersions = new Map<string, string>();
   let settingsSaveSeq = 0;
   let lastSyncedLocale: UiLocale | null = null;
 
@@ -479,23 +505,31 @@ export function useReviewWorkspace() {
     }
   }
 
-  async function refreshRepoContext() {
+  async function refreshRepoContext(): Promise<{
+    changedHeadOrBranch: boolean;
+    rootPath: string;
+  } | null> {
     const current = repoContext.value;
-    if (!current) return;
+    if (!current) return null;
     const switchId = repoSwitchSeq;
     const seq = ++repoContextSeq;
     try {
       const next = await loadRepoContext(current.rootPath);
-      if (switchId !== repoSwitchSeq || seq !== repoContextSeq) return;
+      if (switchId !== repoSwitchSeq || seq !== repoContextSeq) return null;
       if (!sameRecentRepoPaths(settings.value.recentRepos, next.recentRepos)) {
         settings.value = { ...settings.value, recentRepos: next.recentRepos };
       }
-      if (next.rootPath !== current.rootPath) return;
+      if (next.rootPath !== current.rootPath) return null;
+      const changedHeadOrBranch =
+        next.headSha !== current.headSha ||
+        next.currentBranch !== current.currentBranch;
       repoContext.value = next;
+      return { changedHeadOrBranch, rootPath: next.rootPath };
     } catch {
       if (switchId === repoSwitchSeq && seq === repoContextSeq) {
         void refreshRecentRepos();
       }
+      return null;
     }
   }
 
@@ -504,7 +538,25 @@ export function useReviewWorkspace() {
     if (current) {
       const switchId = repoSwitchSeq;
       const refsSeq = ++refsRequestSeq;
-      void refreshRepoContext();
+      void refreshRepoContext().then((res) => {
+        if (
+          !res ||
+          !res.changedHeadOrBranch ||
+          isSwitchingBranch ||
+          switchId !== repoSwitchSeq
+        ) {
+          return;
+        }
+        void refreshEntries(true);
+        void loadCommits(res.rootPath)
+          .then((commitList) => {
+            if (switchId !== repoSwitchSeq) return;
+            commits.value = commitList;
+          })
+          .catch(() => {
+            // Non-Tauri preview or unavailable repo
+          });
+      });
       void loadRefs(current.rootPath)
         .then((refList) => {
           if (switchId !== repoSwitchSeq || refsSeq !== refsRequestSeq) {
@@ -556,9 +608,13 @@ export function useReviewWorkspace() {
         if (compareSource.value.kind !== "uncommitted" && !gitChanged) {
           return;
         }
+        pendingGitChanged = pendingGitChanged || gitChanged;
         if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
         refreshDebounceTimer = setTimeout(() => {
-          void handleLiveRepoChange(gitChanged);
+          const hadGitChange = pendingGitChanged;
+          pendingGitChanged = false;
+          refreshDebounceTimer = null;
+          void handleLiveRepoChange(hadGitChange);
         }, 250);
       });
     } catch {
@@ -582,7 +638,11 @@ export function useReviewWorkspace() {
         let anyChanged = false;
         const nextEntries = entries.value.map((entry) => {
           const upd = byPath.get(entry.path);
-          if (!upd || upd.contentHash !== entry.contentHash) {
+          if (
+            !upd ||
+            upd.contentHash !== entry.contentHash ||
+            (upd.beforeHash && entry.beforeHash && upd.beforeHash !== entry.beforeHash)
+          ) {
             return entry;
           }
           anyChanged = true;
@@ -645,6 +705,7 @@ export function useReviewWorkspace() {
     }
     if (statusTimer) clearTimeout(statusTimer);
     if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
+    pendingGitChanged = false;
   }
 
   async function handleLiveRepoChange(gitChanged: boolean) {
@@ -710,8 +771,69 @@ export function useReviewWorkspace() {
     if (fileFilter.value !== "unreviewed") {
       fileFilter.value = "all";
     }
+    expandedMechanicalPaths.value = new Set();
+    forcedFullViewPaths.value = new Set();
+    sinceLastReviewPaths.value = new Set();
     temporaryCodeViewPaths.value = new Set();
+    seenUpdatedVersions.clear();
     clearLoadedDiffs();
+  }
+
+  function applySeenUpdatedVersions(rawEntries: DiffFileEntry[]): DiffFileEntry[] {
+    const currentPaths = new Set(rawEntries.map((e) => e.path));
+    for (const path of seenUpdatedVersions.keys()) {
+      if (!currentPaths.has(path)) {
+        seenUpdatedVersions.delete(path);
+      }
+    }
+    return rawEntries.map((entry) => {
+      if (entry.reviewStatus !== "updated") {
+        seenUpdatedVersions.delete(entry.path);
+        return entry;
+      }
+      const ver = entryVersionKey(entry);
+      if (seenUpdatedVersions.get(entry.path) === ver) {
+        return { ...entry, reviewStatus: "unreviewed" };
+      }
+      // Clear any stale acknowledged version so a future revert to it also re-badges
+      seenUpdatedVersions.delete(entry.path);
+      return entry;
+    });
+  }
+
+  function acknowledgeUpdatedFile(path: string): boolean {
+    const entry = entriesByPath.value.get(path);
+    if (!entry || entry.reviewStatus !== "updated") return false;
+    seenUpdatedVersions.set(path, entryVersionKey(entry));
+    entries.value = entries.value.map((item) =>
+      item.path === path ? { ...item, reviewStatus: "unreviewed" } : item,
+    );
+    return true;
+  }
+
+  function exportSeenUpdatedVersions(): Record<string, string> {
+    return Object.fromEntries(seenUpdatedVersions.entries());
+  }
+
+  function restoreSeenUpdatedVersions(
+    saved: Record<string, string> | undefined,
+  ) {
+    seenUpdatedVersions.clear();
+    if (!saved) return;
+    let changed = false;
+    const nextEntries = entries.value.map((entry) => {
+      if (entry.reviewStatus !== "updated") return entry;
+      const ver = entryVersionKey(entry);
+      if (saved[entry.path] === ver) {
+        seenUpdatedVersions.set(entry.path, ver);
+        changed = true;
+        return { ...entry, reviewStatus: "unreviewed" as const };
+      }
+      return entry;
+    });
+    if (changed) {
+      entries.value = nextEntries;
+    }
   }
 
   async function runRepoTransition(options: {
@@ -726,11 +848,12 @@ export function useReviewWorkspace() {
     errorPrefix: string;
     onError?: () => void;
     blockWatcher?: boolean;
-  }) {
+  }): Promise<boolean> {
     if (refreshDebounceTimer) {
       clearTimeout(refreshDebounceTimer);
       refreshDebounceTimer = null;
     }
+    pendingGitChanged = false;
     const switchId = ++repoSwitchSeq;
     const loadToken = ++contextLoadingSeq;
     if (options.blockWatcher) {
@@ -746,11 +869,12 @@ export function useReviewWorkspace() {
         openReviewPanel,
         warningMessage,
       } = await options.execute();
-      if (switchId !== repoSwitchSeq) return;
+      if (switchId !== repoSwitchSeq) return false;
       if (refreshDebounceTimer) {
         clearTimeout(refreshDebounceTimer);
         refreshDebounceTimer = null;
       }
+      pendingGitChanged = false;
 
       repoContextSeq += 1;
       const refsSeq = ++refsRequestSeq;
@@ -790,11 +914,13 @@ export function useReviewWorkspace() {
         }
       }
       await metaPromise;
+      return switchId === repoSwitchSeq;
     } catch (err) {
       if (switchId === repoSwitchSeq) {
         options.onError?.();
         notify(`${options.errorPrefix}: ${formatError(err)}`);
       }
+      return false;
     } finally {
       if (options.blockWatcher) {
         isSwitchingBranch = false;
@@ -802,6 +928,7 @@ export function useReviewWorkspace() {
           clearTimeout(refreshDebounceTimer);
           refreshDebounceTimer = null;
         }
+        pendingGitChanged = false;
       }
       if (switchId === repoSwitchSeq) {
         if (loadToken === contextLoadingSeq) {
@@ -820,10 +947,10 @@ export function useReviewWorkspace() {
       compareSource?: CompareSource | null;
       openReviewPanel?: boolean;
     },
-  ) {
+  ): Promise<boolean> {
     const repoName = path.replace(/\/+$/, "").split("/").pop() || path;
     const msg = getMessages().workspace;
-    await runRepoTransition({
+    return runRepoTransition({
       initialLabel: msg.openingRepo(repoName),
       execute: async () => {
         const res = await invokeOpenRepo(path, refArg, contextPath);
@@ -853,6 +980,7 @@ export function useReviewWorkspace() {
       clearTimeout(refreshDebounceTimer);
       refreshDebounceTimer = null;
     }
+    pendingGitChanged = false;
     repoSwitchSeq += 1;
     contextLoadingSeq += 1;
     entriesRequestSeq += 1;
@@ -930,7 +1058,8 @@ export function useReviewWorkspace() {
     try {
       const res = await loadDiffEntries(repoContext.value.rootPath, compareSource.value);
       if (reqId !== entriesRequestSeq) return;
-      entries.value = res.entries;
+      const nextEntries = applySeenUpdatedVersions(res.entries);
+      entries.value = nextEntries;
       session.value = res.session;
       totalAdditions.value = res.totalAdditions;
       totalDeletions.value = res.totalDeletions;
@@ -938,12 +1067,40 @@ export function useReviewWorkspace() {
         selectedStageId.value = null;
       }
 
-      const nextPaths = new Set(res.entries.map((e) => e.path));
+      const nextPaths = new Set(nextEntries.map((e) => e.path));
 
       if (!preserveSelection) {
         clearLoadedDiffs();
         selectedFilePath.value = null;
         return;
+      }
+
+      for (const path of Array.from(visiblePaths)) {
+        if (!nextPaths.has(path)) visiblePaths.delete(path);
+      }
+      for (const path of Array.from(sinceLastReviewPaths.value)) {
+        const entry = entriesByPath.value.get(path);
+        if (!entry || entry.reviewStatus === "reviewed") {
+          sinceLastReviewPaths.value.delete(path);
+        }
+      }
+      for (const path of Array.from(expandedMechanicalPaths.value)) {
+        if (!nextPaths.has(path)) expandedMechanicalPaths.value.delete(path);
+      }
+      for (const path of Array.from(forcedFullViewPaths.value)) {
+        if (!nextPaths.has(path)) forcedFullViewPaths.value.delete(path);
+      }
+      if (temporaryCodeViewPaths.value.size > 0) {
+        let tempPruned = false;
+        const nextTemp = new Set<string>();
+        for (const path of temporaryCodeViewPaths.value) {
+          if (nextPaths.has(path)) {
+            nextTemp.add(path);
+          } else {
+            tempPruned = true;
+          }
+        }
+        if (tempPruned) temporaryCodeViewPaths.value = nextTemp;
       }
 
       // Prune removed files from per-file caches
@@ -960,13 +1117,13 @@ export function useReviewWorkspace() {
       imageDiffsByPath.value = prunedImageDiffs;
 
       if (selectedFilePath.value && !nextPaths.has(selectedFilePath.value)) {
-        selectedFilePath.value = res.entries[0]?.path ?? null;
-      } else if (!selectedFilePath.value && res.entries.length > 0) {
-        const firstUnreviewed = res.entries.find((e) => e.reviewStatus !== "reviewed");
-        selectedFilePath.value = (firstUnreviewed ?? res.entries[0]).path;
+        selectedFilePath.value = nextEntries[0]?.path ?? null;
+      } else if (!selectedFilePath.value && nextEntries.length > 0) {
+        const firstUnreviewed = nextEntries.find((e) => e.reviewStatus !== "reviewed");
+        selectedFilePath.value = (firstUnreviewed ?? nextEntries[0]).path;
       }
 
-      // Incrementally reload only cached or visible files whose content or status changed
+      // Incrementally reload only cached or visible files whose content or diff metadata changed
       const pathsToCheck = new Set<string>([
         ...Object.keys(prunedFileDiffs),
         ...Object.keys(prunedImageDiffs),
@@ -986,11 +1143,7 @@ export function useReviewWorkspace() {
         const alreadyLoaded = loadAsImage
           ? path in prunedImageDiffs
           : path in prunedFileDiffs;
-        const changed =
-          !prevEntry ||
-          prevEntry.contentHash !== nextEntry.contentHash ||
-          prevEntry.reviewStatus !== nextEntry.reviewStatus ||
-          prevEntry.isLarge !== nextEntry.isLarge;
+        const changed = !prevEntry || hasEntryDiffChanged(prevEntry, nextEntry);
         if (changed) {
           if (loadAsImage && path in prunedFileDiffs) {
             delete prunedFileDiffs[path];
@@ -1001,7 +1154,10 @@ export function useReviewWorkspace() {
           }
         }
         if (!alreadyLoaded || changed) {
-          ensureFileLoaded(path, { forceReload: true });
+          ensureFileLoaded(path, {
+            forceReload: true,
+            priority: path === selectedFilePath.value ? "high" : "normal",
+          });
         }
       }
       if (fileDiffsPruned) fileDiffsByPath.value = { ...prunedFileDiffs };
@@ -1251,6 +1407,9 @@ export function useReviewWorkspace() {
             }
           : item,
       );
+      for (const p of targetPaths) {
+        seenUpdatedVersions.delete(p);
+      }
       if (reviewed) {
         for (const p of targetPaths) {
           sinceLastReviewPaths.value.delete(p);
@@ -1566,7 +1725,9 @@ export function useReviewWorkspace() {
       selectedStageId.value = null;
       sinceLastReviewPaths.value = new Set();
       expandedMechanicalPaths.value = new Set();
+      forcedFullViewPaths.value = new Set();
       temporaryCodeViewPaths.value = new Set();
+      seenUpdatedVersions.clear();
       clearLoadedDiffs();
       feedResetVersion.value += 1;
       await refreshEntries(false);
@@ -1621,6 +1782,9 @@ export function useReviewWorkspace() {
     refreshRepo,
     ensureFileLoaded,
     setPathVisible,
+    acknowledgeUpdatedFile,
+    exportSeenUpdatedVersions,
+    restoreSeenUpdatedVersions,
     toggleFileReviewed,
     setPathsReviewed,
     updateSettings,

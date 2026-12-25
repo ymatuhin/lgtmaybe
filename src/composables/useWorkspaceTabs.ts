@@ -10,6 +10,7 @@ export interface TabUiSnapshot {
   collapsedFilePaths: string[];
   fileFilter: FileFilter;
   searchQuery: string;
+  seenUpdatedVersions?: Record<string, string>;
 }
 
 export interface WorkspaceTab {
@@ -69,6 +70,9 @@ export function useWorkspaceTabs() {
     current.snapshot = {
       ...snapshot,
       collapsedFilePaths: [...snapshot.collapsedFilePaths],
+      seenUpdatedVersions: snapshot.seenUpdatedVersions
+        ? { ...snapshot.seenUpdatedVersions }
+        : undefined,
     };
   }
 

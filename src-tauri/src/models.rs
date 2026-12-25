@@ -182,6 +182,7 @@ pub struct DiffFileEntry {
     pub after_size_bytes: usize,
     pub before_line_count: usize,
     pub after_line_count: usize,
+    pub before_hash: String,
     pub content_hash: String,
     pub change_badge: Option<ChangeBadge>,
     pub mechanical: Option<MechanicalSummary>,
@@ -429,6 +430,7 @@ pub struct DiffEntriesResponse {
 #[serde(rename_all = "camelCase")]
 pub struct EntryAstSummaryUpdate {
     pub path: String,
+    pub before_hash: String,
     pub content_hash: String,
     pub change_badge: Option<ChangeBadge>,
     pub mechanical: Option<MechanicalSummary>,

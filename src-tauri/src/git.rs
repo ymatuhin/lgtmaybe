@@ -21,6 +21,7 @@ pub struct RawChangedFile {
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(repo_root)
         .args(args)
@@ -66,6 +67,21 @@ pub fn resolve_git_dir(repo_root: &Path) -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(trimmed))
     }
+}
+
+pub fn resolve_git_common_dir(repo_root: &Path) -> Option<PathBuf> {
+    let out = run_git_text(repo_root, &["rev-parse", "--git-common-dir"]).ok()?;
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    let abs = if path.is_absolute() {
+        path
+    } else {
+        repo_root.join(path)
+    };
+    Some(std::fs::canonicalize(&abs).unwrap_or(abs))
 }
 
 fn validate_git_ref(ref_str: &str) -> Result<(), String> {
@@ -1042,5 +1058,54 @@ mod tests {
 
         // Rejects option-like branch names
         assert!(switch_branch(root, "--detach", false).is_err());
+    }
+
+    #[test]
+    fn resolves_worktree_git_dirs_and_lists_worktrees() {
+        let tmp = TempDir::new().unwrap();
+        let main_root = tmp.path().join("main-repo");
+        let wt_root = tmp.path().join("linked-wt");
+        std::fs::create_dir_all(&main_root).unwrap();
+
+        git_cmd(&main_root, &["init", "-b", "main"]);
+        std::fs::write(main_root.join("a.txt"), "1\n").unwrap();
+        git_cmd(&main_root, &["add", "."]);
+        git_cmd(&main_root, &["commit", "-m", "initial"]);
+
+        git_cmd(
+            &main_root,
+            &["worktree", "add", "-b", "feat/wt", wt_root.to_str().unwrap()],
+        );
+
+        let main_canon = std::fs::canonicalize(&main_root).unwrap();
+        let wt_canon = std::fs::canonicalize(&wt_root).unwrap();
+
+        let main_git_dir = std::fs::canonicalize(resolve_git_dir(&main_root).unwrap()).unwrap();
+        let main_common_dir =
+            std::fs::canonicalize(resolve_git_common_dir(&main_root).unwrap()).unwrap();
+        assert_eq!(main_git_dir, main_canon.join(".git"));
+        assert_eq!(main_common_dir, main_canon.join(".git"));
+
+        let wt_git_dir = std::fs::canonicalize(resolve_git_dir(&wt_root).unwrap()).unwrap();
+        let wt_common_dir =
+            std::fs::canonicalize(resolve_git_common_dir(&wt_root).unwrap()).unwrap();
+        assert!(wt_git_dir.starts_with(main_canon.join(".git").join("worktrees")));
+        assert_eq!(wt_common_dir, main_canon.join(".git"));
+
+        let from_wt = list_worktrees(&wt_root).unwrap();
+        assert_eq!(from_wt.len(), 2);
+        let wt_entry = from_wt
+            .iter()
+            .find(|w| std::fs::canonicalize(&w.path).unwrap() == wt_canon)
+            .unwrap();
+        assert!(wt_entry.is_current);
+        assert_eq!(wt_entry.branch, "feat/wt");
+
+        let main_entry = from_wt
+            .iter()
+            .find(|w| std::fs::canonicalize(&w.path).unwrap() == main_canon)
+            .unwrap();
+        assert!(!main_entry.is_current);
+        assert_eq!(main_entry.branch, "main");
     }
 }

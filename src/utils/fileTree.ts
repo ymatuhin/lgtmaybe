@@ -43,6 +43,7 @@ export type FileFilter = "all" | "unreviewed" | "updated";
 export interface FileTreeFilterOptions {
   query: string;
   filter?: FileFilter;
+  retainPaths?: ReadonlySet<string>;
 }
 
 export function matchesFileSearch(
@@ -152,7 +153,13 @@ export function buildCompressedFileTree(
       continue;
     }
 
-    if (!matchesFileFilter(entry, options.filter ?? "all")) {
+    if (
+      !matchesFileFilter(entry, options.filter ?? "all") &&
+      !(
+        entry.reviewStatus !== "reviewed" &&
+        options.retainPaths?.has(entry.path)
+      )
+    ) {
       continue;
     }
     mainFiles.push(entry);

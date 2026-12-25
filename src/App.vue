@@ -81,11 +81,19 @@ const pendingLineJump = ref<{
   side: "before" | "after";
 } | null>(null);
 
+const UPDATED_BADGE_VIEW_MS = 2000;
+
 const feedScrollRef = ref<HTMLElement | null>(null);
 const feedListRef = ref<HTMLElement | null>(null);
 const collapsedFilePaths = ref(new Set<string>());
 const manuallyExpandedPaths = ref(new Set<string>());
 const pinnedFeedPaths = ref(new Set<string>());
+const retainedUpdatedFilterPaths = ref(new Set<string>());
+const isWindowActive = ref(
+  typeof document === "undefined"
+    ? true
+    : document.visibilityState !== "hidden",
+);
 
 const sectionElements = new Map<string, HTMLElement>();
 const codeDiffRefs = new Map<string, InstanceType<typeof CodeDiffView>>();
@@ -119,6 +127,10 @@ const treeData = computed(() =>
   buildCompressedFileTree(workspace.scopedEntries.value, {
     query: workspace.searchQuery.value,
     filter: workspace.fileFilter.value,
+    retainPaths:
+      workspace.fileFilter.value === "updated"
+        ? retainedUpdatedFilterPaths.value
+        : undefined,
   }),
 );
 
@@ -400,11 +412,54 @@ watch(
   () => {
     collapsedFilePaths.value = new Set();
     manuallyExpandedPaths.value = new Set();
+    retainedUpdatedFilterPaths.value = new Set();
     pendingLineJump.value = null;
     diffSearchOpen.value = false;
     resetFeedPosition();
   },
 );
+
+watch(
+  () => workspace.fileFilter.value,
+  (filter) => {
+    if (filter !== "updated" && retainedUpdatedFilterPaths.value.size > 0) {
+      retainedUpdatedFilterPaths.value = new Set();
+    }
+  },
+);
+
+// Dismiss the `updated` badge after the user views the loaded, expanded file for a couple of seconds;
+// the badge automatically returns if a newer version of the file arrives.
+const activeUpdatedCandidate = computed(() => {
+  if (!isWindowActive.value) return null;
+  const path = workspace.selectedFilePath.value;
+  if (!path || collapsedFilePaths.value.has(path)) return null;
+  const entry = workspace.entries.value.find((e) => e.path === path);
+  if (!entry || entry.reviewStatus !== "updated") return null;
+  if (workspace.loadingPaths.value.has(path)) return null;
+  const hasLoadedDetail =
+    path in workspace.fileDiffsByPath.value ||
+    path in workspace.imageDiffsByPath.value;
+  if (!hasLoadedDetail) return null;
+  return `${path}\0${entry.beforeHash ?? ""}\0${entry.contentHash}`;
+});
+
+watch(activeUpdatedCandidate, (candidate, _prev, onCleanup) => {
+  if (!candidate) return;
+  const path = candidate.slice(0, candidate.indexOf("\0"));
+  const timer = setTimeout(() => {
+    if (activeUpdatedCandidate.value !== candidate) return;
+    if (workspace.fileFilter.value === "updated") {
+      const next = new Set(retainedUpdatedFilterPaths.value);
+      next.add(path);
+      retainedUpdatedFilterPaths.value = next;
+    }
+    workspace.acknowledgeUpdatedFile(path);
+  }, UPDATED_BADGE_VIEW_MS);
+  onCleanup(() => {
+    clearTimeout(timer);
+  });
+});
 
 // Keep selectedFilePath synced with top of feed in tree order when feed resets/updates
 watch(
@@ -516,6 +571,7 @@ watch(
     );
     const nextCollapsed = new Set(collapsedFilePaths.value);
     const nextManual = new Set(manuallyExpandedPaths.value);
+    const newlyExpandedPaths: string[] = [];
     let collapsedChanged = false;
     let manualChanged = false;
 
@@ -528,6 +584,7 @@ watch(
       } else if (prevReviewed.has(entry.path)) {
         if (nextCollapsed.delete(entry.path)) {
           collapsedChanged = true;
+          newlyExpandedPaths.push(entry.path);
         }
         if (nextManual.delete(entry.path)) {
           manualChanged = true;
@@ -539,7 +596,26 @@ watch(
       captureViewportAnchor();
       suppressScrollSpy(600);
       collapsedFilePaths.value = nextCollapsed;
-      void nextTick(() => restoreFeedScrollAnchor());
+      void nextTick(() => {
+        restoreFeedScrollAnchor();
+        if (newlyExpandedPaths.length === 0) return;
+        const containerRect = feedScrollRef.value?.getBoundingClientRect();
+        for (const path of newlyExpandedPaths) {
+          const el = sectionElements.get(path);
+          const isNearViewport =
+            containerRect &&
+            el &&
+            el.getBoundingClientRect().bottom >= containerRect.top - 60 &&
+            el.getBoundingClientRect().top <= containerRect.bottom + 500;
+          if (workspace.selectedFilePath.value === path || isNearViewport) {
+            workspace.setPathVisible(path, true);
+            workspace.ensureFileLoaded(path, {
+              priority:
+                workspace.selectedFilePath.value === path ? "high" : "normal",
+            });
+          }
+        }
+      });
     }
     if (manualChanged) {
       manuallyExpandedPaths.value = nextManual;
@@ -996,6 +1072,7 @@ function captureTabSnapshot(): TabUiSnapshot {
     collapsedFilePaths: [...collapsedFilePaths.value],
     fileFilter: workspace.fileFilter.value,
     searchQuery: workspace.searchQuery.value,
+    seenUpdatedVersions: workspace.exportSeenUpdatedVersions(),
   };
 }
 
@@ -1012,19 +1089,35 @@ async function loadTabIntoWorkspace(tab: WorkspaceTab) {
   tab.pendingRefArg = null;
   tab.openReviewPanelOnActivate = false;
 
-  await workspace.openRepo(tab.repoPath, pendingRefArg, null, {
+  const opened = await workspace.openRepo(tab.repoPath, pendingRefArg, null, {
     compareSource: pendingRefArg ? null : tab.compareSource,
     openReviewPanel,
   });
   if (seq !== tabSwitchSeq || tabState.activeTabId.value !== tab.id) return;
+  if (!opened) {
+    workspace.clearRepo();
+    return;
+  }
 
   if (savedSnapshot) {
+    workspace.restoreSeenUpdatedVersions(savedSnapshot.seenUpdatedVersions);
     workspace.fileFilter.value = savedSnapshot.fileFilter;
     workspace.searchQuery.value = savedSnapshot.searchQuery;
     if (savedSnapshot.selectedStageId) {
       workspace.selectStage(savedSnapshot.selectedStageId);
     }
-    collapsedFilePaths.value = new Set(savedSnapshot.collapsedFilePaths);
+    const savedCollapsed = new Set(savedSnapshot.collapsedFilePaths);
+    const reconciledCollapsed = new Set<string>();
+    for (const entry of workspace.entries.value) {
+      if (entry.reviewStatus === "updated") continue;
+      if (
+        entry.reviewStatus === "reviewed" ||
+        savedCollapsed.has(entry.path)
+      ) {
+        reconciledCollapsed.add(entry.path);
+      }
+    }
+    collapsedFilePaths.value = reconciledCollapsed;
     if (
       savedSnapshot.selectedFilePath &&
       workspace.entries.value.some(
@@ -1173,6 +1266,18 @@ function onWindowKeyDownForScroll(event: KeyboardEvent) {
   }
 }
 
+function onWindowFocusForBadge() {
+  isWindowActive.value = !document.hidden;
+}
+
+function onWindowBlurForBadge() {
+  isWindowActive.value = false;
+}
+
+function onVisibilityChangeForBadge() {
+  isWindowActive.value = !document.hidden;
+}
+
 let isUnmounted = false;
 let unlistenOpenSettings: UnlistenFn | null = null;
 let unlistenOpenTab: UnlistenFn | null = null;
@@ -1183,6 +1288,9 @@ const hasOverlayTitlebar = ref(isMacOsTauri());
 
 onMounted(() => {
   window.addEventListener("keydown", onWindowKeyDownForScroll, { passive: true });
+  window.addEventListener("focus", onWindowFocusForBadge);
+  window.addEventListener("blur", onWindowBlurForBadge);
+  document.addEventListener("visibilitychange", onVisibilityChangeForBadge);
   void listenOpenSettings(openSettingsDialog)
     .then((unlisten) => {
       if (isUnmounted) {
@@ -1258,6 +1366,9 @@ onUnmounted(() => {
   unlistenWindowFullscreen?.();
   unlistenWindowFullscreen = null;
   window.removeEventListener("keydown", onWindowKeyDownForScroll);
+  window.removeEventListener("focus", onWindowFocusForBadge);
+  window.removeEventListener("blur", onWindowBlurForBadge);
+  document.removeEventListener("visibilitychange", onVisibilityChangeForBadge);
   if (scrollSpyRaf !== 0) {
     cancelAnimationFrame(scrollSpyRaf);
     scrollSpyRaf = 0;

@@ -109,6 +109,7 @@ export interface DiffFileEntry {
   afterSizeBytes: number;
   beforeLineCount: number;
   afterLineCount: number;
+  beforeHash?: string;
   contentHash: string;
   changeBadge?: ChangeBadge | null;
   mechanical: MechanicalSummary | null;
@@ -268,6 +269,7 @@ export interface DiffEntriesResponse {
 
 export interface EntryAstSummaryUpdate {
   path: string;
+  beforeHash?: string;
   contentHash: string;
   changeBadge?: ChangeBadge | null;
   mechanical: MechanicalSummary | null;

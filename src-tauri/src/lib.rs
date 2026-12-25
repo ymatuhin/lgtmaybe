@@ -32,7 +32,7 @@ use crate::diff_engine::{
 use crate::git::{
     RawChangedFile, get_repo_context, list_changed_files, list_commits, list_refs, parse_cli_ref,
     read_file_after, read_file_after_batch, read_file_sides, read_file_sides_batch,
-    resolve_git_dir, resolve_repo_root, resolve_review_scope_key,
+    resolve_git_common_dir, resolve_git_dir, resolve_repo_root, resolve_review_scope_key,
     switch_branch as git_switch_branch,
 };
 use crate::images::build_image_diff;
@@ -480,7 +480,7 @@ async fn open_repo(
     context_path: Option<String>,
 ) -> Result<OpenRepoResponse, String> {
     let storage = state.storage.clone();
-    let (root, ctx, parsed_source, git_dir, context_applied, context_error) =
+    let (root, ctx, parsed_source, git_dir, git_common_dir, context_applied, context_error) =
         tokio::task::spawn_blocking(move || {
             let root = resolve_repo_root(Path::new(&path))?;
             let root_str = root.to_string_lossy().to_string();
@@ -515,11 +515,13 @@ async fn open_repo(
             }
 
             let git_dir = resolve_git_dir(&root);
+            let git_common_dir = resolve_git_common_dir(&root);
             Ok::<_, String>((
                 root,
                 ctx,
                 parsed_source,
                 git_dir,
+                git_common_dir,
                 context_applied,
                 context_error,
             ))
@@ -527,9 +529,13 @@ async fn open_repo(
         .await
         .map_err(|e| format!("Background task failed: {e}"))??;
 
-    let _ = state
-        .watcher
-        .watch_repo(app, window.label().to_string(), root, git_dir);
+    let _ = state.watcher.watch_repo(
+        app,
+        window.label().to_string(),
+        root,
+        git_dir,
+        git_common_dir,
+    );
 
     Ok(OpenRepoResponse {
         repo_context: ctx,
@@ -630,7 +636,7 @@ async fn load_diff_entries(
             .into_par_iter()
             .zip(sides.into_par_iter())
             .map(|(raw, (before, after))| {
-                let (_before_hash, after_hash, summary) = if should_compute_ast_inline {
+                let (before_hash, after_hash, summary) = if should_compute_ast_inline {
                     diff_cache.get_or_compute_summary(
                         raw.status,
                         raw.old_path.as_deref(),
@@ -690,6 +696,7 @@ async fn load_diff_entries(
                     after_size_bytes: after_len,
                     before_line_count: summary.before_line_count,
                     after_line_count: summary.after_line_count,
+                    before_hash,
                     content_hash: after_hash,
                     change_badge: summary.change_badge,
                     mechanical: summary.mechanical.clone(),
@@ -825,21 +832,23 @@ async fn load_diff_entries(
                         ) {
                             return None;
                         }
-                        let (_, after_hash, summary) = diff_cache_bg.get_or_compute_summary(
-                            raw.status,
-                            raw.old_path.as_deref(),
-                            &raw.path,
-                            before,
-                            after,
-                            line_limit,
-                            byte_limit,
-                        );
+                        let (before_hash, after_hash, summary) = diff_cache_bg
+                            .get_or_compute_summary(
+                                raw.status,
+                                raw.old_path.as_deref(),
+                                &raw.path,
+                                before,
+                                after,
+                                line_limit,
+                                byte_limit,
+                            );
                         if summary.change_badge.is_some()
                             || summary.mechanical.is_some()
                             || !summary.changed_definitions.is_empty()
                         {
                             Some(EntryAstSummaryUpdate {
                                 path: raw.path.clone(),
+                                before_hash,
                                 content_hash: after_hash,
                                 change_badge: summary.change_badge,
                                 mechanical: summary.mechanical.clone(),
@@ -1640,6 +1649,7 @@ mod tests {
             after_size_bytes: 12,
             before_line_count: 1,
             after_line_count: 2,
+            before_hash: "bh".to_string(),
             content_hash: "h".to_string(),
             change_badge: None,
             mechanical: None,

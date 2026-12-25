@@ -1172,4 +1172,258 @@ describe("App stages switcher and stage advancement", () => {
       unmount();
     }
   });
+
+  it("clears the updated badge after viewing a file for 2 seconds, pauses when unfocused, and restores it on a new update", async () => {
+    vi.useFakeTimers();
+    let repoChangedHandler!: (payload: {
+      repoPath: string;
+      gitChanged: boolean;
+    }) => void;
+    apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
+      repoChangedHandler = handler;
+      return () => {};
+    });
+    apiMocks.loadFileDiff.mockImplementation(
+      async ({ path }: { path: string }) => ({
+        ...makeFileDiff(path),
+        canShowSinceLastReview: true,
+      }),
+    );
+
+    const entryV2: DiffFileEntry = {
+      ...makeEntry("src/a.ts", "updated"),
+      beforeHash: "b1",
+      contentHash: "h2",
+    };
+    const otherEntry = makeEntry("src/b.ts", "unreviewed");
+
+    const { container, unmount } = await mountAppWithFiles([
+      entryV2,
+      otherEntry,
+    ]);
+    try {
+      // Load the active file diff (happy-dom has no IntersectionObserver)
+      sectionFor(container, "src/a.ts")
+        ?.querySelector<HTMLButtonElement>(".diff-file-placeholder button")
+        ?.click();
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/a.ts")?.querySelector(".since-btn"),
+        ).not.toBeNull();
+      });
+
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+      ).not.toBeNull();
+
+      // Blurring the window pauses auto-clear even after > 2 seconds
+      window.dispatchEvent(new Event("blur"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+      ).not.toBeNull();
+
+      // Focusing starts the 2-second timer: still visible at 1.5s, cleared at 2s
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+      ).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(600);
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+      ).toBeNull();
+      // File stays unreviewed and "Only new" stays available
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".since-btn"),
+      ).not.toBeNull();
+
+      // A new file update brings the updated badge back, then clears after 2s again
+      const entryV3: DiffFileEntry = {
+        ...entryV2,
+        contentHash: "h3",
+      };
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse([entryV3, otherEntry]),
+      );
+      repoChangedHandler({ repoPath: "/repo", gitChanged: false });
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+        ).not.toBeNull();
+      });
+
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+      ).toBeNull();
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps file visible in the updated filter when its updated badge clears after viewing", async () => {
+    vi.useFakeTimers();
+    apiMocks.loadFileDiff.mockImplementation(
+      async ({ path }: { path: string }) => makeFileDiff(path),
+    );
+
+    const updatedA: DiffFileEntry = {
+      ...makeEntry("src/a.ts", "updated"),
+      beforeHash: "b1",
+      contentHash: "h2",
+    };
+    const otherB = makeEntry("src/b.ts", "unreviewed");
+
+    const { container, unmount } = await mountAppWithFiles([updatedA, otherB]);
+    try {
+      await selectFilterSegment(container, "Обновлённые");
+      expect(sectionFor(container, "src/a.ts")).not.toBeNull();
+      expect(sectionFor(container, "src/b.ts")).toBeNull();
+
+      sectionFor(container, "src/a.ts")
+        ?.querySelector<HTMLButtonElement>(".diff-file-placeholder button")
+        ?.click();
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/a.ts")?.querySelector(
+            ".diff-file-placeholder",
+          ),
+        ).toBeNull();
+      });
+
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(
+        sectionFor(container, "src/a.ts")?.querySelector(".badge-updated"),
+      ).toBeNull();
+      // File must NOT disappear out from under the user while still reading it
+      expect(sectionFor(container, "src/a.ts")).not.toBeNull();
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("auto-expands and loads a reviewed file when it becomes updated, and reconciles collapsed state on tab switch", async () => {
+    let repoChangedHandler!: (payload: {
+      repoPath: string;
+      gitChanged: boolean;
+    }) => void;
+    apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
+      repoChangedHandler = handler;
+      return () => {};
+    });
+    apiMocks.loadFileDiff.mockImplementation(
+      async ({ path }: { path: string }) => makeFileDiff(path),
+    );
+
+    const reviewedEntry: DiffFileEntry = {
+      ...makeEntry("src/a.ts", "reviewed"),
+      beforeHash: "b1",
+      contentHash: "h1",
+    };
+    const { container, unmount } = await mountAppWithFiles([reviewedEntry]);
+    try {
+      expect(
+        sectionFor(container, "src/a.ts")?.classList.contains(
+          "is-collapsed-file",
+        ),
+      ).toBe(true);
+      apiMocks.loadFileDiff.mockClear();
+
+      // Live update turns reviewed -> updated: must expand AND automatically load diff
+      const updatedEntry: DiffFileEntry = {
+        ...makeEntry("src/a.ts", "updated"),
+        beforeHash: "b1",
+        contentHash: "h2",
+      };
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse([updatedEntry]),
+      );
+      repoChangedHandler({ repoPath: "/repo", gitChanged: false });
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/a.ts")?.classList.contains(
+            "is-collapsed-file",
+          ),
+        ).toBe(false);
+        expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+          expect.objectContaining({ path: "src/a.ts" }),
+        );
+      });
+
+      // Switch to a second tab, then switch back while a previously collapsed file became updated
+      apiMocks.openRepo.mockResolvedValueOnce({
+        repoContext: { ...makeRepoContext(), rootPath: "/repo-2", displayName: "repo-2" },
+        compareSource: null,
+        contextApplied: false,
+        contextError: null,
+      });
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse([makeEntry("src/other.ts")]),
+      );
+      openTabHandler?.({
+        repoPath: "/repo-2",
+        displayName: "repo-2",
+        currentBranch: "main",
+        compareSource: null,
+        initialRefArg: null,
+        contextApplied: false,
+        contextError: null,
+      });
+      await nextTick();
+
+      // Collapse src/a.ts manually before leaving tab 1
+      sectionFor(container, "src/a.ts")
+        ?.querySelector<HTMLButtonElement>(".collapse-btn")
+        ?.click();
+      await nextTick();
+      expect(
+        sectionFor(container, "src/a.ts")?.classList.contains("is-collapsed-file"),
+      ).toBe(true);
+
+      const tabs = container.querySelectorAll<HTMLElement>(".tab-item");
+      tabs[1].click();
+      await vi.waitFor(() => {
+        expect(sectionFor(container, "src/other.ts")).not.toBeNull();
+      });
+
+      // Return to tab 1 where src/a.ts has a new update -> must NOT stay collapsed from snapshot
+      apiMocks.openRepo.mockResolvedValueOnce({
+        repoContext: makeRepoContext(),
+        compareSource: null,
+        contextApplied: false,
+        contextError: null,
+      });
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse([
+          {
+            ...makeEntry("src/a.ts", "updated"),
+            beforeHash: "b1",
+            contentHash: "h3",
+          },
+        ]),
+      );
+      container.querySelectorAll<HTMLElement>(".tab-item")[0].click();
+      await vi.waitFor(() => {
+        expect(sectionFor(container, "src/a.ts")).not.toBeNull();
+      });
+      await nextTick();
+      expect(
+        sectionFor(container, "src/a.ts")?.classList.contains("is-collapsed-file"),
+      ).toBe(false);
+
+      // Switching to a tab whose repo/worktree was deleted clears the workspace instead of showing stale repo
+      apiMocks.openRepo.mockRejectedValueOnce(new Error("Repository not found"));
+      container.querySelectorAll<HTMLElement>(".tab-item")[1].click();
+      await vi.waitFor(() => {
+        expect(container.querySelector(".welcome-screen")).not.toBeNull();
+      });
+    } finally {
+      unmount();
+    }
+  });
 });
