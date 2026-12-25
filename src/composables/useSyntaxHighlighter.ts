@@ -124,7 +124,9 @@ const SUPPORTED_SHIKI_LANGS = new Set([
 export const MAX_FULL_FILE_HIGHLIGHT_LINES = 5000;
 
 const MAX_TOKEN_CACHE_ENTRIES = 500;
+const MAX_TOKEN_CACHE_LINES = 60_000;
 const tokenCache = new Map<string, ThemedToken[][]>();
+let totalCachedLines = 0;
 
 export function isSupportedSyntaxLanguage(language: string): boolean {
   return SUPPORTED_SHIKI_LANGS.has(language);
@@ -206,15 +208,26 @@ function getWorker(): Worker | null {
 }
 
 function setCachedTokens(key: string, tokens: ThemedToken[][]) {
-  if (tokenCache.has(key)) {
+  const existing = tokenCache.get(key);
+  if (existing) {
+    totalCachedLines -= existing.length;
     tokenCache.delete(key);
-  } else if (tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
-    const oldestKey = tokenCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      tokenCache.delete(oldestKey);
-    }
   }
   tokenCache.set(key, tokens);
+  totalCachedLines += tokens.length;
+
+  while (
+    tokenCache.size > MAX_TOKEN_CACHE_ENTRIES ||
+    (totalCachedLines > MAX_TOKEN_CACHE_LINES && tokenCache.size > 1)
+  ) {
+    const oldestKey = tokenCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = tokenCache.get(oldestKey);
+    if (evicted) {
+      totalCachedLines -= evicted.length;
+    }
+    tokenCache.delete(oldestKey);
+  }
 }
 
 function highlightInWorker(

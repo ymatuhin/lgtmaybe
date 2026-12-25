@@ -220,9 +220,84 @@ function resetDefaultRules() {
   expandedRuleIds.value = new Set();
 }
 
+function clampInt(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (value === "" || value === null || value === undefined) return fallback;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function clampFloat(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (value === "" || value === null || value === undefined) return fallback;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeOptionalPositiveInt(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.floor(n);
+}
+
+const SETTINGS_TAB_ORDER = ["appearance", "autoAccept", "cli"] as const;
+
+function onTabsKeyDown(event: KeyboardEvent) {
+  const currentIdx = SETTINGS_TAB_ORDER.indexOf(activeTab.value);
+  if (currentIdx < 0) return;
+  let nextIdx = -1;
+  if (event.key === "ArrowRight") {
+    nextIdx = (currentIdx + 1) % SETTINGS_TAB_ORDER.length;
+  } else if (event.key === "ArrowLeft") {
+    nextIdx =
+      (currentIdx - 1 + SETTINGS_TAB_ORDER.length) % SETTINGS_TAB_ORDER.length;
+  } else if (event.key === "Home") {
+    nextIdx = 0;
+  } else if (event.key === "End") {
+    nextIdx = SETTINGS_TAB_ORDER.length - 1;
+  }
+  if (nextIdx < 0) return;
+  event.preventDefault();
+  activeTab.value = SETTINGS_TAB_ORDER[nextIdx];
+  const target = (event.currentTarget as HTMLElement | null)?.querySelectorAll<HTMLButtonElement>(
+    '[role="tab"]',
+  )[nextIdx];
+  target?.focus();
+}
+
 function submit() {
   isConfirmingReset.value = false;
-  emit("save", cloneSettings(draft.value));
+  const sanitized = cloneSettings(draft.value);
+  sanitized.fontSizePx = clampInt(sanitized.fontSizePx, 10, 24, 13);
+  sanitized.lineHeight = clampFloat(sanitized.lineHeight, 1.1, 2.2, 1.55);
+  sanitized.largeFileLineLimit = clampInt(
+    sanitized.largeFileLineLimit,
+    100,
+    1_000_000,
+    5000,
+  );
+  sanitized.largeFileByteLimit = clampInt(
+    sanitized.largeFileByteLimit,
+    10_000,
+    100_000_000,
+    1_048_576,
+  );
+  sanitized.autoAcceptRules = sanitized.autoAcceptRules.map((rule) => ({
+    ...rule,
+    maxChangedLines: sanitizeOptionalPositiveInt(rule.maxChangedLines),
+  }));
+  emit("save", sanitized);
   emit("close");
 }
 
@@ -286,10 +361,18 @@ async function handleInstallCli() {
       <button type="button" :aria-label="m.common.close" @click="handleClose"><AppIcon name="close" /></button>
     </header>
 
-    <div class="settings-tabs" role="tablist" :aria-label="m.settings.tabsAria">
+    <div
+      class="settings-tabs"
+      role="tablist"
+      :aria-label="m.settings.tabsAria"
+      @keydown="onTabsKeyDown"
+    >
       <button
+        id="settings-tab-appearance"
         type="button"
         role="tab"
+        aria-controls="settings-panel-appearance"
+        :tabindex="activeTab === 'appearance' ? 0 : -1"
         :aria-selected="activeTab === 'appearance'"
         :class="{ active: activeTab === 'appearance' }"
         @click="activeTab = 'appearance'"
@@ -297,8 +380,11 @@ async function handleInstallCli() {
         {{ m.settings.tabAppearance }}
       </button>
       <button
+        id="settings-tab-autoAccept"
         type="button"
         role="tab"
+        aria-controls="settings-panel-autoAccept"
+        :tabindex="activeTab === 'autoAccept' ? 0 : -1"
         :aria-selected="activeTab === 'autoAccept'"
         :class="{ active: activeTab === 'autoAccept' }"
         @click="activeTab = 'autoAccept'"
@@ -306,8 +392,11 @@ async function handleInstallCli() {
         {{ m.settings.tabAutoAccept(draft.autoAcceptRules.length) }}
       </button>
       <button
+        id="settings-tab-cli"
         type="button"
         role="tab"
+        aria-controls="settings-panel-cli"
+        :tabindex="activeTab === 'cli' ? 0 : -1"
         :aria-selected="activeTab === 'cli'"
         :class="{ active: activeTab === 'cli' }"
         @click="activeTab = 'cli'"
@@ -318,7 +407,13 @@ async function handleInstallCli() {
 
     <div class="dialog-body">
       <!-- Appearance & Typography (FR-31, FR-32) -->
-      <section v-if="activeTab === 'appearance'" class="form-grid">
+      <section
+        v-if="activeTab === 'appearance'"
+        id="settings-panel-appearance"
+        role="tabpanel"
+        aria-labelledby="settings-tab-appearance"
+        class="form-grid"
+      >
         <div class="field-row">
           <label class="field">
             <span>{{ m.settings.languageLabel }}</span>
@@ -731,11 +826,12 @@ async function handleInstallCli() {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  flex: 1;
+  flex: 1 1 160px;
 }
 
 .field-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: end;
 }

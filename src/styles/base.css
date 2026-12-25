@@ -15,11 +15,12 @@
 .segment-chip,
 .stage-filter-pill,
 .symbol-pill,
-.move-arrow-pill {
+.move-arrow-pill,
+.tab-update-dot {
   corner-shape: round;
 }
 
-* {
+:root {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-muted) 50%, transparent) transparent;
 }
@@ -363,6 +364,7 @@ dialog::backdrop {
   z-index: 50;
   margin: 0;
   padding: 8px 12px;
+  max-width: min(440px, calc(100vw - 32px));
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);

@@ -658,6 +658,8 @@
 }
 
 .md-single .md-prose > :is(p, h1, h2, h3, h4, h5, h6):is(.md-diff-added, .md-diff-deleted) {
+  padding-inline: 11px;
+  max-inline-size: calc(var(--md-content-width) + 22px);
   margin-inline: auto;
 }
 

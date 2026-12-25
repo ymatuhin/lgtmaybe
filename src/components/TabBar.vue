@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from "vue";
 import AppIcon from "./AppIcon.vue";
 import type { WorkspaceTab } from "../composables/useWorkspaceTabs";
 import { useI18n } from "../i18n";
 
-defineProps<{
+const props = defineProps<{
   tabs: WorkspaceTab[];
   activeTabId: string;
   overlayTitlebar?: boolean;
@@ -16,12 +17,52 @@ const emit = defineEmits<{
 }>();
 
 const { m } = useI18n();
+const stripRef = ref<HTMLElement | null>(null);
+
+watch(
+  () => props.activeTabId,
+  () => {
+    void nextTick(() => {
+      stripRef.value
+        ?.querySelector<HTMLElement>(".tab-item.is-active")
+        ?.scrollIntoView({ inline: "nearest", block: "nearest" });
+    });
+  },
+  { flush: "post" },
+);
 
 function onAuxClick(event: MouseEvent, tabId: string) {
   if (event.button === 1) {
     event.preventDefault();
     emit("close", tabId);
   }
+}
+
+function onTabListKeyDown(event: KeyboardEvent) {
+  const count = props.tabs.length;
+  if (count <= 1) return;
+  const currentIdx = props.tabs.findIndex((t) => t.id === props.activeTabId);
+  if (currentIdx < 0) return;
+  let nextIdx = -1;
+  if (event.key === "ArrowRight") {
+    nextIdx = (currentIdx + 1) % count;
+  } else if (event.key === "ArrowLeft") {
+    nextIdx = (currentIdx - 1 + count) % count;
+  } else if (event.key === "Home") {
+    nextIdx = 0;
+  } else if (event.key === "End") {
+    nextIdx = count - 1;
+  }
+  if (nextIdx < 0) return;
+  event.preventDefault();
+  const nextTab = props.tabs[nextIdx];
+  if (!nextTab) return;
+  emit("select", nextTab.id);
+  void nextTick(() => {
+    stripRef.value
+      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+      [nextIdx]?.focus();
+  });
 }
 </script>
 
@@ -32,13 +73,15 @@ function onAuxClick(event: MouseEvent, tabId: string) {
     :aria-label="m.tabs.tablistAria"
     data-tauri-drag-region="deep"
   >
-    <div class="tab-strip" role="tablist">
+    <div
+      ref="stripRef"
+      class="tab-strip"
+      role="tablist"
+      @keydown="onTabListKeyDown"
+    >
       <div
         v-for="tab in tabs"
         :key="tab.id"
-        role="tab"
-        :aria-selected="tab.id === activeTabId"
-        :tabindex="tab.id === activeTabId ? 0 : -1"
         class="tab-item"
         :class="{
           'is-active': tab.id === activeTabId,
@@ -53,23 +96,29 @@ function onAuxClick(event: MouseEvent, tabId: string) {
         "
         @click="emit('select', tab.id)"
         @auxclick="onAuxClick($event, tab.id)"
-        @keydown.enter.prevent="emit('select', tab.id)"
-        @keydown.space.prevent="emit('select', tab.id)"
       >
-        <span class="tab-label">
-          <span
-            v-if="tab.hasUpdate"
-            class="tab-update-dot"
-            :title="m.tabs.updatedBadgeTitle"
-            aria-hidden="true"
-          />
-          <span class="tab-title">
-            {{ tab.title || m.tabs.untitledTab }}
+        <button
+          type="button"
+          role="tab"
+          class="tab-select-btn"
+          :aria-selected="tab.id === activeTabId"
+          :tabindex="tab.id === activeTabId ? 0 : -1"
+        >
+          <span class="tab-label">
+            <span
+              v-if="tab.hasUpdate"
+              class="tab-update-dot"
+              :title="m.tabs.updatedBadgeTitle"
+              aria-hidden="true"
+            />
+            <span class="tab-title">
+              {{ tab.title || m.tabs.untitledTab }}
+            </span>
+            <span v-if="tab.branch" class="tab-branch">
+              {{ tab.branch }}
+            </span>
           </span>
-          <span v-if="tab.branch" class="tab-branch">
-            {{ tab.branch }}
-          </span>
-        </span>
+        </button>
         <button
           type="button"
           class="tab-close-btn"
@@ -80,17 +129,17 @@ function onAuxClick(event: MouseEvent, tabId: string) {
           <AppIcon name="close" small />
         </button>
       </div>
-
-      <button
-        type="button"
-        class="tab-new-btn"
-        :aria-label="m.tabs.newTab"
-        :title="m.tabs.newTabTitle"
-        @click="emit('newTab')"
-      >
-        <AppIcon name="plus" />
-      </button>
     </div>
+
+    <button
+      type="button"
+      class="tab-new-btn"
+      :aria-label="m.tabs.newTab"
+      :title="m.tabs.newTabTitle"
+      @click="emit('newTab')"
+    >
+      <AppIcon name="plus" />
+    </button>
   </nav>
 </template>
 
@@ -135,20 +184,43 @@ function onAuxClick(event: MouseEvent, tabId: string) {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px;
   height: 30px;
-  min-width: 170px;
+  min-width: 130px;
   max-width: 260px;
-  padding: 0 8px 0 12px;
+  padding: 0 6px 0 0;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.4;
-  cursor: pointer;
   flex-shrink: 0;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.tab-select-btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  padding: 0 4px 0 12px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab-select-btn:hover {
+  background: transparent;
+}
+
+.tab-select-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .tab-item:hover {

@@ -65,10 +65,11 @@ struct PendingAstFile {
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub diff_cache: Arc<DiffCache>,
-    pub watcher: RepoWatcherManager,
+    pub watcher: Arc<RepoWatcherManager>,
     pub launch_target: LaunchTarget,
     pub window_counter: AtomicUsize,
     pub enrichment_generations: Arc<Mutex<HashMap<String, u64>>>,
+    pub watch_generations: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 fn resolve_relative_arg_path(raw: PathBuf, cwd: Option<&Path>) -> PathBuf {
@@ -480,7 +481,11 @@ async fn open_repo(
     context_path: Option<String>,
 ) -> Result<OpenRepoResponse, String> {
     let storage = state.storage.clone();
-    let (root, ctx, parsed_source, git_dir, git_common_dir, context_applied, context_error) =
+    let watcher = state.watcher.clone();
+    let watch_generations = state.watch_generations.clone();
+    let window_label = window.label().to_string();
+    let my_watch_gen = bump_window_enrichment_generation(&watch_generations, &window_label);
+    let (ctx, parsed_source, context_applied, context_error) =
         tokio::task::spawn_blocking(move || {
             let root = resolve_repo_root(Path::new(&path))?;
             let root_str = root.to_string_lossy().to_string();
@@ -516,26 +521,13 @@ async fn open_repo(
 
             let git_dir = resolve_git_dir(&root);
             let git_common_dir = resolve_git_common_dir(&root);
-            Ok::<_, String>((
-                root,
-                ctx,
-                parsed_source,
-                git_dir,
-                git_common_dir,
-                context_applied,
-                context_error,
-            ))
+            if is_window_enrichment_current(&watch_generations, &window_label, my_watch_gen) {
+                let _ = watcher.watch_repo(app, window_label, root, git_dir, git_common_dir);
+            }
+            Ok::<_, String>((ctx, parsed_source, context_applied, context_error))
         })
         .await
         .map_err(|e| format!("Background task failed: {e}"))??;
-
-    let _ = state.watcher.watch_repo(
-        app,
-        window.label().to_string(),
-        root,
-        git_dir,
-        git_common_dir,
-    );
 
     Ok(OpenRepoResponse {
         repo_context: ctx,
@@ -567,9 +559,11 @@ async fn switch_branch(
     is_remote: bool,
 ) -> Result<RepoContext, String> {
     let storage = state.storage.clone();
+    let diff_cache = state.diff_cache.clone();
     tokio::task::spawn_blocking(move || {
         let root = Path::new(&repo_path);
         git_switch_branch(root, &branch, is_remote)?;
+        diff_cache.invalidate_repo(&repo_path);
         let settings = storage.prune_missing_recent_repos();
         get_repo_context(root, &settings.recent_repos)
     })
@@ -749,10 +743,15 @@ async fn load_diff_entries(
                     .as_deref()
                     .is_some_and(|saved| saved != expected_scope);
                 let should_clear_persisted = scope_mismatch || !entries.is_empty();
+                let stale_generated_at = review_ctx.generated_at;
+                let stale_scope_key = review_ctx.scope_key.clone();
                 updated_session.review_context = None;
                 if should_clear_persisted {
                     let _ = storage.update_session(&repo_path, &target_key, |s| {
-                        if s.review_context.is_some() {
+                        let is_same_stale = s.review_context.as_ref().is_some_and(|c| {
+                            c.generated_at == stale_generated_at && c.scope_key == stale_scope_key
+                        });
+                        if is_same_stale {
                             s.review_context = None;
                             true
                         } else {
@@ -1194,13 +1193,26 @@ fn resolve_editor_invocation(
             let line_str = line.unwrap_or(1).to_string();
             let mut has_path = false;
             for arg in &mut parts {
-                if arg.contains("{path}") {
-                    *arg = arg.replace("{path}", abs_path);
-                    has_path = true;
+                if !arg.contains("{path}") && !arg.contains("{line}") {
+                    continue;
                 }
-                if arg.contains("{line}") {
-                    *arg = arg.replace("{line}", &line_str);
+                let mut replaced = String::with_capacity(arg.len());
+                let mut rest = arg.as_str();
+                while !rest.is_empty() {
+                    if let Some(after) = rest.strip_prefix("{path}") {
+                        replaced.push_str(abs_path);
+                        has_path = true;
+                        rest = after;
+                    } else if let Some(after) = rest.strip_prefix("{line}") {
+                        replaced.push_str(&line_str);
+                        rest = after;
+                    } else {
+                        let ch = rest.chars().next().unwrap();
+                        replaced.push(ch);
+                        rest = &rest[ch.len_utf8()..];
+                    }
                 }
+                *arg = replaced;
             }
             if !has_path {
                 parts.push(abs_path.to_string());
@@ -1261,7 +1273,8 @@ fn open_in_editor(
 
 fn cli_wrapper_script(exe_path: &Path) -> String {
     let exe_str = exe_path.to_string_lossy();
-    format!("#!/usr/bin/env bash\nset -euo pipefail\nexec \"{exe_str}\" \"$@\"\n")
+    let escaped = exe_str.replace('\'', "'\\''");
+    format!("#!/usr/bin/env bash\nset -euo pipefail\nexec '{escaped}' \"$@\"\n")
 }
 
 fn upgrade_legacy_cli_wrapper_at(script_path: &Path, current_exe: &Path) -> bool {
@@ -1449,18 +1462,28 @@ fn prepare_open_tab_payload(storage: &Storage, target: LaunchTarget) -> OpenTabP
         .unwrap_or_else(|| root_str.clone());
     let settings = storage.record_recent_repo(&root_str, &name);
     let repo_ctx = get_repo_context(&root, &settings.recent_repos).ok();
-    let parsed_source = target
+    let mut context_applied = false;
+    let mut context_error = None;
+    let parsed_source = match target
         .initial_ref_arg
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .and_then(|r| parse_cli_ref(&root, r).ok());
+    {
+        Some(r) => match parse_cli_ref(&root, r) {
+            Ok(src) => Some(src),
+            Err(err) => {
+                context_error = Some(err);
+                None
+            }
+        },
+        None => None,
+    };
 
-    let mut context_applied = false;
-    let mut context_error = None;
-    if let Some(ctx_file) = target
-        .context_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
+    if context_error.is_none()
+        && let Some(ctx_file) = target
+            .context_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
     {
         let effective_source = parsed_source
             .clone()
@@ -1583,10 +1606,11 @@ pub fn run() {
             app.manage(AppState {
                 storage,
                 diff_cache: Arc::new(DiffCache::default()),
-                watcher: RepoWatcherManager::default(),
+                watcher: Arc::new(RepoWatcherManager::default()),
                 launch_target: initial_target,
                 window_counter: AtomicUsize::new(1),
                 enrichment_generations: Arc::new(Mutex::new(HashMap::new())),
+                watch_generations: Arc::new(Mutex::new(HashMap::new())),
             });
             Ok(())
         })
@@ -1597,6 +1621,11 @@ pub fn run() {
                 state.watcher.stop_watching(window.label());
                 state
                     .enrichment_generations
+                    .lock()
+                    .unwrap()
+                    .remove(window.label());
+                state
+                    .watch_generations
                     .lock()
                     .unwrap()
                     .remove(window.label());
@@ -1891,6 +1920,11 @@ mod tests {
         let (prog, args) = resolve_editor_invocation(&custom, "/repo/a.ts", Some(5)).unwrap();
         assert_eq!(prog, "subl");
         assert_eq!(args, vec!["/repo/a.ts:5"]);
+
+        let (prog, args) =
+            resolve_editor_invocation(&custom, "/repo/routes/{line}/page.ts", Some(9)).unwrap();
+        assert_eq!(prog, "subl");
+        assert_eq!(args, vec!["/repo/routes/{line}/page.ts:9"]);
     }
 
     #[test]

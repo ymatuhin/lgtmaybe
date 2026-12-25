@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppIcon from "./AppIcon.vue";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 
 import { useModalDialog } from "../composables/useModalDialog";
 import { useI18n } from "../i18n";
@@ -43,6 +43,7 @@ type QuickMatchItem =
 const { m } = useI18n();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const inputRef = ref<HTMLInputElement | null>(null);
+const listRef = ref<HTMLUListElement | null>(null);
 const query = ref("");
 const activeIndex = ref(0);
 
@@ -97,6 +98,27 @@ const matches = computed<QuickMatchItem[]>(() => {
 
 watch(query, () => {
   activeIndex.value = 0;
+});
+
+watch(
+  () => props.mode,
+  (mode) => {
+    if (props.open && mode === "search") {
+      query.value = "";
+      activeIndex.value = 0;
+      void nextTick(() => {
+        inputRef.value?.focus();
+      });
+    }
+  },
+);
+
+watch(activeIndex, () => {
+  void nextTick(() => {
+    listRef.value
+      ?.querySelector<HTMLElement>(".quick-item.active")
+      ?.scrollIntoView({ block: "nearest" });
+  });
 });
 
 const { onDialogClick } = useModalDialog(
@@ -163,14 +185,16 @@ const shortcuts = computed(() => m.value.quickSearch.shortcuts);
           type="search"
           class="quick-input mono"
           :placeholder="m.quickSearch.searchPlaceholder"
+          :aria-label="m.quickSearch.searchPlaceholder"
           @keydown="onInputKeyDown"
         />
-        <ul class="quick-list">
+        <ul ref="listRef" class="quick-list">
           <li v-for="(item, idx) in matches" :key="item.key">
             <button
               type="button"
               class="quick-item"
               :class="{ active: idx === activeIndex }"
+              @pointerenter="activeIndex = idx"
               @click="choose(item)"
             >
               <template v-if="item.kind === 'file'">

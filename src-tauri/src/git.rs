@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use rayon::prelude::*;
 
@@ -20,7 +20,7 @@ pub struct RawChangedFile {
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+    let output = crate::cli::command("git")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(repo_root)
@@ -292,8 +292,8 @@ pub fn list_refs(repo_root: &Path) -> Result<Vec<GitRefEntry>, String> {
         repo_root,
         &[
             "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname)\t%(objectname:short)\t%(authordate:short)\t%(authorname)\t%(subject)",
+            "--sort=-creatordate",
+            "--format=%(refname)%1f%(objectname:short)%1f%(creatordate:short)%1f%(if)%(authorname)%(then)%(authorname)%(else)%(taggername)%(end)%1f%(subject)",
             "refs/heads",
             "refs/tags",
             "refs/remotes",
@@ -302,7 +302,7 @@ pub fn list_refs(repo_root: &Path) -> Result<Vec<GitRefEntry>, String> {
 
     let mut refs = Vec::new();
     for line in raw.lines() {
-        let parts: Vec<&str> = line.splitn(5, '\t').collect();
+        let parts: Vec<&str> = line.splitn(5, '\x1f').collect();
         if parts.len() < 5 {
             continue;
         }
@@ -496,9 +496,10 @@ pub fn list_changed_files(
                 &["ls-files", "--others", "--exclude-standard", "-z"],
             )
             .unwrap_or_default();
+            let mut seen_paths: HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
             for item in untracked.split(|&b| b == 0).filter(|s| !s.is_empty()) {
                 let path = String::from_utf8_lossy(item).to_string();
-                if !files.iter().any(|f| f.path == path) {
+                if seen_paths.insert(path.clone()) {
                     files.push(RawChangedFile {
                         path,
                         old_path: None,
@@ -557,7 +558,7 @@ pub fn read_git_blobs_batch(repo_root: &Path, specs: &[String]) -> HashMap<Strin
         return result;
     }
 
-    let Ok(mut child) = Command::new("git")
+    let Ok(mut child) = crate::cli::command("git")
         .arg("-C")
         .arg(repo_root)
         .args(["cat-file", "--batch"])
@@ -699,10 +700,28 @@ fn after_blob_spec(source: &CompareSource, file: &RawChangedFile) -> Option<Stri
 
 fn read_worktree_after(repo_root: &Path, file: &RawChangedFile) -> Vec<u8> {
     if file.status == FileStatus::Deleted {
-        Vec::new()
-    } else {
-        std::fs::read(repo_root.join(&file.path)).unwrap_or_default()
+        return Vec::new();
     }
+    let full_path = repo_root.join(&file.path);
+    if let Ok(meta) = std::fs::symlink_metadata(&full_path)
+        && meta.file_type().is_symlink()
+    {
+        return match std::fs::read_link(&full_path) {
+            Ok(target) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStrExt;
+                    target.as_os_str().as_bytes().to_vec()
+                }
+                #[cfg(not(unix))]
+                {
+                    target.to_string_lossy().into_owned().into_bytes()
+                }
+            }
+            Err(_) => Vec::new(),
+        };
+    }
+    std::fs::read(&full_path).unwrap_or_default()
 }
 
 pub fn read_file_sides_batch(
@@ -829,6 +848,7 @@ pub fn read_file_sides(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn git_cmd(dir: &Path, args: &[&str]) {

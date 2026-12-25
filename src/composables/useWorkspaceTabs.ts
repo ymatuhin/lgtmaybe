@@ -10,6 +10,7 @@ export interface TabUiSnapshot {
   collapsedFilePaths: string[];
   fileFilter: FileFilter;
   searchQuery: string;
+  isRightPanelOpen?: boolean;
   seenUpdatedVersions?: Record<string, string>;
 }
 
@@ -22,6 +23,7 @@ export interface WorkspaceTab {
   hasUpdate: boolean;
   pendingRefArg: string | null;
   openReviewPanelOnActivate: boolean;
+  pendingContextError?: string | null;
   snapshot: TabUiSnapshot | null;
 }
 
@@ -52,6 +54,7 @@ export function useWorkspaceTabs() {
       hasUpdate: false,
       pendingRefArg: null,
       openReviewPanelOnActivate: false,
+      pendingContextError: null,
       snapshot: null,
     };
   }
@@ -183,17 +186,18 @@ export function useWorkspaceTabs() {
     if (existing) {
       if (payload.displayName) existing.title = payload.displayName;
       if (payload.currentBranch) existing.branch = payload.currentBranch;
-      if (payload.compareSource) {
-        existing.compareSource = payload.compareSource;
-      } else if (payload.initialRefArg) {
-        existing.pendingRefArg = payload.initialRefArg;
-      }
+      existing.compareSource = payload.compareSource ?? { kind: "uncommitted" };
+      existing.pendingRefArg = payload.compareSource
+        ? null
+        : payload.initialRefArg;
+      existing.snapshot = null;
       if (payload.contextApplied) {
         existing.openReviewPanelOnActivate = true;
       }
 
       if (existing.id === activeTabId.value) {
         existing.hasUpdate = false;
+        existing.pendingContextError = null;
         return {
           kind: "load-active",
           tab: existing,
@@ -202,6 +206,7 @@ export function useWorkspaceTabs() {
       }
 
       existing.hasUpdate = true;
+      existing.pendingContextError = payload.contextError;
       return { kind: "background-updated", tab: existing };
     }
 
@@ -232,6 +237,7 @@ export function useWorkspaceTabs() {
       hasUpdate: true,
       pendingRefArg: payload.compareSource ? null : payload.initialRefArg,
       openReviewPanelOnActivate: payload.contextApplied,
+      pendingContextError: payload.contextError,
       snapshot: null,
     };
     tabs.value = [...tabs.value, bgTab];

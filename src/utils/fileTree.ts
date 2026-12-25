@@ -72,6 +72,8 @@ export function matchesFileFilter(
   }
 }
 
+const nameCollator = new Intl.Collator();
+
 interface RawDirBuilder {
   name: string;
   fullPath: string;
@@ -90,11 +92,11 @@ function compressDir(dir: RawDirBuilder, depth: number): TreeDirNode {
   }
 
   const dirChildren = Array.from(current.dirs.values())
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => nameCollator.compare(a.name, b.name))
     .map((child) => compressDir(child, depth + 1));
 
   const fileChildren: TreeFileNode[] = [...current.files]
-    .sort((a, b) => a.path.localeCompare(b.path))
+    .sort((a, b) => nameCollator.compare(a.path, b.path))
     .map((entry) => {
       const segments = entry.path.split("/");
       return {
@@ -194,11 +196,11 @@ export function buildCompressedFileTree(
   }
 
   const dirNodes = Array.from(root.dirs.values())
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => nameCollator.compare(a.name, b.name))
     .map((d) => compressDir(d, 0));
 
   const rootFileNodes: TreeFileNode[] = [...root.files]
-    .sort((a, b) => a.path.localeCompare(b.path))
+    .sort((a, b) => nameCollator.compare(a.path, b.path))
     .map((entry) => ({
       kind: "file",
       id: `file:${entry.path}`,

@@ -73,7 +73,15 @@ function leave(event: FocusEvent) {
 </script>
 
 <template>
-  <div class="picker" :class="{ compact }" @focusout="leave" @keydown.esc.stop="close">
+  <div
+    class="picker"
+    :class="{ compact }"
+    @focusout="leave"
+    @keydown.esc.stop="close"
+    @keydown.down="open && ($event.preventDefault(), $event.stopPropagation(), move(1))"
+    @keydown.up="open && ($event.preventDefault(), $event.stopPropagation(), move(-1))"
+    @keydown.enter="open && ($event.preventDefault(), $event.stopPropagation(), choose(results[active]))"
+  >
     <button
       ref="trigger" class="trigger" type="button" :disabled="disabled"
       :aria-label="label" :aria-expanded="open" :title="value"
@@ -96,7 +104,7 @@ function leave(event: FocusEvent) {
           <button
             type="button" class="row" :class="{ active: active === i }"
             :aria-current="item.current" :title="item.detail"
-            @mousemove="active = i" @click="choose(item)"
+            @pointerenter="active = i" @click="choose(item)"
           >
             <span class="mark"><AppIcon v-if="item.current" name="check" small /></span>
             <span>{{ item.label }}<small v-if="item.detail">{{ item.detail }}</small></span>
@@ -163,6 +171,11 @@ span, small {
   border-radius: 0;
   border-bottom: 1px solid var(--border-subtle);
   outline: none;
+}
+
+.menu input:focus-visible {
+  border-bottom-color: var(--accent);
+  box-shadow: inset 0 -1px 0 var(--accent);
 }
 
 .list {

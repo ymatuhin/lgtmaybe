@@ -100,6 +100,11 @@ impl<K: Eq + Hash + Clone, V: Clone> BoundedCache<K, V> {
         map.insert(key, (self.next_seq(), value.clone()));
         value
     }
+
+    fn retain(&self, mut predicate: impl FnMut(&K) -> bool) {
+        let mut map = self.entries.lock().unwrap();
+        map.retain(|k, _| predicate(k));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -206,6 +211,10 @@ impl DiffCache {
         self.changed_files
             .get(&key)
             .and_then(|files| files.get(path).cloned())
+    }
+
+    pub fn invalidate_repo(&self, repo_path: &str) {
+        self.changed_files.retain(|(repo, _)| repo != repo_path);
     }
 
     pub fn store_text_lines(&self, hash: &str, text: &str) {
@@ -1416,9 +1425,24 @@ fn find_enclosing_definition(
     None
 }
 
-fn find_case_insensitive_utf16(line: &str, query_chars: &[char]) -> Option<(usize, usize)> {
+fn find_case_insensitive_utf16(
+    line: &str,
+    query_lower: &str,
+    query_chars: &[char],
+) -> Option<(usize, usize)> {
     if query_chars.is_empty() {
         return None;
+    }
+    if line.is_ascii() && query_lower.is_ascii() {
+        let q = query_lower.as_bytes();
+        let hay = line.as_bytes();
+        if q.len() > hay.len() {
+            return None;
+        }
+        return hay
+            .windows(q.len())
+            .position(|w| w.eq_ignore_ascii_case(q))
+            .map(|start| (start, start + q.len()));
     }
     let mut lower_chars: Vec<(char, usize, usize)> = Vec::with_capacity(line.len());
     let mut u16_pos = 0usize;
@@ -1464,14 +1488,14 @@ pub fn search_diff_entries(
             truncated: false,
         };
     }
-    let query_chars: Vec<char> = trimmed.to_lowercase().chars().collect();
+    let query_lower = trimmed.to_lowercase();
+    let query_chars: Vec<char> = query_lower.chars().collect();
 
     let mut all_matches: Vec<DiffSearchMatch> = raw_files
         .par_iter()
         .zip(sides.par_iter())
         .flat_map_iter(|(raw, (before, after))| {
-            if is_image_path(&raw.path)
-                || is_binary_bytes(before)
+            if is_binary_bytes(before)
                 || is_binary_bytes(after)
                 || before.len() > byte_limit
                 || after.len() > byte_limit
@@ -1480,6 +1504,9 @@ pub fn search_diff_entries(
             }
             let before_text = std::str::from_utf8(before).unwrap_or("");
             let after_text = std::str::from_utf8(after).unwrap_or("");
+            if is_minified(&raw.path, before_text) || is_minified(&raw.path, after_text) {
+                return Vec::new();
+            }
             let before_lines: Vec<&str> = before_text.lines().collect();
             let after_lines: Vec<&str> = after_text.lines().collect();
             if before_lines.len() > line_limit || after_lines.len() > line_limit {
@@ -1494,7 +1521,7 @@ pub fn search_diff_entries(
                 for idx in range {
                     let text = lines.get(idx).copied().unwrap_or("");
                     if let Some((start_col, end_col)) =
-                        find_case_insensitive_utf16(text, &query_chars)
+                        find_case_insensitive_utf16(text, &query_lower, &query_chars)
                     {
                         file_matches.push(DiffSearchMatch {
                             path: raw.path.clone(),

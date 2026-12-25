@@ -162,6 +162,7 @@ export const enMessages: Messages = {
     markDirReviewedAria: (name: string) =>
       `Mark all files in folder ${name} as reviewed`,
     markFileReviewedAria: (name: string) => `Mark ${name} as reviewed`,
+    unmarkFileReviewedAria: (name: string) => `Unmark ${name} as reviewed`,
     updatedBadge: "Updated",
     updatedBadgeTitle: "File changed since last review",
     fileStatus: {
@@ -356,6 +357,9 @@ export const enMessages: Messages = {
       { keys: "v", desc: "Toggle Reviewed and jump to next" },
       { keys: "c", desc: "Copy path to file or selected lines" },
       { keys: "s", desc: "Toggle Unified / Split view" },
+      { keys: "⌘T / ⌘W", desc: "New tab / close tab" },
+      { keys: "⌘1–⌘9", desc: "Switch to tab by position" },
+      { keys: "⌘⇧[ / ⌘⇧]", desc: "Previous / next tab" },
       { keys: "/ or ⌘P", desc: "Quick jump to file or symbol" },
       { keys: "⌘F", desc: "Search diff text" },
       { keys: "⌘,", desc: "Open settings" },

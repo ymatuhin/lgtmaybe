@@ -81,7 +81,7 @@ function onHeaderClick(event: MouseEvent) {
 
 <template>
   <div class="file-header-sticky">
-    <div
+    <header
       class="file-header-bar"
       :class="{ 'is-active': active, 'is-collapsed': collapsed }"
       :aria-label="m.fileHeader.headerAria"
@@ -257,7 +257,7 @@ function onHeaderClick(event: MouseEvent) {
         <span>{{ m.fileHeader.reviewed }}</span>
       </button>
     </div>
-    </div>
+    </header>
   </div>
 </template>
 
@@ -388,17 +388,19 @@ function onHeaderClick(event: MouseEvent) {
   height: 12px;
 }
 
-/* Secondary file actions appear on hover, keyboard focus or for the active file */
+/* Secondary file actions stay in flow to avoid layout shift and keep Tab order stable */
 .hover-actions {
-  display: none;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
 }
 
 .file-header-bar:hover .hover-actions,
 .file-header-bar:focus-within .hover-actions,
 .file-header-bar.is-active .hover-actions {
-  display: inline-flex;
+  opacity: 1;
 }
 
 .file-path {

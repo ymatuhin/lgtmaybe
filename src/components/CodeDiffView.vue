@@ -195,6 +195,18 @@ function onDiffWheel(event: WheelEvent) {
 }
 
 const splitContents = ref<HTMLElement[]>([]);
+let lastSplitWidth = -1;
+
+function resetSplitScrollStyles() {
+  lastSplitWidth = -1;
+  for (const content of splitContents.value) {
+    content.style.width = "";
+    content.style.translate = "";
+  }
+  if (surfaceRef.value) {
+    surfaceRef.value.scrollLeft = 0;
+  }
+}
 
 function syncSplitScroll(event: Event) {
   dismissSelectionPopover();
@@ -202,9 +214,15 @@ function syncSplitScroll(event: Event) {
   const surface = event.currentTarget as HTMLElement;
   const offset = -surface.scrollLeft;
   const width = surface.scrollWidth - surface.clientWidth / 2;
+  const widthChanged = width !== lastSplitWidth;
+  if (widthChanged) {
+    lastSplitWidth = width;
+  }
   for (const content of splitContents.value) {
     // Extend row backgrounds on the shorter side without changing intrinsic sizing.
-    content.style.width = `max(100%, ${width}px)`;
+    if (widthChanged) {
+      content.style.width = `max(100%, ${width}px)`;
+    }
     content.style.translate = `${offset}px`;
   }
 }
@@ -285,8 +303,18 @@ function resetSelectionState() {
   selection.value = null;
 }
 
+let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPulseTimer() {
+  if (pulseTimer) {
+    clearTimeout(pulseTimer);
+    pulseTimer = null;
+  }
+}
+
 onUnmounted(() => {
   clearSelectionTimer();
+  clearPulseTimer();
   endCodeDrag();
   setScrollDismiss(false);
 });
@@ -307,16 +335,22 @@ watch(fileIdentity, () => {
   afterFileTokens.value = null;
   fullFileHighlightSettled.value = false;
   clearSelectionTimer();
+  clearPulseTimer();
   endCodeDrag();
   clearSelectionLock();
   resetSelectionState();
+  resetSplitScrollStyles();
   popover.value?.hidePopover?.();
   visibleRowLimit.value = ROW_RENDER_STEP;
 });
 
-watch(() => props.viewMode, () => {
-  clearSelectionLock();
-});
+watch(
+  [() => props.viewMode, () => props.wordWrap],
+  () => {
+    clearSelectionLock();
+    resetSplitScrollStyles();
+  },
+);
 
 const displayRows = computed<DisplayRow[]>(() => {
   const rows: DisplayRow[] = [];
@@ -521,6 +555,9 @@ const remainingRowCount = computed(() =>
 );
 
 const visibleHighlightLines = computed(() => {
+  if (!visibleNeedsFallbackHighlight.value) {
+    return { keys: [] as string[], texts: [] as string[] };
+  }
   const slice = displayRows.value.slice(0, visibleRowLimit.value);
   const keys: string[] = [];
   const texts: string[] = [];
@@ -882,18 +919,36 @@ function markerClass(kind: DiffLineKind): string {
 }
 
 function unifiedLineClass(line: DiffLine): string {
-  const classes = new Set<string>();
-  if (line.oldLineNumber != null) {
-    for (const c of lineClass(line.kind, "before", line.oldLineNumber).split(" ")) {
-      if (c) classes.add(c);
-    }
+  const classes: string[] = [];
+  if (line.kind === "added") classes.push("diff-line-added");
+  else if (line.kind === "deleted") classes.push("diff-line-deleted");
+  else if (line.kind === "modified") classes.push("diff-line-modified");
+  else if (line.kind === "moved") classes.push("diff-line-moved");
+
+  const sel = selection.value;
+  if (
+    sel &&
+    ((sel.side === "before" &&
+      line.oldLineNumber != null &&
+      line.oldLineNumber >= sel.startLine &&
+      line.oldLineNumber <= sel.endLine) ||
+      (sel.side === "after" &&
+        line.newLineNumber != null &&
+        line.newLineNumber >= sel.startLine &&
+        line.newLineNumber <= sel.endLine))
+  ) {
+    classes.push("diff-line-selected");
   }
-  if (line.newLineNumber != null) {
-    for (const c of lineClass(line.kind, "after", line.newLineNumber).split(" ")) {
-      if (c) classes.add(c);
-    }
+
+  const pulse = pulsedAnchor.value;
+  if (
+    pulse &&
+    ((pulse.side === "before" && line.oldLineNumber === pulse.line) ||
+      (pulse.side === "after" && line.newLineNumber === pulse.line))
+  ) {
+    classes.push("diff-line-pulse");
   }
-  return Array.from(classes).join(" ");
+  return classes.join(" ");
 }
 
 function nodeElement(node: Node) {
@@ -1091,6 +1146,29 @@ function scrollToLine(
   targetSide: DiffSide = "after",
 ): boolean {
   const altSide: DiffSide = targetSide === "after" ? "before" : "after";
+
+  if (props.collapseImports) {
+    let expandedAny = false;
+    const nextExpanded = new Set(expandedImportHunks.value);
+    for (const hunk of props.detail.hunks) {
+      if (!hunk.isImportBlock || nextExpanded.has(hunk.id)) continue;
+      const containsTarget = hunk.lines.some(
+        (line) =>
+          (targetSide === "after" ? line.newLineNumber : line.oldLineNumber) ===
+            targetLine ||
+          (altSide === "after" ? line.newLineNumber : line.oldLineNumber) ===
+            targetLine,
+      );
+      if (containsTarget) {
+        nextExpanded.add(hunk.id);
+        expandedAny = true;
+      }
+    }
+    if (expandedAny) {
+      expandedImportHunks.value = nextExpanded;
+    }
+  }
+
   let effectiveSide = targetSide;
   let idx = displayRows.value.findIndex(
     (row) => rowLineNumber(row, targetSide) === targetLine,
@@ -1130,7 +1208,9 @@ function scrollToLine(
     rowEl?.scrollIntoView({ block: "center", behavior: "smooth" });
   });
   pulsedAnchor.value = { side: effectiveSide, line: targetLine };
-  setTimeout(() => {
+  clearPulseTimer();
+  pulseTimer = setTimeout(() => {
+    pulseTimer = null;
     if (
       pulsedAnchor.value?.side === effectiveSide &&
       pulsedAnchor.value?.line === targetLine

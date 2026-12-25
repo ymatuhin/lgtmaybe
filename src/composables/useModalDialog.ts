@@ -24,8 +24,28 @@ export function useModalDialog(
     { flush: "post" },
   );
 
+  let pointerDownOnBackdrop = false;
+
+  watch(
+    dialogRef,
+    (el, _prev, onCleanup) => {
+      if (!el) return;
+      const onMouseDown = (event: MouseEvent) => {
+        pointerDownOnBackdrop = event.target === el;
+      };
+      el.addEventListener("mousedown", onMouseDown);
+      onCleanup(() => {
+        el.removeEventListener("mousedown", onMouseDown);
+      });
+    },
+    { flush: "post" },
+  );
+
   function onDialogClick(event: MouseEvent, onClose: () => void) {
-    if (event.target === dialogRef.value) {
+    const shouldClose =
+      event.target === dialogRef.value && pointerDownOnBackdrop;
+    pointerDownOnBackdrop = false;
+    if (shouldClose) {
       onClose();
     }
   }

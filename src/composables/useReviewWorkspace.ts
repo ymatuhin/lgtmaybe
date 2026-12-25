@@ -1105,16 +1105,24 @@ export function useReviewWorkspace() {
 
       // Prune removed files from per-file caches
       const prunedFileDiffs: Record<string, FileDiffDetail> = {};
+      let fileDiffsPruned = false;
       for (const [p, detail] of Object.entries(fileDiffsByPath.value)) {
-        if (nextPaths.has(p)) prunedFileDiffs[p] = detail;
+        if (nextPaths.has(p)) {
+          prunedFileDiffs[p] = detail;
+        } else {
+          fileDiffsPruned = true;
+        }
       }
-      fileDiffsByPath.value = prunedFileDiffs;
 
       const prunedImageDiffs: Record<string, ImageDiffDetail> = {};
+      let imageDiffsPruned = false;
       for (const [p, img] of Object.entries(imageDiffsByPath.value)) {
-        if (nextPaths.has(p)) prunedImageDiffs[p] = img;
+        if (nextPaths.has(p)) {
+          prunedImageDiffs[p] = img;
+        } else {
+          imageDiffsPruned = true;
+        }
       }
-      imageDiffsByPath.value = prunedImageDiffs;
 
       if (selectedFilePath.value && !nextPaths.has(selectedFilePath.value)) {
         selectedFilePath.value = nextEntries[0]?.path ?? null;
@@ -1123,7 +1131,7 @@ export function useReviewWorkspace() {
         selectedFilePath.value = (firstUnreviewed ?? nextEntries[0]).path;
       }
 
-      // Incrementally reload only cached or visible files whose content or diff metadata changed
+      // Incrementally reload only visible/selected files; evict offscreen changed files for lazy reload
       const pathsToCheck = new Set<string>([
         ...Object.keys(prunedFileDiffs),
         ...Object.keys(prunedImageDiffs),
@@ -1133,8 +1141,7 @@ export function useReviewWorkspace() {
         pathsToCheck.add(selectedFilePath.value);
       }
 
-      let fileDiffsPruned = false;
-      let imageDiffsPruned = false;
+      const hasActiveViewport = visiblePaths.size > 0;
       for (const path of pathsToCheck) {
         const nextEntry = entriesByPath.value.get(path);
         if (!nextEntry) continue;
@@ -1144,7 +1151,22 @@ export function useReviewWorkspace() {
           ? path in prunedImageDiffs
           : path in prunedFileDiffs;
         const changed = !prevEntry || hasEntryDiffChanged(prevEntry, nextEntry);
+        const isActiveOrVisible =
+          visiblePaths.has(path) || path === selectedFilePath.value;
+        const shouldReloadHere = !hasActiveViewport || isActiveOrVisible;
+
         if (changed) {
+          if (hasActiveViewport && !isActiveOrVisible) {
+            if (path in prunedFileDiffs) {
+              delete prunedFileDiffs[path];
+              fileDiffsPruned = true;
+            }
+            if (path in prunedImageDiffs) {
+              delete prunedImageDiffs[path];
+              imageDiffsPruned = true;
+            }
+            continue;
+          }
           if (loadAsImage && path in prunedFileDiffs) {
             delete prunedFileDiffs[path];
             fileDiffsPruned = true;
@@ -1153,7 +1175,7 @@ export function useReviewWorkspace() {
             imageDiffsPruned = true;
           }
         }
-        if (!alreadyLoaded || changed) {
+        if ((!alreadyLoaded || changed) && shouldReloadHere) {
           ensureFileLoaded(path, {
             forceReload: true,
             priority: path === selectedFilePath.value ? "high" : "normal",

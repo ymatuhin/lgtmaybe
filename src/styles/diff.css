@@ -103,7 +103,7 @@
 
 @media (hover: hover) {
   .diff-gap-row:not(:hover):not(:focus-within) .gap-step {
-    opacity: 0;
+    opacity: 0.55;
   }
 }
 

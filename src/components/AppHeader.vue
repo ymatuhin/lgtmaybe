@@ -144,9 +144,7 @@ const commitLabel = computed(() =>
 // Текущее значение может отсутствовать в списке веток (например, SHA из сессии),
 // поэтому добавляем его отдельной опцией, чтобы select его показал.
 const refNames = computed(() =>
-  ["HEAD", ...props.refs.map((r) => r.name)].filter(
-    (name, idx, all) => all.indexOf(name) === idx,
-  ),
+  Array.from(new Set(["HEAD", ...props.refs.map((r) => r.name)])),
 );
 
 function refOptions(current: string): string[] {
@@ -240,7 +238,7 @@ const branchItems = computed(() => {
         </HeaderPicker>
         <HeaderPicker
           :label="m.header.worktree"
-          :value="repoContext.rootPath === mainPath ? 'main' : repoContext.displayName"
+          :value="repoContext.rootPath === mainPath ? m.header.mainTree : repoContext.displayName"
           :placeholder="m.header.searchTrees"
           :items="treeItems"
           :disabled="Boolean(loadingLabel)"
@@ -265,6 +263,7 @@ const branchItems = computed(() => {
         <button
           type="button"
           :aria-pressed="modeKind === 'uncommitted'"
+          :disabled="Boolean(loadingLabel)"
           @click="switchMode('uncommitted')"
         >
           {{ m.header.uncommitted }}
@@ -272,7 +271,7 @@ const branchItems = computed(() => {
         <button
           type="button"
           :aria-pressed="modeKind === 'commit'"
-          :disabled="commits.length === 0"
+          :disabled="Boolean(loadingLabel) || commits.length === 0"
           @click="switchMode('commit')"
         >
           {{ m.header.commit }}
@@ -280,6 +279,7 @@ const branchItems = computed(() => {
         <button
           type="button"
           :aria-pressed="modeKind === 'range'"
+          :disabled="Boolean(loadingLabel)"
           @click="switchMode('range')"
         >
           {{ m.header.range }}
@@ -304,6 +304,7 @@ const branchItems = computed(() => {
           <select
             v-model="selectedBaseRef"
             class="header-select range-select"
+            :disabled="Boolean(loadingLabel)"
             @change="applyRange"
           >
             <option v-for="name in refOptions(selectedBaseRef)" :key="name">
@@ -317,6 +318,7 @@ const branchItems = computed(() => {
           <select
             v-model="selectedHeadRef"
             class="header-select range-select"
+            :disabled="Boolean(loadingLabel)"
             @change="applyRange"
           >
             <option v-for="name in refOptions(selectedHeadRef)" :key="name">

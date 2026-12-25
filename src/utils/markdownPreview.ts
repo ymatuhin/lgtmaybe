@@ -317,10 +317,16 @@ function findDirectTaskListItem(
 
 function scrubRenderedLinksAndInputs(container: HTMLElement) {
   for (const anchor of container.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    const href = anchor.getAttribute("href") ?? "";
-    if (!isSafeUrl(href)) {
+    const rawHref = anchor.getAttribute("href") ?? "";
+    const trimmed = rawHref.trim();
+    const isNavigableExternalOrAnchor =
+      /^(https?:|mailto:)/i.test(trimmed) || trimmed.startsWith("#");
+    if (!isSafeUrl(rawHref) || !isNavigableExternalOrAnchor) {
+      if (isSafeUrl(rawHref) && trimmed && !anchor.getAttribute("title")) {
+        anchor.setAttribute("title", trimmed);
+      }
       anchor.removeAttribute("href");
-    } else if (/^https?:/i.test(href)) {
+    } else if (/^https?:/i.test(trimmed)) {
       anchor.setAttribute("target", "_blank");
       anchor.setAttribute("rel", "noopener noreferrer");
     }

@@ -41,18 +41,30 @@ fn parse_svg_number(raw: &str) -> Option<u32> {
         .trim_end_matches("px")
         .trim_end_matches("pt")
         .trim();
-    cleaned.parse::<f64>().ok().filter(|v| *v > 0.0).map(|v| v.round() as u32)
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= u32::MAX as f64)
+        .map(|v| v.round() as u32)
 }
 
 fn extract_svg_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let patterns = [format!("{attr}=\""), format!("{attr}='")];
+    let bytes = tag.as_bytes();
     for pat in &patterns {
-        if let Some(pos) = tag.find(pat.as_str()) {
-            let rest = &tag[pos + pat.len()..];
-            let quote = pat.chars().last().unwrap();
-            if let Some(end) = rest.find(quote) {
-                return Some(&rest[..end]);
+        let quote = pat.chars().last().unwrap();
+        let mut search_from = 0usize;
+        while let Some(rel) = tag[search_from..].find(pat.as_str()) {
+            let pos = search_from + rel;
+            let preceded_by_ws = pos > 0 && bytes[pos - 1].is_ascii_whitespace();
+            let value_start = pos + pat.len();
+            if preceded_by_ws {
+                let rest = &tag[value_start..];
+                if let Some(end) = rest.find(quote) {
+                    return Some(&rest[..end]);
+                }
             }
+            search_from = value_start;
         }
     }
     None
@@ -82,7 +94,14 @@ fn parse_svg_dimensions(bytes: &[u8]) -> (Option<u32>, Option<u32>) {
             .filter(|s| !s.is_empty())
             .filter_map(|s| s.parse::<f64>().ok())
             .collect();
-        if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+        if nums.len() == 4
+            && nums[2].is_finite()
+            && nums[3].is_finite()
+            && nums[2] > 0.0
+            && nums[3] > 0.0
+            && nums[2] <= u32::MAX as f64
+            && nums[3] <= u32::MAX as f64
+        {
             return (
                 width.or(Some(nums[2].round() as u32)),
                 height.or(Some(nums[3].round() as u32)),
@@ -171,5 +190,20 @@ mod tests {
         assert_eq!(after_png.height, Some(1));
         assert_eq!(after_png.format, "PNG");
         assert_eq!(png_diff.size_delta_bytes, 0);
+    }
+
+    #[test]
+    fn ignores_suffix_attribute_names_and_non_finite_svg_dimensions() {
+        let icon = br#"<svg xmlns="http://www.w3.org/2000/svg" stroke-width="2" width="24" height="24" viewBox="0 0 24 24"></svg>"#;
+        let diff = build_image_diff("icon.svg", b"", icon, false, false);
+        let after = diff.after.unwrap();
+        assert_eq!(after.width, Some(24));
+        assert_eq!(after.height, Some(24));
+
+        let inf_svg = br#"<svg width="inf" height="24"></svg>"#;
+        let inf_diff = build_image_diff("inf.svg", b"", inf_svg, false, false);
+        let inf_after = inf_diff.after.unwrap();
+        assert_eq!(inf_after.width, None);
+        assert_eq!(inf_after.height, Some(24));
     }
 }

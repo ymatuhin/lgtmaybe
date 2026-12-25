@@ -21,7 +21,6 @@ import {
 } from "../utils/fileIcons";
 import {
   collectFullyReviewedDirIds,
-  findAncestorDirIds,
   flattenVisibleTree,
   matchesFileFilter,
   type FileFilter,
@@ -178,6 +177,31 @@ watch(
   { immediate: true },
 );
 
+const ancestorsByPath = computed(() => {
+  const map = new Map<string, string[]>();
+  const walk = (nodes: TreeNode[], trail: string[]) => {
+    for (const node of nodes) {
+      if (node.kind === "file") {
+        map.set(node.fullPath, trail);
+      } else {
+        walk(node.children, [...trail, node.id]);
+      }
+    }
+  };
+  walk(props.treeData.mainTree, []);
+  return map;
+});
+
+const rowIndexByPath = computed(() => {
+  const map = new Map<string, number>();
+  visibleRows.value.forEach((row, idx) => {
+    if (row.kind === "file") {
+      map.set(row.fullPath, idx);
+    }
+  });
+  return map;
+});
+
 watch(
   [() => props.selectedFilePath, () => props.isSwitching],
   async ([path, switching]) => {
@@ -187,7 +211,7 @@ watch(
     skipNextAutoScrollForPath = null;
     if (shouldSkip) return;
 
-    const ancestors = findAncestorDirIds(props.treeData.mainTree, path);
+    const ancestors = ancestorsByPath.value.get(path);
     if (ancestors && ancestors.some((id) => collapsedDirs.value.has(id))) {
       const next = new Set(collapsedDirs.value);
       for (const id of ancestors) {
@@ -199,9 +223,7 @@ watch(
 
     if (path !== props.selectedFilePath) return;
 
-    const idx = visibleRows.value.findIndex(
-      (r) => r.kind === "file" && r.fullPath === path,
-    );
+    const idx = rowIndexByPath.value.get(path) ?? -1;
     const container = scrollContainerRef.value;
     if (idx >= 0 && container && container.clientHeight > 0) {
       const rowTop = idx * 28;
@@ -543,7 +565,11 @@ function statusClass(status: FileStatus): string {
                   ? autoAcceptTooltip(visibleRows[vRow.index].entry!)
                   : undefined
               "
-              :aria-label="m.sidebar.markFileReviewedAria(visibleRows[vRow.index].name)"
+              :aria-label="
+                visibleRows[vRow.index].entry!.reviewStatus === 'reviewed'
+                  ? m.sidebar.unmarkFileReviewedAria(visibleRows[vRow.index].name)
+                  : m.sidebar.markFileReviewedAria(visibleRows[vRow.index].name)
+              "
               @click.stop
               @keydown.space.stop
               @keydown.enter.stop
@@ -613,6 +639,7 @@ function statusClass(status: FileStatus): string {
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
+  max-width: min(540px, 38vw);
   flex-shrink: 0;
   overflow: hidden;
 }
@@ -748,11 +775,14 @@ function statusClass(status: FileStatus): string {
 }
 
 .filter-segments button {
-  flex: 1 1 0;
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
   gap: 4px;
-  padding-inline: 4px;
+  padding-inline: 6px;
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .filter-count {

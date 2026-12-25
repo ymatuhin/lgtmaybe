@@ -135,9 +135,16 @@ impl WatchFilter {
     }
 }
 
+type WatchKey = (PathBuf, Option<PathBuf>, Option<PathBuf>);
+
+struct ActiveWindowWatch {
+    key: WatchKey,
+    _watchers: Vec<RecommendedWatcher>,
+}
+
 #[derive(Default)]
 pub struct RepoWatcherManager {
-    watches: Mutex<HashMap<String, Vec<RecommendedWatcher>>>,
+    watches: Mutex<HashMap<String, ActiveWindowWatch>>,
 }
 
 impl RepoWatcherManager {
@@ -151,6 +158,20 @@ impl RepoWatcherManager {
     ) -> Result<(), String> {
         let repo_str = repo_path.to_string_lossy().to_string();
         let filter = WatchFilter::new(repo_path.clone(), git_dir.clone(), git_common_dir.clone());
+        let watch_key: WatchKey = (
+            filter.repo_root.clone(),
+            filter.git_dir.clone(),
+            filter.git_common_dir.clone(),
+        );
+        if self
+            .watches
+            .lock()
+            .unwrap()
+            .get(&window_label)
+            .is_some_and(|active| active.key == watch_key)
+        {
+            return Ok(());
+        }
         let (tx, rx) = mpsc::channel::<bool>();
 
         // Trailing-edge debounce thread: emits 250ms after the last event in a burst
@@ -237,10 +258,13 @@ impl RepoWatcherManager {
             }
         }
 
-        self.watches
-            .lock()
-            .unwrap()
-            .insert(window_label, active_watchers);
+        self.watches.lock().unwrap().insert(
+            window_label,
+            ActiveWindowWatch {
+                key: watch_key,
+                _watchers: active_watchers,
+            },
+        );
         Ok(())
     }
 

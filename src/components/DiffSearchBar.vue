@@ -24,15 +24,19 @@ const emit = defineEmits<{
 
 const { m } = useI18n();
 const inputRef = ref<HTMLInputElement | null>(null);
+const resultsListRef = ref<HTMLUListElement | null>(null);
 const query = ref("");
 const isSearching = ref(false);
 const error = ref<string | null>(null);
 const response = ref<DiffSearchResponse | null>(null);
 const activeIndex = ref(0);
 const listExpanded = ref(true);
+const hasJumpedForResponse = ref(false);
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
+
+const scopeKey = computed(() => props.scopePaths?.join("\0") ?? "");
 
 const matches = computed(() => response.value?.matches ?? []);
 
@@ -86,7 +90,30 @@ watch(
 );
 
 watch(
-  [query, () => props.repoPath, () => props.source, () => props.scopePaths],
+  () => props.repoPath,
+  () => {
+    cancelPendingSearch();
+    query.value = "";
+    error.value = null;
+    response.value = null;
+    activeIndex.value = 0;
+    hasJumpedForResponse.value = false;
+  },
+);
+
+watch(
+  () => props.source,
+  () => {
+    cancelPendingSearch();
+    error.value = null;
+    response.value = null;
+    activeIndex.value = 0;
+    hasJumpedForResponse.value = false;
+  },
+);
+
+watch(
+  [query, () => props.repoPath, () => props.source, scopeKey],
   ([q]) => {
     if (!props.open) {
       cancelPendingSearch();
@@ -99,6 +126,7 @@ watch(
       error.value = null;
       response.value = null;
       activeIndex.value = 0;
+      hasJumpedForResponse.value = false;
       return;
     }
     debounceTimer = setTimeout(() => {
@@ -124,9 +152,7 @@ async function runSearch(trimmed: string) {
     if (seq !== searchSeq || !props.open) return;
     response.value = res;
     activeIndex.value = 0;
-    if (res.matches.length > 0) {
-      emit("jumpToMatch", res.matches[0]);
-    }
+    hasJumpedForResponse.value = false;
   } catch (err) {
     if (seq !== searchSeq || !props.open) return;
     error.value = formatError(err);
@@ -140,8 +166,21 @@ async function runSearch(trimmed: string) {
 
 defineExpose({ focusInput });
 
+watch(activeIndex, () => {
+  void nextTick(() => {
+    resultsListRef.value
+      ?.querySelector<HTMLElement>(".result-item.active")
+      ?.scrollIntoView({ block: "nearest" });
+  });
+});
+
 function stepMatch(delta: 1 | -1) {
   if (matches.value.length === 0) return;
+  if (!hasJumpedForResponse.value) {
+    hasJumpedForResponse.value = true;
+    emit("jumpToMatch", matches.value[activeIndex.value]);
+    return;
+  }
   activeIndex.value =
     (activeIndex.value + delta + matches.value.length) % matches.value.length;
   emit("jumpToMatch", matches.value[activeIndex.value]);
@@ -151,6 +190,7 @@ function selectMatch(idx: number) {
   const target = matches.value[idx];
   if (!target) return;
   activeIndex.value = idx;
+  hasJumpedForResponse.value = true;
   emit("jumpToMatch", target);
 }
 
@@ -185,7 +225,7 @@ function onKeyDown(event: KeyboardEvent) {
       />
 
       <span v-if="isSearching" class="spinner spinner-sm" aria-hidden="true" />
-      <span v-else-if="response" class="search-counter tabular">
+      <span v-else-if="response" class="search-counter tabular" aria-live="polite">
         <template v-if="matches.length > 0">
           {{ activeIndex + 1 }} / {{ response.totalMatches
           }}{{ response.truncated ? "+" : "" }}
@@ -237,6 +277,7 @@ function onKeyDown(event: KeyboardEvent) {
 
     <ul
       v-if="listExpanded && highlightedMatches.length > 0"
+      ref="resultsListRef"
       class="search-results"
       :aria-label="m.diffSearch.resultsAria"
     >
@@ -275,6 +316,7 @@ function onKeyDown(event: KeyboardEvent) {
 
 .search-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 6px 12px;

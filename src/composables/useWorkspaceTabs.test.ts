@@ -132,4 +132,54 @@ describe("useWorkspaceTabs", () => {
     expect(closed.nextActive?.id).toBe(firstId);
     expect(state.tabs.value).toHaveLength(1);
   });
+
+  it("resets compareSource to uncommitted, clears stale snapshot, and stores pendingContextError on re-launch without ref", () => {
+    const state = useWorkspaceTabs();
+    state.syncActiveFromWorkspace(
+      {
+        rootPath: "/repo/one",
+        displayName: "one",
+        currentBranch: "main",
+        headSha: "aaa",
+        worktrees: [],
+        recentRepos: [],
+      },
+      { kind: "uncommitted" },
+    );
+
+    state.receiveIncomingLaunch({
+      repoPath: "/repo/two",
+      displayName: "two",
+      currentBranch: "main",
+      compareSource: { kind: "commit", sha: "abc1234" },
+      initialRefArg: "abc1234",
+      contextApplied: false,
+      contextError: null,
+    });
+    state.tabs.value[1].snapshot = {
+      selectedFilePath: "a.ts",
+      selectedStageId: null,
+      scrollTop: 500,
+      collapsedFilePaths: [],
+      fileFilter: "unreviewed",
+      searchQuery: "old",
+      isRightPanelOpen: true,
+    };
+
+    const updated = state.receiveIncomingLaunch({
+      repoPath: "/repo/two",
+      displayName: "two",
+      currentBranch: "main",
+      compareSource: null,
+      initialRefArg: null,
+      contextApplied: true,
+      contextError: "Bad context",
+    });
+
+    expect(updated.kind).toBe("background-updated");
+    expect(state.tabs.value[1].compareSource).toEqual({ kind: "uncommitted" });
+    expect(state.tabs.value[1].snapshot).toBeNull();
+    expect(state.tabs.value[1].pendingContextError).toBe("Bad context");
+    expect(state.tabs.value[1].openReviewPanelOnActivate).toBe(true);
+  });
 });

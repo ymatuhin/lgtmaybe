@@ -81,6 +81,10 @@ describe("safeRenderMarkdown", () => {
           "",
           "- Пункт с `кодом` и <kbd>⌘K</kbd>",
           "- [Безопасная ссылка](https://example.com)",
+          "- [Почта](mailto:test@example.com)",
+          "- [Якорь](#section)",
+          "- [Относительный файл](./docs/guide.md)",
+          "- [Лицензия](LICENSE)",
           "- [Опасная ссылка](javascript:alert(1))",
           "- [Protocol-relative](//evil.example/a)",
           '- <a href="/\\evil.example/b">Backslash-relative</a>',
@@ -117,9 +121,15 @@ describe("safeRenderMarkdown", () => {
       const links = Array.from(container.querySelectorAll("a"));
       expect(links[0]?.getAttribute("href")).toBe("https://example.com");
       expect(links[0]?.getAttribute("rel")).toBe("noopener noreferrer");
-      expect(links[1]?.getAttribute("href")).toBeNull();
-      expect(links[2]?.getAttribute("href")).toBeNull();
+      expect(links[1]?.getAttribute("href")).toBe("mailto:test@example.com");
+      expect(links[2]?.getAttribute("href")).toBe("#section");
       expect(links[3]?.getAttribute("href")).toBeNull();
+      expect(links[3]?.getAttribute("title")).toBe("./docs/guide.md");
+      expect(links[4]?.getAttribute("href")).toBeNull();
+      expect(links[4]?.getAttribute("title")).toBe("LICENSE");
+      expect(links[5]?.getAttribute("href")).toBeNull();
+      expect(links[6]?.getAttribute("href")).toBeNull();
+      expect(links[7]?.getAttribute("href")).toBeNull();
     });
   });
 

@@ -102,6 +102,70 @@ pub fn compute_import_line_mask(text: &str) -> Vec<bool> {
     mask
 }
 
+fn is_keyword_or_literal(text: &str) -> bool {
+    matches!(
+        text,
+        "true"
+            | "false"
+            | "null"
+            | "undefined"
+            | "None"
+            | "True"
+            | "False"
+            | "nil"
+            | "NaN"
+            | "Infinity"
+            | "break"
+            | "continue"
+            | "return"
+            | "yield"
+            | "await"
+            | "async"
+            | "and"
+            | "or"
+            | "not"
+            | "in"
+            | "is"
+            | "const"
+            | "let"
+            | "var"
+            | "mut"
+            | "pub"
+            | "fn"
+            | "def"
+            | "class"
+            | "struct"
+            | "enum"
+            | "if"
+            | "else"
+            | "for"
+            | "while"
+            | "match"
+            | "switch"
+            | "case"
+            | "default"
+            | "try"
+            | "catch"
+            | "throw"
+            | "public"
+            | "private"
+            | "protected"
+            | "static"
+            | "readonly"
+            | "import"
+            | "export"
+            | "from"
+            | "as"
+            | "new"
+            | "delete"
+            | "typeof"
+            | "void"
+            | "this"
+            | "self"
+            | "super"
+    )
+}
+
 fn is_valid_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -742,7 +806,12 @@ pub fn classify_mechanical(
         for (b_change, a_change) in before_minimal.iter().zip(after_minimal.iter()) {
             let old_tok = expand_to_identifier(before, b_change.span.bytes.clone());
             let new_tok = expand_to_identifier(after, a_change.span.bytes.clone());
-            if !is_valid_identifier(old_tok) || !is_valid_identifier(new_tok) || old_tok == new_tok {
+            if !is_valid_identifier(old_tok)
+                || !is_valid_identifier(new_tok)
+                || is_keyword_or_literal(old_tok)
+                || is_keyword_or_literal(new_tok)
+                || old_tok == new_tok
+            {
                 all_identifiers = false;
                 break;
             }
@@ -1324,6 +1393,18 @@ mod tests {
             "Sass.vue",
             "<style lang=\"sass\">\n// old note\n.a\n  color: red\n</style>\n",
             "<style lang=\"sass\">\n// updated sass note\n.a\n  color: red\n</style>\n",
+        );
+        assert!(res.is_none());
+    }
+
+    #[test]
+    fn does_not_classify_keyword_or_boolean_swap_as_identifier_replace() {
+        let res = run_classify(
+            FileStatus::Modified,
+            None,
+            "auth.ts",
+            "export const isAdmin = false;\n",
+            "export const isAdmin = true;\n",
         );
         assert!(res.is_none());
     }

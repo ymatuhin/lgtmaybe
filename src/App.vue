@@ -243,6 +243,7 @@ function toggleCollapseAll() {
         priority: "high",
       });
     }
+    void nextTick(() => syncVisibleExpandedSections());
   } else {
     const nextCollapsed = new Set(collapsedFilePaths.value);
     const nextManual = new Set(manuallyExpandedPaths.value);
@@ -256,6 +257,26 @@ function toggleCollapseAll() {
   void nextTick(() => restoreFeedScrollAnchor());
 }
 
+function syncVisibleExpandedSections() {
+  const containerRect = feedScrollRef.value?.getBoundingClientRect();
+  for (const entry of feedEntries.value) {
+    if (collapsedFilePaths.value.has(entry.path)) continue;
+    const el = sectionElements.get(entry.path);
+    const isNearViewport =
+      containerRect &&
+      el &&
+      el.getBoundingClientRect().bottom >= containerRect.top - 60 &&
+      el.getBoundingClientRect().top <= containerRect.bottom + 500;
+    if (workspace.selectedFilePath.value === entry.path || isNearViewport) {
+      workspace.setPathVisible(entry.path, true);
+      workspace.ensureFileLoaded(entry.path, {
+        priority:
+          workspace.selectedFilePath.value === entry.path ? "high" : "normal",
+      });
+    }
+  }
+}
+
 function expandFile(path: string, loadPriority?: "high" | "normal") {
   if (collapsedFilePaths.value.has(path)) {
     const next = new Set(collapsedFilePaths.value);
@@ -264,6 +285,7 @@ function expandFile(path: string, loadPriority?: "high" | "normal") {
     const nextManual = new Set(manuallyExpandedPaths.value);
     nextManual.add(path);
     manuallyExpandedPaths.value = nextManual;
+    workspace.setPathVisible(path, true);
     if (loadPriority) {
       workspace.ensureFileLoaded(path, { priority: loadPriority });
     }
@@ -336,6 +358,7 @@ function handleJumpToSearchMatch(match: DiffSearchMatch) {
 
 function clearPinnedScrollTarget() {
   pinnedScrollTarget = null;
+  viewportAnchor = null;
 }
 
 function resetFeedPosition() {
@@ -809,6 +832,7 @@ function toggleFileCollapse(path: string) {
     nextManual.add(path);
     collapsedFilePaths.value = next;
     manuallyExpandedPaths.value = nextManual;
+    workspace.setPathVisible(path, true);
     workspace.ensureFileLoaded(path, { priority: "high" });
   } else {
     next.add(path);
@@ -872,6 +896,7 @@ async function handleToggleReviewed(
       nextCollapsed.delete(path);
       collapsedChanged = true;
     }
+    workspace.setPathVisible(path, true);
     workspace.ensureFileLoaded(path, { priority: "high" });
   }
   const nextPath =
@@ -995,16 +1020,27 @@ function jumpFeedHunk(direction: 1 | -1) {
   );
 
   if (direction === 1) {
+    const maxScrollTop = Math.max(
+      0,
+      container.scrollHeight - container.clientHeight,
+    );
     const nextHunk = hunks.find(
       (el) => el.getBoundingClientRect().top - containerTop > 48,
     );
     if (nextHunk) {
-      const targetTop =
+      const targetTop = Math.max(
+        0,
         container.scrollTop +
-        (nextHunk.getBoundingClientRect().top - containerTop) -
-        44;
-      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-      return;
+          (nextHunk.getBoundingClientRect().top - containerTop) -
+          44,
+      );
+      if (
+        container.scrollTop < maxScrollTop - 1 &&
+        targetTop > container.scrollTop + 1
+      ) {
+        container.scrollTo({ top: targetTop, behavior: "smooth" });
+        return;
+      }
     }
   } else {
     const prevHunk = [...hunks]
@@ -1063,8 +1099,10 @@ function openSettingsDialog() {
 }
 
 let tabSwitchSeq = 0;
+let loadedTabId: string | null = tabState.activeTabId.value;
 
-function captureTabSnapshot(): TabUiSnapshot {
+function captureTabSnapshot(): TabUiSnapshot | undefined {
+  if (loadedTabId !== tabState.activeTabId.value) return undefined;
   return {
     selectedFilePath: workspace.selectedFilePath.value,
     selectedStageId: workspace.selectedStageId.value,
@@ -1072,6 +1110,7 @@ function captureTabSnapshot(): TabUiSnapshot {
     collapsedFilePaths: [...collapsedFilePaths.value],
     fileFilter: workspace.fileFilter.value,
     searchQuery: workspace.searchQuery.value,
+    isRightPanelOpen: workspace.isRightPanelOpen.value,
     seenUpdatedVersions: workspace.exportSeenUpdatedVersions(),
   };
 }
@@ -1080,29 +1119,43 @@ async function loadTabIntoWorkspace(tab: WorkspaceTab) {
   const seq = ++tabSwitchSeq;
   const savedSnapshot = tab.snapshot;
   if (!tab.repoPath) {
+    loadedTabId = tab.id;
     workspace.clearRepo();
     return;
   }
 
   const openReviewPanel = tab.openReviewPanelOnActivate;
   const pendingRefArg = tab.pendingRefArg;
-  tab.pendingRefArg = null;
-  tab.openReviewPanelOnActivate = false;
 
   const opened = await workspace.openRepo(tab.repoPath, pendingRefArg, null, {
     compareSource: pendingRefArg ? null : tab.compareSource,
     openReviewPanel,
   });
   if (seq !== tabSwitchSeq || tabState.activeTabId.value !== tab.id) return;
+
+  tab.pendingRefArg = null;
+  tab.openReviewPanelOnActivate = false;
+  tab.snapshot = null;
+  const pendingError = tab.pendingContextError ?? null;
+  tab.pendingContextError = null;
+  loadedTabId = tab.id;
+
   if (!opened) {
     workspace.clearRepo();
     return;
+  }
+
+  if (pendingError) {
+    workspace.notify(m.value.workspace.contextLoadError(pendingError));
   }
 
   if (savedSnapshot) {
     workspace.restoreSeenUpdatedVersions(savedSnapshot.seenUpdatedVersions);
     workspace.fileFilter.value = savedSnapshot.fileFilter;
     workspace.searchQuery.value = savedSnapshot.searchQuery;
+    if (typeof savedSnapshot.isRightPanelOpen === "boolean") {
+      workspace.isRightPanelOpen.value = savedSnapshot.isRightPanelOpen;
+    }
     if (savedSnapshot.selectedStageId) {
       workspace.selectStage(savedSnapshot.selectedStageId);
     }
@@ -1136,7 +1189,8 @@ async function loadTabIntoWorkspace(tab: WorkspaceTab) {
 
 function handleNewTab() {
   tabSwitchSeq += 1;
-  tabState.createTab(captureTabSnapshot());
+  const created = tabState.createTab(captureTabSnapshot());
+  loadedTabId = created.id;
   workspace.clearRepo();
 }
 
@@ -1188,6 +1242,7 @@ function handleIncomingOpenTab(payload: OpenTabPayload) {
 watch(
   [() => workspace.repoContext.value, () => workspace.compareSource.value],
   ([ctx, source]) => {
+    if (loadedTabId !== tabState.activeTabId.value) return;
     tabState.syncActiveFromWorkspace(ctx, source);
   },
 );
@@ -1216,11 +1271,14 @@ useKeyboardNavigation({
     }
   },
   toggleViewMode: () => {
+    if (!workspace.repoContext.value) return;
     void workspace.setViewMode(
       workspace.settings.value.viewMode === "unified" ? "split" : "unified",
     );
   },
   openQuickSearch: () => {
+    if (!workspace.repoContext.value) return;
+    settingsOpen.value = false;
     quickDialogMode.value = "search";
     quickDialogOpen.value = true;
   },
@@ -1313,7 +1371,10 @@ onMounted(() => {
     .catch(() => {
       // Non-Tauri preview
     });
-  void listenNewTab(handleNewTab)
+  void listenNewTab(() => {
+    if (document.querySelector("dialog[open]")) return;
+    handleNewTab();
+  })
     .then((unlisten) => {
       if (isUnmounted) {
         unlisten();
@@ -1324,7 +1385,10 @@ onMounted(() => {
     .catch(() => {
       // Non-Tauri preview
     });
-  void listenCloseTab(() => handleCloseTab(tabState.activeTabId.value))
+  void listenCloseTab(() => {
+    if (document.querySelector("dialog[open]")) return;
+    handleCloseTab(tabState.activeTabId.value);
+  })
     .then((unlisten) => {
       if (isUnmounted) {
         unlisten();
@@ -1510,7 +1574,10 @@ onUnmounted(() => {
           :word-wrap="workspace.settings.value.wordWrap"
           :all-files-collapsed="allFilesCollapsed"
           @change-view-mode="workspace.setViewMode($event)"
-          @toggle-ignore-whitespace="workspace.toggleIgnoreWhitespace()"
+          @toggle-ignore-whitespace="
+            workspace.toggleIgnoreWhitespace();
+            void nextTick(() => syncVisibleExpandedSections());
+          "
           @toggle-collapse-imports="workspace.toggleCollapseImports()"
           @toggle-word-wrap="workspace.toggleWordWrap()"
           @toggle-collapse-all="toggleCollapseAll()"
@@ -1811,7 +1878,11 @@ onUnmounted(() => {
       :open="settingsOpen"
       :settings="workspace.settings.value"
       @close="settingsOpen = false"
-      @save="workspace.updateSettings($event)"
+      @save="
+        void workspace.updateSettings($event).then(() => {
+          void nextTick(() => syncVisibleExpandedSections());
+        })
+      "
       @reset="workspace.resetSettings()"
     />
 
@@ -1962,6 +2033,7 @@ onUnmounted(() => {
 .right-sidebar {
   display: flex;
   flex-direction: column;
+  max-width: min(540px, 38vw);
   background: var(--bg-surface);
   flex-shrink: 0;
   overflow: hidden;

@@ -203,8 +203,13 @@ export function useKeyboardNavigation(actions: KeyboardActions): void {
       return;
     }
 
-    // Do not hijack keys while inside a modal dialog or text input
-    if (document.querySelector("dialog[open]") || isEditableElement(event.target)) {
+    // Do not hijack keys while inside a modal dialog, open popover, picker dropdown, or text input
+    if (
+      document.querySelector("dialog[open]") ||
+      document.querySelector(":popover-open") ||
+      (event.target instanceof Element && event.target.closest(".picker .menu")) ||
+      isEditableElement(event.target)
+    ) {
       return;
     }
 

@@ -493,4 +493,47 @@ describe("SettingsDialog reset all settings", () => {
       view.unmount();
     }
   });
+
+  it("clamps and sanitizes empty or out-of-range numeric inputs before emitting save", async () => {
+    const onSave = vi.fn();
+    const view = await mountSettingsDialog({ onSave });
+    try {
+      const numberInputs = view.container.querySelectorAll<HTMLInputElement>(
+        'input[type="number"]',
+      );
+      // Clear fontSizePx (first number input on Appearance tab)
+      const fontSizeInput = numberInputs[0];
+      expect(fontSizeInput).toBeDefined();
+      fontSizeInput.value = "";
+      fontSizeInput.dispatchEvent(new Event("input"));
+      await nextTick();
+
+      // Switch to Auto-accept tab, add a rule, and set negative maxChangedLines
+      await view.openTab("Автоприёмка");
+      view.container
+        .querySelector<HTMLButtonElement>(".rules-toolbar .btn-subtle")
+        ?.click();
+      await nextTick();
+      const maxLinesInput = view.container.querySelector<HTMLInputElement>(
+        '.rule-card input[type="number"]',
+      );
+      expect(maxLinesInput).not.toBeNull();
+      maxLinesInput!.value = "-5";
+      maxLinesInput!.dispatchEvent(new Event("input"));
+      await nextTick();
+
+      view.container
+        .querySelector<HTMLButtonElement>(".dialog-footer .btn-primary")
+        ?.click();
+      await nextTick();
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      const saved = onSave.mock.calls[0][0];
+      expect(saved.fontSizePx).toBe(13);
+      const lastRule = saved.autoAcceptRules[saved.autoAcceptRules.length - 1];
+      expect(lastRule.maxChangedLines).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
 });

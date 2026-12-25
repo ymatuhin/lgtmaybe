@@ -33,9 +33,12 @@ pub fn repo_exists(path: &str) -> bool {
     dir.is_dir() && dir.join(".git").exists()
 }
 
+type SettingsCacheStamp = Option<(Option<SystemTime>, u64)>;
+
 pub struct Storage {
     base_dir: PathBuf,
     io_lock: Mutex<()>,
+    settings_cache: Mutex<Option<(SettingsCacheStamp, AppSettings)>>,
 }
 
 impl Storage {
@@ -45,7 +48,26 @@ impl Storage {
         Ok(Self {
             base_dir,
             io_lock: Mutex::new(()),
+            settings_cache: Mutex::new(None),
         })
+    }
+
+    fn settings_file_stamp(path: &Path) -> SettingsCacheStamp {
+        fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()))
+    }
+
+    fn backup_corrupt_file(path: &Path) {
+        if !path.exists() {
+            return;
+        }
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "corrupt".to_string());
+        let backup = path.with_file_name(format!("{file_name}.corrupt.{}.bak", now_unix_secs()));
+        let _ = fs::copy(path, &backup);
     }
 
     fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -61,28 +83,45 @@ impl Storage {
         let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
         fs::write(&tmp, bytes)
             .map_err(|e| format!("Failed to write temporary file {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, path)
-            .map_err(|e| format!("Failed to save file {}: {e}", path.display()))?;
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed to save file {}: {e}", path.display()));
+        }
         Ok(())
     }
 
     pub fn load_settings(&self) -> AppSettings {
+        let path = self.base_dir.join("settings.json");
+        let stamp = Self::settings_file_stamp(&path);
+        if let Some((cached_stamp, cached)) = self.settings_cache.lock().unwrap().as_ref()
+            && *cached_stamp == stamp
+        {
+            return cached.clone();
+        }
         let _guard = self.io_lock.lock().unwrap();
         self.load_settings_unlocked()
     }
 
     fn load_settings_unlocked(&self) -> AppSettings {
         let path = self.base_dir.join("settings.json");
-        let mut settings = fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
-            .unwrap_or_default();
+        let stamp = Self::settings_file_stamp(&path);
+        let mut settings = match fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<AppSettings>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    Self::backup_corrupt_file(&path);
+                    AppSettings::default()
+                }
+            },
+            Err(_) => AppSettings::default(),
+        };
         if !settings.auto_accept_rules_initialized {
             if settings.auto_accept_rules.is_empty() {
                 settings.auto_accept_rules = crate::auto_accept::default_auto_accept_rules();
             }
             settings.auto_accept_rules_initialized = true;
         }
+        *self.settings_cache.lock().unwrap() = Some((stamp, settings.clone()));
         settings
     }
 
@@ -90,12 +129,20 @@ impl Storage {
         let path = self.base_dir.join("settings.json");
         let json = serde_json::to_vec_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-        Self::write_atomic(&path, &json)
+        Self::write_atomic(&path, &json)?;
+        let stamp = Self::settings_file_stamp(&path);
+        *self.settings_cache.lock().unwrap() = Some((stamp, settings.clone()));
+        Ok(())
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
         let _guard = self.io_lock.lock().unwrap();
-        self.save_settings_unlocked(settings)
+        let existing = self.load_settings_unlocked();
+        let mut merged = settings.clone();
+        if !existing.recent_repos.is_empty() {
+            merged.recent_repos = existing.recent_repos;
+        }
+        self.save_settings_unlocked(&merged)
     }
 
     pub fn prune_missing_recent_repos(&self) -> AppSettings {
@@ -141,14 +188,24 @@ impl Storage {
 
     fn load_session_unlocked(&self, repo_root: &str, target_key: &str) -> ReviewSession {
         let (repo_hash, path) = self.session_path(repo_root, target_key);
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<ReviewSession>(&s).ok())
-            .unwrap_or_else(|| ReviewSession {
+        match fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<ReviewSession>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    Self::backup_corrupt_file(&path);
+                    ReviewSession {
+                        repo_hash,
+                        target_key: target_key.to_string(),
+                        ..Default::default()
+                    }
+                }
+            },
+            Err(_) => ReviewSession {
                 repo_hash,
                 target_key: target_key.to_string(),
                 ..Default::default()
-            })
+            },
+        }
     }
 
     pub fn load_session(&self, repo_root: &str, target_key: &str) -> ReviewSession {
@@ -544,5 +601,29 @@ mod tests {
         let (_, fresh_file) = storage.session_path("/repo/fresh", "uncommitted");
         let fresh_raw = fs::read_to_string(&fresh_file).unwrap();
         assert!(!fresh_raw.contains("\"comments\""));
+    }
+
+    #[test]
+    fn save_settings_preserves_recent_repos_recorded_on_disk() {
+        let tmp = TempDir::new().unwrap();
+        let storage = Storage::new(tmp.path().join("data")).unwrap();
+
+        let repo_a = tmp.path().join("repo-a");
+        fs::create_dir_all(repo_a.join(".git")).unwrap();
+        let repo_b = tmp.path().join("repo-b");
+        fs::create_dir_all(repo_b.join(".git")).unwrap();
+
+        let initial = storage.record_recent_repo(&repo_a.to_string_lossy(), "repo-a");
+        storage.record_recent_repo(&repo_b.to_string_lossy(), "repo-b");
+
+        // Stale client snapshot only knows about repo-a, updates font size
+        let mut stale_client = initial;
+        stale_client.font_size_px = 16;
+        storage.save_settings(&stale_client).unwrap();
+
+        let reloaded = storage.load_settings();
+        assert_eq!(reloaded.font_size_px, 16);
+        assert_eq!(reloaded.recent_repos.len(), 2);
+        assert_eq!(reloaded.recent_repos[0].name, "repo-b");
     }
 }
