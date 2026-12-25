@@ -22,6 +22,9 @@ const paths = {
   plus: "M12 5v14M5 12h14",
   up: "M12 21V3m-7 7 7-7 7 7",
   down: "M12 3v18m-7-7 7 7 7-7",
+  arrowLeft: "M19 12H5m7 7-7-7 7-7",
+  arrowRight: "M5 12h14m-7-7 7 7-7 7",
+  swap: "M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4",
   check: "m4 12 5 5L20 6",
 };
 </script>

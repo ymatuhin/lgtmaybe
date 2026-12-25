@@ -9,9 +9,9 @@ use rayon::prelude::*;
 use similar::{ChangeTag, TextDiff};
 
 use crate::classifier::{
-    classify_mechanical, compute_import_line_mask, extract_changed_definitions,
+    classify_mechanical_with_code, compute_import_line_mask_for_path, extract_changed_definitions,
 };
-use crate::git::RawChangedFile;
+use crate::git::{FileSideData, RawChangedFile};
 use crate::images::is_image_path;
 use crate::models::{
     BinaryFileInfo, ChangedDefinitionSummary, CollapsedGap, DiffSide, ContextExpansion,
@@ -26,6 +26,8 @@ const MAX_SUMMARY_CACHE_ENTRIES: usize = 10_000;
 const MAX_DETAIL_CACHE_ENTRIES: usize = 200;
 const MAX_TEXT_CACHE_ENTRIES: usize = 400;
 const MAX_CHANGED_FILES_CACHE_ENTRIES: usize = 32;
+const MAX_INCREMENTAL_ENTRY_CACHE_ENTRIES: usize = 10_000;
+const MAX_SEARCH_LINES_CACHE_ENTRIES: usize = 500;
 
 type RepoTargetKey = (String, String);
 
@@ -147,11 +149,36 @@ struct DetailCacheKey {
     path: String,
     old_path: Option<String>,
     status_code: u8,
+    old_mode: Option<String>,
+    new_mode: Option<String>,
     engine: DiffEngineMode,
     ignore_whitespace: bool,
     force_full_view: bool,
     line_limit: usize,
     byte_limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IncrementalEntryKey {
+    pub repo_path: String,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status_code: u8,
+    pub old_mode: Option<String>,
+    pub new_mode: Option<String>,
+    pub old_oid: Option<String>,
+    pub after_stamp: String,
+    pub line_limit: usize,
+    pub byte_limit: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedIncrementalEntry {
+    pub before_hash: String,
+    pub after_hash: String,
+    pub before_size_bytes: usize,
+    pub after_size_bytes: usize,
+    pub summary: Arc<CachedSummary>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,11 +197,30 @@ pub struct CachedSummary {
     pub is_ast_settled: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct SearchableDiffLine {
+    pub line_number: usize,
+    pub side: DiffSide,
+    pub line_kind: DiffLineKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SearchLinesCacheKey {
+    before_hash: String,
+    after_hash: String,
+    path: String,
+    line_limit: usize,
+    byte_limit: usize,
+}
+
 pub struct DiffCache {
     summaries: BoundedCache<SummaryCacheKey, Arc<CachedSummary>>,
     details: BoundedCache<DetailCacheKey, Arc<FileDiffDetail>>,
     texts: BoundedCache<String, Arc<Vec<String>>>,
     changed_files: BoundedCache<RepoTargetKey, Arc<ChangedFilesByPath>>,
+    incremental_entries: BoundedCache<IncrementalEntryKey, CachedIncrementalEntry>,
+    search_lines: BoundedCache<SearchLinesCacheKey, Arc<Vec<SearchableDiffLine>>>,
 }
 
 impl Default for DiffCache {
@@ -184,11 +230,31 @@ impl Default for DiffCache {
             details: BoundedCache::new(MAX_DETAIL_CACHE_ENTRIES),
             texts: BoundedCache::new(MAX_TEXT_CACHE_ENTRIES),
             changed_files: BoundedCache::new(MAX_CHANGED_FILES_CACHE_ENTRIES),
+            incremental_entries: BoundedCache::new(MAX_INCREMENTAL_ENTRY_CACHE_ENTRIES),
+            search_lines: BoundedCache::new(MAX_SEARCH_LINES_CACHE_ENTRIES),
         }
     }
 }
 
 impl DiffCache {
+    pub fn get_incremental_entry(
+        &self,
+        key: &IncrementalEntryKey,
+    ) -> Option<CachedIncrementalEntry> {
+        self.incremental_entries.get(key)
+    }
+
+    pub fn store_incremental_entry(
+        &self,
+        key: IncrementalEntryKey,
+        entry: CachedIncrementalEntry,
+    ) {
+        let incoming_settled = entry.summary.is_ast_settled;
+        self.incremental_entries.insert_if(key, entry, |existing| {
+            !existing.summary.is_ast_settled || incoming_settled
+        });
+    }
+
     pub fn store_changed_files(&self, repo_path: &str, target_key: &str, files: &[RawChangedFile]) {
         let lookup: ChangedFilesByPath = files
             .iter()
@@ -215,6 +281,8 @@ impl DiffCache {
 
     pub fn invalidate_repo(&self, repo_path: &str) {
         self.changed_files.retain(|(repo, _)| repo != repo_path);
+        self.incremental_entries
+            .retain(|k| k.repo_path != repo_path);
     }
 
     pub fn store_text_lines(&self, hash: &str, text: &str) {
@@ -227,6 +295,54 @@ impl DiffCache {
 
     pub fn get_text_lines(&self, hash: &str) -> Option<Arc<Vec<String>>> {
         self.texts.get(&hash.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_compute_summary_fast_from_sides(
+        &self,
+        status: FileStatus,
+        old_path: Option<&str>,
+        path: &str,
+        before: &FileSideData,
+        after: &FileSideData,
+        line_limit: usize,
+        byte_limit: usize,
+    ) -> (String, String, Arc<CachedSummary>) {
+        match (before, after) {
+            (FileSideData::Loaded(b), FileSideData::Loaded(a)) => {
+                self.get_or_compute_summary_fast(status, old_path, path, b, a, line_limit, byte_limit)
+            }
+            _ => {
+                let before_hash = before.content_hash();
+                let after_hash = after.content_hash();
+                let summary = Arc::new(oversized_summary(path, before, after));
+                (before_hash, after_hash, summary)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_compute_summary_from_sides(
+        &self,
+        status: FileStatus,
+        old_path: Option<&str>,
+        path: &str,
+        before: &FileSideData,
+        after: &FileSideData,
+        line_limit: usize,
+        byte_limit: usize,
+    ) -> (String, String, Arc<CachedSummary>) {
+        match (before, after) {
+            (FileSideData::Loaded(b), FileSideData::Loaded(a)) => {
+                self.get_or_compute_summary(status, old_path, path, b, a, line_limit, byte_limit)
+            }
+            _ => {
+                let before_hash = before.content_hash();
+                let after_hash = after.content_hash();
+                let summary = Arc::new(oversized_summary(path, before, after));
+                (before_hash, after_hash, summary)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -401,6 +517,75 @@ impl DiffCache {
 
     fn store_detail(&self, key: DetailCacheKey, detail: FileDiffDetail) {
         self.details.insert(key, Arc::new(detail));
+    }
+
+    pub fn get_cached_detail_for_search(
+        &self,
+        before_hash: &str,
+        after_hash: &str,
+        raw: &RawChangedFile,
+        line_limit: usize,
+        byte_limit: usize,
+    ) -> Option<Arc<FileDiffDetail>> {
+        for engine in [DiffEngineMode::Structural, DiffEngineMode::Line] {
+            let key = DetailCacheKey {
+                before_hash: before_hash.to_string(),
+                after_hash: after_hash.to_string(),
+                path: raw.path.clone(),
+                old_path: raw.old_path.clone(),
+                status_code: raw.status as u8,
+                old_mode: raw.old_mode.clone(),
+                new_mode: raw.new_mode.clone(),
+                engine,
+                ignore_whitespace: false,
+                force_full_view: false,
+                line_limit,
+                byte_limit,
+            };
+            if let Some(detail) = self.details.get(&key) {
+                return Some(detail);
+            }
+        }
+        None
+    }
+
+    pub fn get_search_lines(
+        &self,
+        before_hash: &str,
+        after_hash: &str,
+        path: &str,
+        line_limit: usize,
+        byte_limit: usize,
+    ) -> Option<Arc<Vec<SearchableDiffLine>>> {
+        let key = SearchLinesCacheKey {
+            before_hash: before_hash.to_string(),
+            after_hash: after_hash.to_string(),
+            path: path.to_string(),
+            line_limit,
+            byte_limit,
+        };
+        self.search_lines.get(&key)
+    }
+
+    pub fn store_search_lines(
+        &self,
+        before_hash: &str,
+        after_hash: &str,
+        path: &str,
+        line_limit: usize,
+        byte_limit: usize,
+        lines: Vec<SearchableDiffLine>,
+    ) -> Arc<Vec<SearchableDiffLine>> {
+        let key = SearchLinesCacheKey {
+            before_hash: before_hash.to_string(),
+            after_hash: after_hash.to_string(),
+            path: path.to_string(),
+            line_limit,
+            byte_limit,
+        };
+        let arc = Arc::new(lines);
+        self.search_lines.insert(key, arc.clone());
+        arc
     }
 }
 
@@ -661,6 +846,26 @@ fn analyze_file_summary_fast(
     }
 }
 
+fn oversized_summary(path: &str, before: &FileSideData, after: &FileSideData) -> CachedSummary {
+    let is_image = is_image_path(path);
+    let is_binary = before.as_loaded().is_some_and(is_binary_bytes)
+        || after.as_loaded().is_some_and(is_binary_bytes);
+    CachedSummary {
+        additions: 0,
+        deletions: 0,
+        is_binary,
+        is_image,
+        is_large: true,
+        is_minified: false,
+        before_line_count: 0,
+        after_line_count: 0,
+        change_badge: None,
+        mechanical: None,
+        changed_definitions: Vec::new(),
+        is_ast_settled: true,
+    }
+}
+
 fn enrich_summary_with_omnidiff(
     base: &CachedSummary,
     status: FileStatus,
@@ -670,10 +875,38 @@ fn enrich_summary_with_omnidiff(
     after_text: &str,
     diff: &Diff,
 ) -> CachedSummary {
-    let mech = classify_mechanical(status, old_path, path, before_text, after_text, diff);
+    let shared_codes = if path.ends_with(".vue") || path.ends_with(".svelte") {
+        let lang = if path.ends_with(".vue") {
+            omnidiff::Language::Vue
+        } else {
+            omnidiff::Language::HTML
+        };
+        Some((
+            omnidiff::code::Code::parse_only(before_text, &lang),
+            omnidiff::code::Code::parse_only(after_text, &lang),
+        ))
+    } else {
+        None
+    };
+    let parsed_ref = shared_codes.as_ref().map(|(b, a)| (b, a));
+    let mech = classify_mechanical_with_code(
+        status,
+        old_path,
+        path,
+        before_text,
+        after_text,
+        diff,
+        parsed_ref,
+    );
     let defs = extract_changed_definitions(diff);
     CachedSummary {
-        change_badge: crate::change_badge::classify_change(path, before_text, after_text, diff),
+        change_badge: crate::change_badge::classify_change_with_code(
+            path,
+            before_text,
+            after_text,
+            diff,
+            parsed_ref,
+        ),
         mechanical: mech,
         changed_definitions: defs,
         is_ast_settled: true,
@@ -804,11 +1037,81 @@ fn word_diff_spans(old_line: &str, new_line: &str) -> (Vec<DiffSpan>, Vec<DiffSp
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn compute_file_diff_from_sides(
+    cache: &DiffCache,
+    status: FileStatus,
+    old_path: Option<&str>,
+    path: &str,
+    old_mode: Option<&str>,
+    new_mode: Option<&str>,
+    before: &FileSideData,
+    after: &FileSideData,
+    requested_engine: DiffEngineMode,
+    ignore_whitespace: bool,
+    force_full_view: bool,
+    can_show_since_last_review: bool,
+    is_showing_since_last_review: bool,
+    line_limit: usize,
+    byte_limit: usize,
+) -> FileDiffDetail {
+    match (before, after) {
+        (FileSideData::Loaded(b), FileSideData::Loaded(a)) => compute_file_diff(
+            cache,
+            status,
+            old_path,
+            path,
+            old_mode,
+            new_mode,
+            b,
+            a,
+            requested_engine,
+            ignore_whitespace,
+            force_full_view,
+            can_show_since_last_review,
+            is_showing_since_last_review,
+            line_limit,
+            byte_limit,
+        ),
+        _ => {
+            let summary = oversized_summary(path, before, after);
+            FileDiffDetail {
+                path: path.to_string(),
+                old_path: old_path.map(str::to_string),
+                language: detect_language_slug(path),
+                engine_used: requested_engine,
+                is_structural_available: false,
+                is_large: true,
+                is_minified: false,
+                is_binary: summary.is_binary,
+                is_image: summary.is_image,
+                is_forced_full_view: false,
+                binary_info: summary.is_binary.then(|| BinaryFileInfo {
+                    format: format_label_for_binary(path),
+                    before_size_bytes: before.size_bytes(),
+                    after_size_bytes: after.size_bytes(),
+                }),
+                hunks: Vec::new(),
+                trailing_gap: None,
+                before_line_count: 0,
+                after_line_count: 0,
+                mechanical: None,
+                can_show_since_last_review,
+                is_showing_since_last_review,
+                before_hash: before.content_hash(),
+                after_hash: after.content_hash(),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn compute_file_diff(
     cache: &DiffCache,
     status: FileStatus,
     old_path: Option<&str>,
     path: &str,
+    old_mode: Option<&str>,
+    new_mode: Option<&str>,
     before_bytes: &[u8],
     after_bytes: &[u8],
     requested_engine: DiffEngineMode,
@@ -827,6 +1130,8 @@ pub fn compute_file_diff(
         path: path.to_string(),
         old_path: old_path.map(|s| s.to_string()),
         status_code: status as u8,
+        old_mode: old_mode.map(str::to_string),
+        new_mode: new_mode.map(str::to_string),
         engine: requested_engine,
         ignore_whitespace,
         force_full_view,
@@ -927,8 +1232,8 @@ pub fn compute_file_diff(
 
     let before_lines: Vec<&str> = before_text.lines().collect();
     let after_lines: Vec<&str> = after_text.lines().collect();
-    let before_import_mask = compute_import_line_mask(before_text);
-    let after_import_mask = compute_import_line_mask(after_text);
+    let before_import_mask = compute_import_line_mask_for_path(path, before_text);
+    let after_import_mask = compute_import_line_mask_for_path(path, after_text);
 
     let omnidiff_result = if requested_engine == DiffEngineMode::Structural {
         catch_omnidiff_panic(|| {
@@ -1091,6 +1396,14 @@ pub fn compute_file_diff(
                             && spans.is_empty()
                             && arrow.is_none()
                         {
+                            hunk_lines.push(DiffLine {
+                                kind: DiffLineKind::Context,
+                                old_line_number: None,
+                                new_line_number: Some(new_i + 1),
+                                text: text.to_string(),
+                                spans: Vec::new(),
+                                move_arrow: None,
+                            });
                             continue;
                         }
                         any_real_change = true;
@@ -1231,8 +1544,6 @@ pub fn compute_file_diff(
         }
 
         if !any_real_change {
-            prev_old_end = old_end;
-            prev_new_end = new_end;
             continue;
         }
 
@@ -1316,6 +1627,120 @@ pub fn compute_file_diff(
     } else {
         None
     };
+
+    if hunks.is_empty()
+        && before_bytes == after_bytes
+        && let (Some(om), Some(nm)) = (old_mode, new_mode)
+        && om != nm
+        && om != "000000"
+        && nm != "000000"
+    {
+        hunks.push(DiffHunk {
+            id: "hunk-mode".to_string(),
+            header: "@@ mode change @@".to_string(),
+            context_header: None,
+            old_start: 0,
+            old_count: 0,
+            new_start: 0,
+            new_count: 0,
+            lines: vec![
+                DiffLine {
+                    kind: DiffLineKind::Deleted,
+                    old_line_number: None,
+                    new_line_number: None,
+                    text: format!("old mode {om}"),
+                    spans: Vec::new(),
+                    move_arrow: None,
+                },
+                DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_line_number: None,
+                    new_line_number: None,
+                    text: format!("new mode {nm}"),
+                    spans: Vec::new(),
+                    move_arrow: None,
+                },
+            ],
+            is_import_block: false,
+            gap_before: None,
+        });
+    } else if !ignore_whitespace && hunks.is_empty() && before_text != after_text {
+        let format_line_endings = |text: &str| -> String {
+            let crlf = text.matches("\r\n").count();
+            let total_lf = text.matches('\n').count();
+            let lf_only = total_lf.saturating_sub(crlf);
+            if crlf == 0 {
+                "Line endings: LF".to_string()
+            } else if lf_only == 0 {
+                "Line endings: CRLF".to_string()
+            } else {
+                format!("Line endings: Mixed ({crlf} CRLF, {lf_only} LF)")
+            }
+        };
+        let before_eol = format_line_endings(before_text);
+        let after_eol = format_line_endings(after_text);
+        let before_trailing_nl = before_text.ends_with('\n');
+        let after_trailing_nl = after_text.ends_with('\n');
+        let mut eol_lines = Vec::new();
+        if before_eol != after_eol {
+            eol_lines.push(DiffLine {
+                kind: DiffLineKind::Deleted,
+                old_line_number: None,
+                new_line_number: None,
+                text: before_eol,
+                spans: Vec::new(),
+                move_arrow: None,
+            });
+            eol_lines.push(DiffLine {
+                kind: DiffLineKind::Added,
+                old_line_number: None,
+                new_line_number: None,
+                text: after_eol,
+                spans: Vec::new(),
+                move_arrow: None,
+            });
+        }
+        if before_trailing_nl != after_trailing_nl {
+            eol_lines.push(DiffLine {
+                kind: DiffLineKind::Deleted,
+                old_line_number: None,
+                new_line_number: None,
+                text: if before_trailing_nl {
+                    "Trailing newline at end of file".to_string()
+                } else {
+                    "No newline at end of file".to_string()
+                },
+                spans: Vec::new(),
+                move_arrow: None,
+            });
+            eol_lines.push(DiffLine {
+                kind: DiffLineKind::Added,
+                old_line_number: None,
+                new_line_number: None,
+                text: if after_trailing_nl {
+                    "Trailing newline at end of file".to_string()
+                } else {
+                    "No newline at end of file".to_string()
+                },
+                spans: Vec::new(),
+                move_arrow: None,
+            });
+        }
+        if !eol_lines.is_empty() {
+            hunks.push(DiffHunk {
+                id: "hunk-eol".to_string(),
+                header: "@@ line endings @@".to_string(),
+                context_header: None,
+                old_start: 0,
+                old_count: 0,
+                new_start: 0,
+                new_count: 0,
+                lines: eol_lines,
+                is_import_block: false,
+                gap_before: None,
+            });
+        }
+    }
 
     let detail = FileDiffDetail {
         path: path.to_string(),
@@ -1472,6 +1897,175 @@ fn find_case_insensitive_utf16(
     None
 }
 
+pub fn finalize_diff_search_matches(
+    mut all_matches: Vec<DiffSearchMatch>,
+    max_matches: usize,
+) -> DiffSearchResponse {
+    all_matches.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.line_number.cmp(&b.line_number))
+            .then_with(|| (a.side as u8).cmp(&(b.side as u8)))
+    });
+
+    let total_matches = all_matches.len();
+    let truncated = total_matches > max_matches;
+    if truncated {
+        all_matches.truncate(max_matches);
+    }
+
+    DiffSearchResponse {
+        matches: all_matches,
+        total_matches,
+        truncated,
+    }
+}
+
+pub fn extract_searchable_lines(
+    path: &str,
+    before: &[u8],
+    after: &[u8],
+    line_limit: usize,
+    byte_limit: usize,
+) -> Vec<SearchableDiffLine> {
+    if is_binary_bytes(before)
+        || is_binary_bytes(after)
+        || before.len() > byte_limit
+        || after.len() > byte_limit
+    {
+        return Vec::new();
+    }
+    let before_text = std::str::from_utf8(before).unwrap_or("");
+    let after_text = std::str::from_utf8(after).unwrap_or("");
+    if is_minified(path, before_text) || is_minified(path, after_text) {
+        return Vec::new();
+    }
+    let before_lines: Vec<&str> = before_text.lines().collect();
+    let after_lines: Vec<&str> = after_text.lines().collect();
+    if before_lines.len() > line_limit || after_lines.len() > line_limit {
+        return Vec::new();
+    }
+
+    let mut searchable = Vec::new();
+    let mut push_range = |range: std::ops::Range<usize>,
+                          lines: &[&str],
+                          side: DiffSide,
+                          line_kind: DiffLineKind| {
+        for idx in range {
+            let text = lines.get(idx).copied().unwrap_or("");
+            searchable.push(SearchableDiffLine {
+                line_number: idx + 1,
+                side,
+                line_kind,
+                text: text.to_string(),
+            });
+        }
+    };
+
+    let ops = TextDiff::from_slices(&before_lines, &after_lines).grouped_ops(CONTEXT_LINES);
+    for group in ops {
+        for op in group {
+            match op.tag() {
+                similar::DiffTag::Equal => push_range(
+                    op.new_range(),
+                    &after_lines,
+                    DiffSide::After,
+                    DiffLineKind::Context,
+                ),
+                similar::DiffTag::Delete => push_range(
+                    op.old_range(),
+                    &before_lines,
+                    DiffSide::Before,
+                    DiffLineKind::Deleted,
+                ),
+                similar::DiffTag::Insert => push_range(
+                    op.new_range(),
+                    &after_lines,
+                    DiffSide::After,
+                    DiffLineKind::Added,
+                ),
+                similar::DiffTag::Replace => {
+                    push_range(
+                        op.old_range(),
+                        &before_lines,
+                        DiffSide::Before,
+                        DiffLineKind::Deleted,
+                    );
+                    push_range(
+                        op.new_range(),
+                        &after_lines,
+                        DiffSide::After,
+                        DiffLineKind::Added,
+                    );
+                }
+            }
+        }
+    }
+    searchable
+}
+
+pub fn scan_searchable_lines_matches(
+    path: &str,
+    lines: &[SearchableDiffLine],
+    query_lower: &str,
+    query_chars: &[char],
+) -> Vec<DiffSearchMatch> {
+    let mut file_matches = Vec::new();
+    for line in lines {
+        if let Some((start_col, end_col)) =
+            find_case_insensitive_utf16(&line.text, query_lower, query_chars)
+        {
+            file_matches.push(DiffSearchMatch {
+                path: path.to_string(),
+                line_number: line.line_number,
+                side: line.side,
+                line_kind: line.line_kind,
+                text: line.text.clone(),
+                match_start_col: start_col,
+                match_end_col: end_col,
+            });
+        }
+    }
+    file_matches
+}
+
+pub fn scan_file_diff_detail_matches(
+    path: &str,
+    detail: &FileDiffDetail,
+    query_lower: &str,
+    query_chars: &[char],
+) -> Vec<DiffSearchMatch> {
+    if detail.is_binary || detail.is_large || detail.is_minified {
+        return Vec::new();
+    }
+    let mut file_matches = Vec::new();
+    for hunk in &detail.hunks {
+        for line in &hunk.lines {
+            let (side, line_number, line_kind) = match (line.old_line_number, line.new_line_number)
+            {
+                (Some(_), Some(new_line)) => (DiffSide::After, new_line, DiffLineKind::Context),
+                (Some(old_line), None) => (DiffSide::Before, old_line, DiffLineKind::Deleted),
+                (None, Some(new_line)) => (DiffSide::After, new_line, DiffLineKind::Added),
+                (None, None) => continue,
+            };
+            if let Some((start_col, end_col)) =
+                find_case_insensitive_utf16(&line.text, query_lower, query_chars)
+            {
+                file_matches.push(DiffSearchMatch {
+                    path: path.to_string(),
+                    line_number,
+                    side,
+                    line_kind,
+                    text: line.text.clone(),
+                    match_start_col: start_col,
+                    match_end_col: end_col,
+                });
+            }
+        }
+    }
+    file_matches
+}
+
 pub fn search_diff_entries(
     raw_files: &[RawChangedFile],
     sides: &[(Vec<u8>, Vec<u8>)],
@@ -1491,112 +2085,16 @@ pub fn search_diff_entries(
     let query_lower = trimmed.to_lowercase();
     let query_chars: Vec<char> = query_lower.chars().collect();
 
-    let mut all_matches: Vec<DiffSearchMatch> = raw_files
+    let all_matches: Vec<DiffSearchMatch> = raw_files
         .par_iter()
         .zip(sides.par_iter())
         .flat_map_iter(|(raw, (before, after))| {
-            if is_binary_bytes(before)
-                || is_binary_bytes(after)
-                || before.len() > byte_limit
-                || after.len() > byte_limit
-            {
-                return Vec::new();
-            }
-            let before_text = std::str::from_utf8(before).unwrap_or("");
-            let after_text = std::str::from_utf8(after).unwrap_or("");
-            if is_minified(&raw.path, before_text) || is_minified(&raw.path, after_text) {
-                return Vec::new();
-            }
-            let before_lines: Vec<&str> = before_text.lines().collect();
-            let after_lines: Vec<&str> = after_text.lines().collect();
-            if before_lines.len() > line_limit || after_lines.len() > line_limit {
-                return Vec::new();
-            }
-
-            let mut file_matches = Vec::new();
-            let mut scan_range = |range: std::ops::Range<usize>,
-                                  lines: &[&str],
-                                  side: DiffSide,
-                                  line_kind: DiffLineKind| {
-                for idx in range {
-                    let text = lines.get(idx).copied().unwrap_or("");
-                    if let Some((start_col, end_col)) =
-                        find_case_insensitive_utf16(text, &query_lower, &query_chars)
-                    {
-                        file_matches.push(DiffSearchMatch {
-                            path: raw.path.clone(),
-                            line_number: idx + 1,
-                            side,
-                            line_kind,
-                            text: text.to_string(),
-                            match_start_col: start_col,
-                            match_end_col: end_col,
-                        });
-                    }
-                }
-            };
-
-            let ops = TextDiff::from_slices(&before_lines, &after_lines).grouped_ops(CONTEXT_LINES);
-            for group in ops {
-                for op in group {
-                    match op.tag() {
-                        similar::DiffTag::Equal => scan_range(
-                            op.new_range(),
-                            &after_lines,
-                            DiffSide::After,
-                            DiffLineKind::Context,
-                        ),
-                        similar::DiffTag::Delete => scan_range(
-                            op.old_range(),
-                            &before_lines,
-                            DiffSide::Before,
-                            DiffLineKind::Deleted,
-                        ),
-                        similar::DiffTag::Insert => scan_range(
-                            op.new_range(),
-                            &after_lines,
-                            DiffSide::After,
-                            DiffLineKind::Added,
-                        ),
-                        similar::DiffTag::Replace => {
-                            scan_range(
-                                op.old_range(),
-                                &before_lines,
-                                DiffSide::Before,
-                                DiffLineKind::Deleted,
-                            );
-                            scan_range(
-                                op.new_range(),
-                                &after_lines,
-                                DiffSide::After,
-                                DiffLineKind::Added,
-                            );
-                        }
-                    }
-                }
-            }
-            file_matches
+            let lines = extract_searchable_lines(&raw.path, before, after, line_limit, byte_limit);
+            scan_searchable_lines_matches(&raw.path, &lines, &query_lower, &query_chars)
         })
         .collect();
 
-    all_matches.sort_by(|a, b| {
-        a.path
-            .cmp(&b.path)
-            .then_with(|| a.line_number.cmp(&b.line_number))
-            .then_with(|| (a.side as u8).cmp(&(b.side as u8)))
-    });
-
-    let total_matches = all_matches.len();
-    let truncated = total_matches > max_matches;
-    if truncated {
-        all_matches.truncate(max_matches);
-    }
-
-    DiffSearchResponse {
-        matches: all_matches,
-        total_matches,
-        truncated,
-    }
+    finalize_diff_search_matches(all_matches, max_matches)
 }
 
 pub fn load_cached_file_lines(cache: &DiffCache, hash: &str) -> Option<Vec<String>> {
@@ -1698,6 +2196,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "greet.ts",
+            None,
+            None,
             before,
             after,
             DiffEngineMode::Structural,
@@ -1718,6 +2218,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "notes.unknownext",
+            None,
+            None,
             b"hello world\n",
             b"hello rust\n",
             DiffEngineMode::Structural,
@@ -1744,6 +2246,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "src/index.ts",
+            None,
+            None,
             b"import { a } from './a';\n\nconst x = 1;\n",
             b"import { a } from './a';\nimport { b } from './b';\n\nconst x = 1;\n",
             DiffEngineMode::Structural,
@@ -1795,6 +2299,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "src/index.ts",
+            None,
+            None,
             before,
             after,
             DiffEngineMode::Structural,
@@ -1810,6 +2316,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "src/index.ts",
+            None,
+            None,
             before,
             after,
             DiffEngineMode::Structural,
@@ -1836,6 +2344,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "src/App.vue",
+            None,
+            None,
             before,
             after,
             DiffEngineMode::Line,
@@ -1870,6 +2380,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "src/calc.ts",
+            None,
+            None,
             before,
             after,
             DiffEngineMode::Structural,
@@ -1892,6 +2404,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "README.md",
+            None,
+            None,
             md_before,
             md_after,
             DiffEngineMode::Line,
@@ -1912,6 +2426,8 @@ mod tests {
             FileStatus::Modified,
             None,
             "src/Example.vue",
+            None,
+            None,
             vue_before,
             vue_after,
             DiffEngineMode::Line,
@@ -1936,6 +2452,8 @@ mod tests {
             status: FileStatus::Modified,
             old_oid: None,
             new_oid: None,
+            old_mode: None,
+            new_mode: None,
         }];
         let sides = vec![(
             "const msg = 'Привет мир';\nconst old = 1;\n".as_bytes().to_vec(),
@@ -1965,6 +2483,8 @@ mod tests {
                 FileStatus::Added,
                 None,
                 "src/new.ts",
+                None,
+                None,
                 b"",
                 content,
                 DiffEngineMode::Structural,
@@ -1987,6 +2507,8 @@ mod tests {
                 FileStatus::Deleted,
                 None,
                 "src/old.ts",
+                None,
+                None,
                 content,
                 b"",
                 DiffEngineMode::Structural,
@@ -2011,6 +2533,8 @@ mod tests {
             FileStatus::Added,
             None,
             "src/new.ts",
+            None,
+            None,
             b"export const x = 1;\n",
             b"export const x = 2;\n",
             DiffEngineMode::Structural,
@@ -2025,5 +2549,414 @@ mod tests {
             .lines
             .iter()
             .any(|l| !l.spans.is_empty()));
+    }
+
+    #[test]
+    fn structural_ignore_whitespace_preserves_gaps_and_inserted_context_lines() {
+        let cache = DiffCache::default();
+
+        // 1. Skipped formatting-only hunk before a real hunk must not corrupt gap_before
+        let before = concat!(
+            "const a = 1;\n",
+            "const b = 2;\n",
+            "const c = 3;\n",
+            "const d = 4;\n",
+            "const e = 5;\n",
+            "const f = 6;\n",
+            "const g = 7;\n",
+            "const h = 8;\n",
+            "const i = 9;\n",
+            "const j = 10;\n",
+        );
+        let after = concat!(
+            "const a   =   1;\n",
+            "const b = 2;\n",
+            "const c = 3;\n",
+            "const d = 4;\n",
+            "const e = 5;\n",
+            "const f = 6;\n",
+            "const g = 7;\n",
+            "const h = 8;\n",
+            "const i = 9;\n",
+            "const j = 999;\n",
+        );
+        let detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "gaps.ts",
+            None,
+            None,
+            before.as_bytes(),
+            after.as_bytes(),
+            DiffEngineMode::Structural,
+            true,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(detail.hunks.len(), 1);
+        let gap = detail.hunks[0].gap_before.as_ref().expect("gap_before must cover skipped formatting hunk");
+        assert_eq!(gap.new_start, 1);
+        assert_eq!(gap.old_start, 1);
+        assert_eq!(gap.new_end, detail.hunks[0].new_start - 1);
+
+        // 2. Inserted whitespace-only line inside a real hunk is kept as Context rather than dropped
+        let before2 = "function f() {\n  const x = 1;\n  const y = 2;\n  return x + y;\n}\n";
+        let after2 = "function f() {\n  const x = 2;\n  const y = 2;\n\n  return x + y;\n}\n";
+        let detail2 = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "ins.ts",
+            None,
+            None,
+            before2.as_bytes(),
+            after2.as_bytes(),
+            DiffEngineMode::Structural,
+            true,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(detail2.hunks.len(), 1);
+        assert!(
+            detail2.hunks[0]
+                .lines
+                .iter()
+                .any(|l| l.kind == DiffLineKind::Context && l.new_line_number == Some(4) && l.text.is_empty()),
+            "expected blank inserted line 4 to be preserved as Context"
+        );
+    }
+
+    #[test]
+    fn emits_synthetic_hunks_for_mode_change_crlf_and_trailing_newline() {
+        let cache = DiffCache::default();
+
+        // Mode-only change (100644 -> 100755)
+        let mode_detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "script.sh",
+            Some("100644"),
+            Some("100755"),
+            b"#!/bin/sh\necho hi\n",
+            b"#!/bin/sh\necho hi\n",
+            DiffEngineMode::Line,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(mode_detail.hunks.len(), 1);
+        assert_eq!(mode_detail.hunks[0].id, "hunk-mode");
+        assert_eq!(mode_detail.hunks[0].lines.len(), 2);
+        assert_eq!(mode_detail.hunks[0].lines[0].text, "old mode 100644");
+        assert_eq!(mode_detail.hunks[0].lines[1].text, "new mode 100755");
+
+        // CRLF -> LF only change
+        let eol_detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "data.txt",
+            None,
+            None,
+            b"a\r\nb\r\n",
+            b"a\nb\n",
+            DiffEngineMode::Line,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(eol_detail.hunks.len(), 1);
+        assert_eq!(eol_detail.hunks[0].id, "hunk-eol");
+        assert_eq!(eol_detail.hunks[0].lines[0].text, "Line endings: CRLF");
+        assert_eq!(eol_detail.hunks[0].lines[1].text, "Line endings: LF");
+
+        // Trailing newline added
+        let nl_detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "data2.txt",
+            None,
+            None,
+            b"hello",
+            b"hello\n",
+            DiffEngineMode::Line,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(nl_detail.hunks.len(), 1);
+        assert_eq!(nl_detail.hunks[0].id, "hunk-eol");
+        assert_eq!(nl_detail.hunks[0].lines[0].text, "No newline at end of file");
+        assert_eq!(
+            nl_detail.hunks[0].lines[1].text,
+            "Trailing newline at end of file"
+        );
+    }
+
+    #[test]
+    fn cached_detail_search_matches_uncached_and_skips_synthetic_hunks() {
+        let cache = DiffCache::default();
+        let before = b"const msg = '\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82 \xd0\xbc\xd0\xb8\xd1\x80';\nconst old = 1;\n";
+        let after = b"const msg = '\xd0\x9f\xd0\xa0\xd0\x98\xd0\x92\xd0\x95\xd0\xa2 lgtmaybe';\nconst old = 2;\n";
+        let raw = RawChangedFile {
+            path: "src/app.ts".to_string(),
+            old_path: None,
+            status: FileStatus::Modified,
+            old_oid: None,
+            new_oid: None,
+            old_mode: Some("100644".to_string()),
+            new_mode: Some("100755".to_string()),
+        };
+
+        let detail = compute_file_diff(
+            &cache,
+            raw.status,
+            raw.old_path.as_deref(),
+            &raw.path,
+            raw.old_mode.as_deref(),
+            raw.new_mode.as_deref(),
+            before,
+            after,
+            DiffEngineMode::Structural,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        let cached = cache
+            .get_cached_detail_for_search(
+                &detail.before_hash,
+                &detail.after_hash,
+                &raw,
+                5_000,
+                1_048_576,
+            )
+            .expect("expected Structural detail hit");
+
+        let query_lower = "привет";
+        let query_chars: Vec<char> = query_lower.chars().collect();
+        let from_detail = finalize_diff_search_matches(
+            scan_file_diff_detail_matches(&raw.path, &cached, query_lower, &query_chars),
+            10,
+        );
+        let uncached = search_diff_entries(
+            std::slice::from_ref(&raw),
+            &[(before.to_vec(), after.to_vec())],
+            query_lower,
+            10,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(from_detail.total_matches, uncached.total_matches);
+        assert_eq!(from_detail.matches.len(), uncached.matches.len());
+        for (a, b) in from_detail.matches.iter().zip(uncached.matches.iter()) {
+            assert_eq!(a.path, b.path);
+            assert_eq!(a.line_number, b.line_number);
+            assert_eq!(a.side, b.side);
+            assert_eq!(a.line_kind, b.line_kind);
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.match_start_col, b.match_start_col);
+            assert_eq!(a.match_end_col, b.match_end_col);
+        }
+
+        // Synthetic mode-only hunk lines have no line numbers and must be skipped
+        let mode_raw = RawChangedFile {
+            path: "scripts/run.sh".to_string(),
+            old_path: None,
+            status: FileStatus::Modified,
+            old_oid: None,
+            new_oid: None,
+            old_mode: Some("100644".to_string()),
+            new_mode: Some("100755".to_string()),
+        };
+        let mode_detail = compute_file_diff(
+            &cache,
+            mode_raw.status,
+            None,
+            &mode_raw.path,
+            mode_raw.old_mode.as_deref(),
+            mode_raw.new_mode.as_deref(),
+            b"#!/bin/sh\necho hi\n",
+            b"#!/bin/sh\necho hi\n",
+            DiffEngineMode::Line,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        let mode_q = "100755";
+        let mode_chars: Vec<char> = mode_q.chars().collect();
+        assert!(
+            scan_file_diff_detail_matches(&mode_raw.path, &mode_detail, mode_q, &mode_chars)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_cache_ignores_whitespace_filtered_details_and_reuses_search_lines() {
+        let cache = DiffCache::default();
+        let before = b"let x = 1;\n";
+        let after = b"let   x   =   1;\n";
+        let raw = RawChangedFile {
+            path: "src/ws.rs".to_string(),
+            old_path: None,
+            status: FileStatus::Modified,
+            old_oid: None,
+            new_oid: None,
+            old_mode: None,
+            new_mode: None,
+        };
+
+        let detail = compute_file_diff(
+            &cache,
+            raw.status,
+            None,
+            &raw.path,
+            None,
+            None,
+            before,
+            after,
+            DiffEngineMode::Structural,
+            true,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert!(
+            cache
+                .get_cached_detail_for_search(
+                    &detail.before_hash,
+                    &detail.after_hash,
+                    &raw,
+                    5_000,
+                    1_048_576,
+                )
+                .is_none()
+        );
+
+        let extracted = extract_searchable_lines(&raw.path, before, after, 5_000, 1_048_576);
+        let stored = cache.store_search_lines(
+            &detail.before_hash,
+            &detail.after_hash,
+            &raw.path,
+            5_000,
+            1_048_576,
+            extracted,
+        );
+        let hit = cache
+            .get_search_lines(
+                &detail.before_hash,
+                &detail.after_hash,
+                &raw.path,
+                5_000,
+                1_048_576,
+            )
+            .expect("expected search_lines cache hit");
+        assert_eq!(hit.len(), stored.len());
+
+        let q = "let";
+        let chars: Vec<char> = q.chars().collect();
+        let cached_matches = scan_searchable_lines_matches(&raw.path, &hit, q, &chars);
+        let uncached = search_diff_entries(
+            &[raw],
+            &[(before.to_vec(), after.to_vec())],
+            q,
+            10,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(cached_matches.len(), uncached.matches.len());
+    }
+
+    #[test]
+    fn mixed_line_endings_report_distinct_labels_and_incremental_preserves_ast_settled() {
+        let cache = DiffCache::default();
+        let before = b"a\r\nb\r\nc\nd\n";
+        let after = b"a\r\nb\nc\nd\n";
+        let detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "mixed.txt",
+            None,
+            None,
+            before,
+            after,
+            DiffEngineMode::Line,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        let eol_hunk = detail
+            .hunks
+            .iter()
+            .find(|h| h.id == "hunk-eol")
+            .expect("expected hunk-eol");
+        assert_eq!(eol_hunk.lines[0].text, "Line endings: Mixed (2 CRLF, 2 LF)");
+        assert_eq!(eol_hunk.lines[1].text, "Line endings: Mixed (1 CRLF, 3 LF)");
+
+        let key = IncrementalEntryKey {
+            repo_path: "/repo".into(),
+            path: "a.ts".into(),
+            old_path: None,
+            status_code: FileStatus::Modified as u8,
+            old_mode: None,
+            new_mode: None,
+            old_oid: None,
+            after_stamp: "s1".into(),
+            line_limit: 5_000,
+            byte_limit: 1_048_576,
+        };
+        let make_cached = |is_ast_settled: bool| CachedIncrementalEntry {
+            before_hash: "bh".into(),
+            after_hash: "ah".into(),
+            before_size_bytes: 10,
+            after_size_bytes: 10,
+            summary: Arc::new(CachedSummary {
+                additions: 1,
+                deletions: 1,
+                is_binary: false,
+                is_image: false,
+                is_large: false,
+                is_minified: false,
+                before_line_count: 1,
+                after_line_count: 1,
+                change_badge: None,
+                mechanical: None,
+                changed_definitions: Vec::new(),
+                is_ast_settled,
+            }),
+        };
+
+        cache.store_incremental_entry(key.clone(), make_cached(true));
+        cache.store_incremental_entry(key.clone(), make_cached(false));
+        assert!(cache.get_incremental_entry(&key).unwrap().summary.is_ast_settled);
     }
 }

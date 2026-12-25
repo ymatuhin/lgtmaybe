@@ -118,9 +118,6 @@ describe("MarkdownDiffView", () => {
           detail: detail.value,
           previewMode: previewMode.value,
           shikiTheme: "one-dark-pro",
-          onChangePreviewMode(mode: MarkdownPreviewMode) {
-            previewMode.value = mode;
-          },
         });
       },
     });
@@ -136,10 +133,7 @@ describe("MarkdownDiffView", () => {
       expect(container.querySelector(".md-diff-deleted")).toBeNull();
 
       // Switch to Before / After mode
-      const buttons = container.querySelectorAll<HTMLButtonElement>(".md-controls button");
-      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
-      expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
-      buttons[1].click();
+      previewMode.value = "split";
       await nextTick();
 
       await vi.waitFor(() => {
@@ -147,8 +141,6 @@ describe("MarkdownDiffView", () => {
         expect(container.querySelector(".md-pane p.md-diff-deleted")).not.toBeNull();
         expect(container.querySelector(".md-pane p.md-diff-added")).not.toBeNull();
       });
-      expect(buttons[0].getAttribute("aria-pressed")).toBe("false");
-      expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
 
       const panes = container.querySelectorAll(".md-pane");
       expect(panes[0].querySelector("mark.md-diff-span-del")?.textContent).toBe("Старый");
@@ -165,14 +157,12 @@ describe("MarkdownDiffView", () => {
       });
 
       // Switch back to After mode
-      buttons[0].click();
+      previewMode.value = "after";
       await nextTick();
       await vi.waitFor(() => {
         expect(container.querySelector(".md-single")).not.toBeNull();
         expect(container.querySelectorAll(".md-pane")).toHaveLength(0);
       });
-      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
-      expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
     } finally {
       app.unmount();
       container.remove();
@@ -208,14 +198,12 @@ describe("MarkdownDiffView", () => {
 
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const onChangePreviewMode = vi.fn();
     const app = createApp({
       render() {
         return h(MarkdownDiffView, {
           detail,
           previewMode: "split",
           shikiTheme: "one-dark-pro",
-          onChangePreviewMode,
         });
       },
     });
@@ -227,8 +215,6 @@ describe("MarkdownDiffView", () => {
       });
       expect(container.querySelector(".md-diff-added")).toBeNull();
       expect(container.querySelector(".md-diff-span-add")).toBeNull();
-      expect(container.querySelector(".md-controls")).toBeNull();
-      expect(onChangePreviewMode).not.toHaveBeenCalled();
     } finally {
       app.unmount();
       container.remove();
@@ -248,14 +234,12 @@ describe("MarkdownDiffView", () => {
 
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const onChangePreviewMode = vi.fn();
     const app = createApp({
       render() {
         return h(MarkdownDiffView, {
           detail,
           previewMode: "split",
           shikiTheme: "one-dark-pro",
-          onChangePreviewMode,
         });
       },
     });
@@ -265,8 +249,7 @@ describe("MarkdownDiffView", () => {
       await vi.waitFor(() => {
         expect(container.querySelector(".md-single h1")?.textContent).toBe("Удалённый файл");
       });
-      expect(container.querySelector(".md-controls")).toBeNull();
-      expect(onChangePreviewMode).not.toHaveBeenCalled();
+      expect(container.querySelectorAll(".md-pane")).toHaveLength(0);
     } finally {
       app.unmount();
       container.remove();

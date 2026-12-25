@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 import { useI18n } from "../i18n";
-import type { ImageDiffDetail } from "../types/ipc";
+import type { ImageDiffDetail, ImageSideInfo } from "../types/ipc";
 import { formatBytes } from "../utils/format";
 
 const props = defineProps<{
@@ -13,13 +13,22 @@ const { locale, m } = useI18n();
 const compareMode = ref<"side-by-side" | "onion">("side-by-side");
 const overlayOpacityPercent = ref(50);
 
+function isRenderableSide(side: ImageSideInfo | null): side is ImageSideInfo {
+  return side != null && !side.isTooLarge && Boolean(side.dataUrl);
+}
+
+const canRenderBefore = computed(() => isRenderableSide(props.imageDiff.before));
+const canRenderAfter = computed(() => isRenderableSide(props.imageDiff.after));
+const canOverlay = computed(() => canRenderBefore.value && canRenderAfter.value);
+
 watch(
-  () => [props.imageDiff.before != null, props.imageDiff.after != null],
-  ([hasBefore, hasAfter]) => {
-    if ((!hasBefore || !hasAfter) && compareMode.value === "onion") {
+  canOverlay,
+  (allowed) => {
+    if (!allowed && compareMode.value === "onion") {
       compareMode.value = "side-by-side";
     }
   },
+  { immediate: true },
 );
 
 function formatDimensions(w: number | null, h: number | null): string {
@@ -42,7 +51,7 @@ function formatDimensions(w: number | null, h: number | null): string {
         <button
           type="button"
           :aria-pressed="compareMode === 'onion'"
-          :disabled="!imageDiff.before || !imageDiff.after"
+          :disabled="!canOverlay"
           @click="compareMode = 'onion'"
         >
           {{ m.imageDiff.overlay }}
@@ -98,10 +107,13 @@ function formatDimensions(w: number | null, h: number | null): string {
         </figcaption>
         <div class="checkerboard">
           <img
-            v-if="imageDiff.before"
+            v-if="imageDiff.before && canRenderBefore"
             :src="imageDiff.before.dataUrl"
             :alt="m.imageDiff.beforeAlt(imageDiff.path)"
           />
+          <span v-else-if="imageDiff.before" class="muted">
+            {{ m.imageDiff.tooLarge(formatBytes(imageDiff.before.sizeBytes, locale)) }}
+          </span>
           <span v-else class="muted">{{ m.imageDiff.fileAdded }}</span>
         </div>
       </figure>
@@ -116,10 +128,13 @@ function formatDimensions(w: number | null, h: number | null): string {
         </figcaption>
         <div class="checkerboard">
           <img
-            v-if="imageDiff.after"
+            v-if="imageDiff.after && canRenderAfter"
             :src="imageDiff.after.dataUrl"
             :alt="m.imageDiff.afterAlt(imageDiff.path)"
           />
+          <span v-else-if="imageDiff.after" class="muted">
+            {{ m.imageDiff.tooLarge(formatBytes(imageDiff.after.sizeBytes, locale)) }}
+          </span>
           <span v-else class="muted">{{ m.imageDiff.fileDeleted }}</span>
         </div>
       </figure>

@@ -6,11 +6,14 @@ type Rgba = [number, number, number, number];
 /** Minimum APCA Lc for syntax tokens over dark page and diff line backgrounds. */
 export const MIN_DARK_SYNTAX_APCA_LC = 60;
 
-const DIFF_LINE_BG_TOKENS = [
-  "--diff-add-bg",
-  "--diff-del-bg",
-  "--diff-upd-bg",
-  "--diff-move-bg",
+/** Minimum APCA Lc for syntax tokens over light page and diff line backgrounds. */
+export const MIN_LIGHT_SYNTAX_APCA_LC = 60;
+
+const DIFF_SPAN_BG_PAIRS = [
+  ["--diff-add-bg", "--diff-add-span"],
+  ["--diff-del-bg", "--diff-del-span"],
+  ["--diff-upd-bg", "--diff-upd-span"],
+  ["--diff-move-bg", "--diff-move-span"],
 ] as const;
 
 // APCA-W3 0.0.98G-4g constants
@@ -105,11 +108,16 @@ export function resolveSchemeDiffBackgrounds(scheme: ColorScheme): Rgb[] {
   if (!canvasRgba) return [];
   const canvas: Rgb = [canvasRgba[0], canvasRgba[1], canvasRgba[2]];
   const backgrounds: Rgb[] = [canvas];
-  for (const token of DIFF_LINE_BG_TOKENS) {
-    const raw = scheme.tokens[token];
-    if (!raw) continue;
-    const parsed = parseSchemeBackground(raw, canvas);
-    if (parsed) backgrounds.push(parsed);
+  for (const [lineToken, spanToken] of DIFF_SPAN_BG_PAIRS) {
+    const rawLine = scheme.tokens[lineToken];
+    if (!rawLine) continue;
+    const lineBg = parseSchemeBackground(rawLine, canvas);
+    if (!lineBg) continue;
+    backgrounds.push(lineBg);
+    const rawSpan = scheme.tokens[spanToken];
+    if (!rawSpan) continue;
+    const spanBg = parseSchemeBackground(rawSpan, lineBg);
+    if (spanBg) backgrounds.push(spanBg);
   }
   return backgrounds;
 }
@@ -144,6 +152,11 @@ export function apcaContrast(text: Rgb, background: Rgb): number {
 /** Positive Lc when text is lighter than the dark background; <= 0 otherwise. */
 export function darkApcaLc(text: Rgb, background: Rgb): number {
   return -apcaContrast(text, background);
+}
+
+/** Positive Lc when text is darker than the light background; <= 0 otherwise. */
+export function lightApcaLc(text: Rgb, background: Rgb): number {
+  return apcaContrast(text, background);
 }
 
 function srgbToLinear(channel: number): number {
@@ -238,6 +251,16 @@ function minDarkContrast(rgb: Rgb, alpha: number, backgrounds: Rgb[]): number {
   return minLc;
 }
 
+function minLightContrast(rgb: Rgb, alpha: number, backgrounds: Rgb[]): number {
+  let minLc = Infinity;
+  for (const bg of backgrounds) {
+    const effective = alpha < 1 ? compositeOver([rgb[0], rgb[1], rgb[2], alpha], bg) : rgb;
+    const lc = lightApcaLc(effective, bg);
+    if (lc < minLc) minLc = lc;
+  }
+  return minLc;
+}
+
 /**
  * Lightens a hex token color in OKLCH (preserving hue and easing chroma only
  * at the sRGB gamut boundary) until it reaches `minLc` on every dark background.
@@ -291,17 +314,71 @@ function liftColorForDarkBackgrounds(
   return formatHex(oklchToSrgbInGamut(hi, C0, h0), alpha);
 }
 
-interface DarkThemeContrastState {
+/**
+ * Darkens a hex token color in OKLCH (preserving hue and easing chroma only
+ * at the sRGB gamut boundary) until it reaches `minLc` on every light background.
+ * For semi-transparent colors, opacity is raised before darkness so hue is kept.
+ */
+function darkenColorForLightBackgrounds(
+  hex: string,
+  backgrounds: Rgb[],
+  minLc: number = MIN_LIGHT_SYNTAX_APCA_LC,
+): string {
+  if (backgrounds.length === 0) return hex;
+  const parsed = parseHexColor(hex);
+  if (!parsed) return hex;
+
+  const rgb: Rgb = [parsed[0], parsed[1], parsed[2]];
+  let alpha = parsed[3];
+  if (minLightContrast(rgb, alpha, backgrounds) >= minLc) {
+    return hex;
+  }
+
+  if (alpha < 1) {
+    if (minLightContrast(rgb, 1, backgrounds) >= minLc) {
+      let aLo = Math.round(alpha * 255);
+      let aHi = 255;
+      while (aLo < aHi) {
+        const mid = (aLo + aHi) >> 1;
+        if (minLightContrast(rgb, mid / 255, backgrounds) >= minLc) {
+          aHi = mid;
+        } else {
+          aLo = mid + 1;
+        }
+      }
+      return formatHex(rgb, aHi / 255);
+    }
+    alpha = 1;
+  }
+
+  const [L0, C0, h0] = rgbToOklch(rgb);
+  let lo = 0;
+  let hi = L0;
+  for (let i = 0; i < 22; i++) {
+    const mid = (lo + hi) / 2;
+    const candidate = oklchToSrgbInGamut(mid, C0, h0);
+    if (minLightContrast(candidate, alpha, backgrounds) >= minLc) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  return formatHex(oklchToSrgbInGamut(lo, C0, h0), alpha);
+}
+
+interface ThemeContrastState {
+  mode: ColorScheme["mode"];
   backgrounds: Rgb[];
   cache: Map<string, string>;
 }
 
-const darkThemeStates = new Map<string, DarkThemeContrastState>();
+const themeStates = new Map<string, ThemeContrastState>();
 for (const scheme of COLOR_SCHEMES) {
-  if (scheme.mode !== "dark") continue;
   const backgrounds = resolveSchemeDiffBackgrounds(scheme);
   if (backgrounds.length > 0) {
-    darkThemeStates.set(scheme.shikiTheme, {
+    themeStates.set(scheme.shikiTheme, {
+      mode: scheme.mode,
       backgrounds,
       cache: new Map<string, string>(),
     });
@@ -313,13 +390,16 @@ export function adjustSyntaxTokenColor(
   color: string | undefined,
 ): string | undefined {
   if (!color) return color;
-  const state = darkThemeStates.get(shikiTheme);
+  const state = themeStates.get(shikiTheme);
   if (!state) return color;
 
   const cached = state.cache.get(color);
   if (cached !== undefined) return cached;
 
-  const adjusted = liftColorForDarkBackgrounds(color, state.backgrounds);
+  const adjusted =
+    state.mode === "dark"
+      ? liftColorForDarkBackgrounds(color, state.backgrounds)
+      : darkenColorForLightBackgrounds(color, state.backgrounds);
   state.cache.set(color, adjusted);
   return adjusted;
 }

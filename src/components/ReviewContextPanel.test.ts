@@ -200,4 +200,68 @@ describe("ReviewContextPanel", () => {
       container.remove();
     }
   });
+
+  it("renders Outside stages section for unstaged changed files excluding auto-accepted reviewed files", async () => {
+    const entries = ref<DiffFileEntry[]>([
+      makeEntry({ path: "package.json", reviewStatus: "reviewed" }),
+      makeEntry({ path: "vite.config.ts", reviewStatus: "unreviewed" }),
+      makeEntry({ path: "src/main.ts", reviewStatus: "reviewed" }),
+      makeEntry({ path: "src/extra.ts", additions: 4, deletions: 1, reviewStatus: "unreviewed" }),
+      makeEntry({
+        path: "pnpm-lock.yaml",
+        autoAccepted: true,
+        reviewStatus: "reviewed",
+      }),
+    ]);
+    const onToggleStageSelection = vi.fn();
+    const onToggleStageReviewed = vi.fn();
+    const onSelectFile = vi.fn();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(ReviewContextPanel, {
+          entries: entries.value,
+          selectedFilePath: null,
+          reviewContext: makeReviewContext(),
+          selectedStageId: null,
+          onToggleStageSelection,
+          onToggleStageReviewed,
+          onSelectFile,
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      const outsideCard = container.querySelector(".stage-card-outside")!;
+      expect(outsideCard).not.toBeNull();
+      expect(outsideCard.textContent).toContain("Вне этапов (1)");
+      expect(outsideCard.textContent).toContain("src/extra.ts");
+      expect(outsideCard.textContent).not.toContain("pnpm-lock.yaml");
+
+      outsideCard.querySelector<HTMLButtonElement>(".stage-select-btn")!.click();
+      expect(onToggleStageSelection).toHaveBeenCalledWith("__outside_stages__");
+
+      outsideCard.querySelector<HTMLInputElement>("input.review-check")!.dispatchEvent(
+        new Event("change"),
+      );
+      expect(onToggleStageReviewed).toHaveBeenCalledWith(
+        ["src/extra.ts"],
+        true,
+        "__outside_stages__",
+      );
+
+      outsideCard.querySelector<HTMLButtonElement>(".stage-file-btn")!.click();
+      expect(onSelectFile).toHaveBeenCalledWith(
+        "src/extra.ts",
+        "__outside_stages__",
+        null,
+      );
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
 });

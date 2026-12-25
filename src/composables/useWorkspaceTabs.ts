@@ -7,6 +7,8 @@ export interface TabUiSnapshot {
   selectedFilePath: string | null;
   selectedStageId: string | null;
   scrollTop: number;
+  scrollAnchorPath?: string | null;
+  scrollAnchorOffset?: number;
   collapsedFilePaths: string[];
   fileFilter: FileFilter;
   searchQuery: string;

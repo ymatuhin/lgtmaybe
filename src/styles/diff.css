@@ -112,6 +112,7 @@
   grid-template-columns: 48px 48px 18px minmax(0, 1fr);
   align-items: start;
   overflow: hidden;
+  contain: style;
   min-height: calc(var(--font-code-size) * var(--font-code-line-height));
   padding-right: 12px;
 }
@@ -130,6 +131,7 @@
   align-items: start;
   min-width: 0;
   overflow: hidden;
+  contain: style;
   padding-right: 8px;
 }
 
@@ -296,6 +298,13 @@
 .diff-span-move {
   background: var(--diff-move-span);
   border-radius: 2px;
+}
+
+.diff-search-match {
+  background: color-mix(in srgb, var(--accent) 32%, var(--diff-upd-span));
+  color: var(--text-primary);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
 .move-arrow-pill {

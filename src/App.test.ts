@@ -26,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   loadFileDiff: vi.fn(),
   setFileReviewed: vi.fn(),
   setFilesReviewed: vi.fn(),
+  openInEditor: vi.fn(),
   copyTextToClipboard: vi.fn(),
   listenRepoChanged: vi.fn(),
   listenDiffSummariesEnriched: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock("./api/tauri", async (importOriginal) => {
     loadFileDiff: apiMocks.loadFileDiff,
     setFileReviewed: apiMocks.setFileReviewed,
     setFilesReviewed: apiMocks.setFilesReviewed,
+    openInEditor: apiMocks.openInEditor,
     copyTextToClipboard: apiMocks.copyTextToClipboard,
     listenRepoChanged: apiMocks.listenRepoChanged,
     listenDiffSummariesEnriched: apiMocks.listenDiffSummariesEnriched,
@@ -182,6 +184,11 @@ function makeDiffResponse(
 }
 
 function setupDefaultApiMocks() {
+  Object.defineProperty(window, "innerWidth", {
+    writable: true,
+    configurable: true,
+    value: 1400,
+  });
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation(() => ({
@@ -581,11 +588,11 @@ describe("App keyboard shortcut v", () => {
       );
       expect(segments[0]?.getAttribute("aria-pressed")).toBe("true");
       expect(segments[1]?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-        "Непросмотренные 2",
+        "Осталось 2",
       );
       expect(sectionFor(container, "a.ts")).not.toBeNull();
 
-      await selectFilterSegment(container, "Непросмотренные");
+      await selectFilterSegment(container, "Осталось");
       expect(sectionFor(container, "a.ts")).toBeNull();
       expect(activeFilePath(container)).toBe("b.ts");
 
@@ -1103,7 +1110,12 @@ describe("App stages switcher and stage advancement", () => {
         expect(container.querySelectorAll("button.diff-lineno").length).toBe(2);
       });
       const lineButtons = container.querySelectorAll<HTMLButtonElement>("button.diff-lineno");
+      const menuButtons = () =>
+        container.querySelectorAll<HTMLButtonElement>(".selection-menu .selection-btn");
+
       lineButtons[0].click();
+      await nextTick();
+      menuButtons()[0].click();
       await vi.waitFor(() => {
         expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
           "src/old.ts:4 (old)",
@@ -1111,11 +1123,70 @@ describe("App stages switcher and stage advancement", () => {
       });
 
       lineButtons[1].click();
+      await nextTick();
+      menuButtons()[0].click();
       await vi.waitFor(() => {
         expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
           "src/new.ts:7",
         );
       });
+
+      lineButtons[1].click();
+      await nextTick();
+      menuButtons()[2].click();
+      await vi.waitFor(() => {
+        expect(apiMocks.openInEditor).toHaveBeenLastCalledWith(
+          "/repo",
+          "src/new.ts",
+          7,
+        );
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it("shows review file notes inline under file header and filters by Outside stages", async () => {
+    const context: ReviewContext = {
+      generatedAt: 100,
+      summary: "Summary",
+      scopeKey: "uncommitted:head123",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Core",
+          description: "",
+          order: 1,
+          files: [{ path: "src/a.ts", note: "Check null handling", symbol: null }],
+        },
+      ],
+    };
+    const { container, unmount } = await mountAppWithFiles(
+      [makeEntry("src/a.ts"), makeEntry("src/extra.ts")],
+      context,
+    );
+    try {
+      const noteEl = container.querySelector(".file-review-note");
+      expect(noteEl?.textContent).toContain("Check null handling");
+
+      // Open right panel to access Outside stages
+      container
+        .querySelector<HTMLButtonElement>('.header-right button:last-child')!
+        .click();
+      await nextTick();
+
+      const outsideBtn = container.querySelector<HTMLButtonElement>(
+        ".stage-card-outside .stage-select-btn",
+      );
+      expect(outsideBtn?.textContent).toContain("(1)");
+      outsideBtn!.click();
+      await nextTick();
+
+      const visibleSections = Array.from(
+        container.querySelectorAll<HTMLElement>(".diff-file-section"),
+        (el) => el.dataset.filePath,
+      );
+      expect(visibleSections).toEqual(["src/extra.ts"]);
     } finally {
       unmount();
     }
@@ -1280,7 +1351,7 @@ describe("App stages switcher and stage advancement", () => {
 
     const { container, unmount } = await mountAppWithFiles([updatedA, otherB]);
     try {
-      await selectFilterSegment(container, "Обновлённые");
+      await selectFilterSegment(container, "Обновлено");
       expect(sectionFor(container, "src/a.ts")).not.toBeNull();
       expect(sectionFor(container, "src/b.ts")).toBeNull();
 
@@ -1423,6 +1494,346 @@ describe("App stages switcher and stage advancement", () => {
         expect(container.querySelector(".welcome-screen")).not.toBeNull();
       });
     } finally {
+      unmount();
+    }
+  });
+});
+
+describe("App responsive sidebar auto-collapse and merged Markdown controls", () => {
+  beforeEach(() => {
+    macOsTauri = false;
+    setupDefaultApiMocks();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function setViewportWidth(width: number) {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: width,
+    });
+    window.dispatchEvent(new Event("resize"));
+  }
+
+  it("auto-collapses sidebars on narrow and compact viewports without mutating persisted leftPanelOpen", async () => {
+    const { container, unmount } = await mountAppWithFiles([makeEntry("a.ts")]);
+    try {
+      // Wide (1400px): open right panel alongside left panel
+      const rightToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Правая панель"]',
+      )!;
+      const leftToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Левая панель"]',
+      )!;
+      expect(container.querySelector(".sidebar")).not.toBeNull();
+      rightToggle.click();
+      await nextTick();
+      expect(container.querySelector(".sidebar")).not.toBeNull();
+      expect(container.querySelector(".right-sidebar")).not.toBeNull();
+
+      apiMocks.saveSettings.mockClear();
+
+      // Narrow (900px < 1040px): auto-hides right panel by default without saving
+      setViewportWidth(900);
+      await nextTick();
+      expect(container.querySelector(".sidebar")).not.toBeNull();
+      expect(container.querySelector(".right-sidebar")).toBeNull();
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      // Clicking right toggle in narrow mode swaps to right panel and temporarily hides left without saving
+      rightToggle.click();
+      await nextTick();
+      expect(container.querySelector(".sidebar")).toBeNull();
+      expect(container.querySelector(".right-sidebar")).not.toBeNull();
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      // Compact (640px < 720px): auto-hides both sidebars without saving
+      setViewportWidth(640);
+      await nextTick();
+      expect(container.querySelector(".sidebar")).toBeNull();
+      expect(container.querySelector(".right-sidebar")).toBeNull();
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      // User can still toggle one sidebar open at a time in compact mode without mutating persisted settings
+      leftToggle.click();
+      await nextTick();
+      expect(container.querySelector(".sidebar")).not.toBeNull();
+      expect(container.querySelector(".right-sidebar")).toBeNull();
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      rightToggle.click();
+      await nextTick();
+      expect(container.querySelector(".sidebar")).toBeNull();
+      expect(container.querySelector(".right-sidebar")).not.toBeNull();
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+
+      // Resizing back to wide restores both panels (persisted leftPanelOpen remained true)
+      setViewportWidth(1400);
+      await nextTick();
+      expect(container.querySelector(".sidebar")).not.toBeNull();
+      expect(container.querySelector(".right-sidebar")).not.toBeNull();
+      expect(apiMocks.saveSettings).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it("renders a 3-way Markdown control in FileHeaderBar for modified files and 2-way for added files", async () => {
+    const modifiedMd = makeEntry("README.md");
+    const addedMd: DiffFileEntry = {
+      ...makeEntry("NOTES.md"),
+      status: "added",
+      beforeSizeBytes: 0,
+      afterSizeBytes: 50,
+    };
+
+    const { container, unmount } = await mountAppWithFiles([
+      modifiedMd,
+      addedMd,
+    ]);
+    try {
+      const modifiedButtons = Array.from(
+        sectionFor(container, "README.md")!.querySelectorAll<HTMLButtonElement>(
+          ".header-mode-group button",
+        ),
+      );
+      expect(modifiedButtons.map((b) => b.textContent?.trim())).toEqual([
+        "Код",
+        "Превью",
+        "Было / Стало",
+      ]);
+      expect(modifiedButtons[0].getAttribute("aria-pressed")).toBe("true");
+      expect(modifiedButtons[1].getAttribute("aria-pressed")).toBe("false");
+      expect(modifiedButtons[2].getAttribute("aria-pressed")).toBe("false");
+
+      const addedButtons = Array.from(
+        sectionFor(container, "NOTES.md")!.querySelectorAll<HTMLButtonElement>(
+          ".header-mode-group button",
+        ),
+      );
+      expect(addedButtons.map((b) => b.textContent?.trim())).toEqual([
+        "Код",
+        "Превью",
+      ]);
+
+      // Clicking "До / После" switches to split preview mode
+      modifiedButtons[2].click();
+      await nextTick();
+      expect(modifiedButtons[0].getAttribute("aria-pressed")).toBe("false");
+      expect(modifiedButtons[1].getAttribute("aria-pressed")).toBe("false");
+      expect(modifiedButtons[2].getAttribute("aria-pressed")).toBe("true");
+      // Added markdown file has no both sides, so "Превью" is active for it
+      expect(addedButtons[0].getAttribute("aria-pressed")).toBe("false");
+      expect(addedButtons[1].getAttribute("aria-pressed")).toBe("true");
+
+      // Clicking "Превью" on added markdown file must NOT reset global split mode on modified file
+      addedButtons[0].click();
+      await nextTick();
+      addedButtons[1].click();
+      await nextTick();
+      expect(modifiedButtons[2].getAttribute("aria-pressed")).toBe("true");
+
+      // Clicking "Превью" on modified markdown switches to single-pane after preview mode
+      modifiedButtons[1].click();
+      await nextTick();
+      expect(modifiedButtons[1].getAttribute("aria-pressed")).toBe("true");
+      expect(modifiedButtons[2].getAttribute("aria-pressed")).toBe("false");
+
+      // Clicking "Код" exits preview mode
+      modifiedButtons[0].click();
+      await nextTick();
+      expect(modifiedButtons[0].getAttribute("aria-pressed")).toBe("true");
+      expect(modifiedButtons[1].getAttribute("aria-pressed")).toBe("false");
+      expect(modifiedButtons[2].getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("enables split markdown mode when loaded detail has both sides (e.g. sinceLastReview on added file)", async () => {
+    const addedMd = {
+      ...makeEntry("ADDED.md"),
+      status: "added" as const,
+      beforeSizeBytes: 0,
+      afterSizeBytes: 100,
+    };
+    apiMocks.loadFileDiff.mockImplementation(
+      async (_repoPath: string, _source: unknown, filePath: string) => ({
+        ...makeFileDiff(filePath),
+        language: "markdown",
+        beforeHash: "snap-before",
+        afterHash: "snap-after",
+        beforeLineCount: 3,
+        afterLineCount: 5,
+        canShowSinceLastReview: true,
+        isShowingSinceLastReview: true,
+      }),
+    );
+
+    const { container, unmount } = await mountAppWithFiles([addedMd]);
+    try {
+      // happy-dom has no IntersectionObserver: trigger diff load explicitly
+      sectionFor(container, "ADDED.md")
+        ?.querySelector<HTMLButtonElement>(".diff-file-placeholder button")
+        ?.click();
+      await vi.waitFor(() => {
+        const buttons = Array.from(
+          sectionFor(container, "ADDED.md")?.querySelectorAll<HTMLButtonElement>(
+            ".header-mode-group button",
+          ) ?? [],
+        );
+        expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+          "Код",
+          "Превью",
+          "Было / Стало",
+        ]);
+      });
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe("App semantic tab scroll restoration", () => {
+  beforeEach(() => {
+    macOsTauri = false;
+    openTabHandler = null;
+    setupDefaultApiMocks();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function setSectionLayout(
+    container: HTMLElement,
+    path: string,
+    offsetTop: number,
+    offsetHeight: number,
+  ) {
+    const el = sectionFor(container, path);
+    expect(el).not.toBeNull();
+    Object.defineProperty(el!, "offsetTop", {
+      configurable: true,
+      value: offsetTop,
+    });
+    Object.defineProperty(el!, "offsetHeight", {
+      configurable: true,
+      value: offsetHeight,
+    });
+  }
+
+  it("restores scroll position by anchored file + intra-file offset and refines after section grows", async () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    apiMocks.loadFileDiff.mockImplementation(
+      async ({ path }: { path: string }) => makeFileDiff(path),
+    );
+
+    const entriesTab1 = [
+      makeEntry("src/a.ts"),
+      makeEntry("src/b.ts"),
+      makeEntry("src/c.ts"),
+    ];
+    const { container, unmount } = await mountAppWithFiles(entriesTab1);
+    try {
+      const feed = container.querySelector<HTMLElement>(".diff-feed-scroll")!;
+      setSectionLayout(container, "src/a.ts", 0, 600);
+      setSectionLayout(container, "src/b.ts", 600, 500);
+      setSectionLayout(container, "src/c.ts", 1100, 400);
+      feed.scrollTop = 720; // 120px inside src/b.ts
+
+      // Add a second tab in background and switch to it
+      apiMocks.openRepo.mockResolvedValueOnce({
+        repoContext: {
+          ...makeRepoContext(),
+          rootPath: "/repo-2",
+          displayName: "repo-2",
+        },
+        compareSource: null,
+        contextApplied: false,
+        contextError: null,
+      });
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse([makeEntry("src/other.ts")]),
+      );
+      openTabHandler?.({
+        repoPath: "/repo-2",
+        displayName: "repo-2",
+        currentBranch: "main",
+        compareSource: null,
+        initialRefArg: null,
+        contextApplied: false,
+        contextError: null,
+      });
+      await nextTick();
+
+      container.querySelectorAll<HTMLElement>(".tab-item")[1].click();
+      await vi.waitFor(() => {
+        expect(sectionFor(container, "src/other.ts")).not.toBeNull();
+      });
+
+      // Return to tab 1 where src/a.ts grew taller (src/b.ts shifted to offsetTop=1000)
+      // and src/b.ts starts at placeholder height 80 before loading full height 500
+      apiMocks.loadFileDiff.mockClear();
+      apiMocks.openRepo.mockResolvedValueOnce({
+        repoContext: makeRepoContext(),
+        compareSource: null,
+        contextApplied: false,
+        contextError: null,
+      });
+      apiMocks.loadDiffEntries.mockResolvedValueOnce(
+        makeDiffResponse(entriesTab1),
+      );
+
+      container.querySelectorAll<HTMLElement>(".tab-item")[0].click();
+
+      await vi.waitFor(() => {
+        expect(sectionFor(container, "src/b.ts")).not.toBeNull();
+        expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+          expect.objectContaining({ path: "src/b.ts" }),
+        );
+      });
+
+      const restoredFeed =
+        container.querySelector<HTMLElement>(".diff-feed-scroll")!;
+      Object.defineProperty(restoredFeed, "scrollHeight", {
+        configurable: true,
+        value: 2000,
+      });
+      Object.defineProperty(restoredFeed, "clientHeight", {
+        configurable: true,
+        value: 600,
+      });
+      setSectionLayout(container, "src/a.ts", 0, 1000);
+      setSectionLayout(container, "src/b.ts", 1000, 80);
+      setSectionLayout(container, "src/c.ts", 1080, 400);
+
+      // While src/b.ts is still at placeholder height (80px), ResizeObserver pins inside placeholder (1000 + 79)
+      expect(resizeCallback).not.toBeNull();
+      resizeCallback!([] as ResizeObserverEntry[], {} as ResizeObserver);
+      expect(restoredFeed.scrollTop).toBe(1079);
+
+      // Once src/b.ts finishes loading and expands to 500px, ResizeObserver restores full 120px intra-file offset
+      setSectionLayout(container, "src/b.ts", 1000, 500);
+      resizeCallback!([] as ResizeObserverEntry[], {} as ResizeObserver);
+      expect(restoredFeed.scrollTop).toBe(1120);
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver;
       unmount();
     }
   });

@@ -75,13 +75,146 @@ const quickDialogOpen = ref(false);
 const quickDialogMode = ref<"search" | "shortcuts">("search");
 const diffSearchOpen = ref(false);
 const diffSearchBarRef = ref<InstanceType<typeof DiffSearchBar> | null>(null);
+const activeSearchMatch = ref<DiffSearchMatch | null>(null);
 const pendingLineJump = ref<{
   path: string;
   line: number;
   side: "before" | "after";
 } | null>(null);
 
+watch(diffSearchOpen, (open) => {
+  if (!open) {
+    activeSearchMatch.value = null;
+  }
+});
+
 const UPDATED_BADGE_VIEW_MS = 2000;
+const NARROW_BOTH_PANELS_PX = 1040;
+const COMPACT_SINGLE_PANEL_PX = 720;
+
+const viewportWidth = ref(
+  typeof window === "undefined" ? 1400 : window.innerWidth,
+);
+const responsiveHiddenSide = ref<"none" | "right" | "left" | "both">("none");
+const compactManualSide = ref<"none" | "left" | "right">("none");
+
+watch(
+  [
+    viewportWidth,
+    () => workspace.settings.value.leftPanelOpen,
+    () => workspace.isRightPanelOpen.value,
+  ],
+  ([width, leftOpen, rightOpen], prev) => {
+    const prevWidth = prev?.[0];
+    if (width >= NARROW_BOTH_PANELS_PX) {
+      responsiveHiddenSide.value = "none";
+      compactManualSide.value = "none";
+      return;
+    }
+    if (width >= COMPACT_SINGLE_PANEL_PX) {
+      compactManualSide.value = "none";
+      if (leftOpen && rightOpen) {
+        if (responsiveHiddenSide.value !== "left") {
+          responsiveHiddenSide.value = "right";
+        }
+      } else {
+        responsiveHiddenSide.value = "none";
+      }
+      return;
+    }
+    if (prevWidth === undefined || prevWidth >= COMPACT_SINGLE_PANEL_PX) {
+      compactManualSide.value = "none";
+      responsiveHiddenSide.value = "both";
+    }
+  },
+  { immediate: true },
+);
+
+const effectiveLeftPanelOpen = computed(() => {
+  if (viewportWidth.value < COMPACT_SINGLE_PANEL_PX) {
+    return compactManualSide.value === "left";
+  }
+  if (!workspace.settings.value.leftPanelOpen) return false;
+  return (
+    responsiveHiddenSide.value !== "left" &&
+    responsiveHiddenSide.value !== "both"
+  );
+});
+
+const effectiveRightPanelOpen = computed(() => {
+  if (viewportWidth.value < COMPACT_SINGLE_PANEL_PX) {
+    return compactManualSide.value === "right";
+  }
+  if (!workspace.isRightPanelOpen.value) return false;
+  return (
+    responsiveHiddenSide.value !== "right" &&
+    responsiveHiddenSide.value !== "both"
+  );
+});
+
+function handleToggleLeftPanel() {
+  if (viewportWidth.value < COMPACT_SINGLE_PANEL_PX) {
+    if (compactManualSide.value === "left") {
+      compactManualSide.value = "none";
+      responsiveHiddenSide.value = "both";
+    } else {
+      compactManualSide.value = "left";
+      responsiveHiddenSide.value = "right";
+    }
+    return;
+  }
+  if (viewportWidth.value < NARROW_BOTH_PANELS_PX) {
+    if (effectiveLeftPanelOpen.value) {
+      workspace.toggleLeftPanel();
+      if (responsiveHiddenSide.value === "right") {
+        responsiveHiddenSide.value = "none";
+      }
+    } else {
+      if (!workspace.settings.value.leftPanelOpen) {
+        workspace.toggleLeftPanel();
+      }
+      responsiveHiddenSide.value = workspace.isRightPanelOpen.value
+        ? "right"
+        : "none";
+    }
+    return;
+  }
+  workspace.toggleLeftPanel();
+}
+
+function handleToggleRightPanel() {
+  if (viewportWidth.value < COMPACT_SINGLE_PANEL_PX) {
+    if (compactManualSide.value === "right") {
+      compactManualSide.value = "none";
+      responsiveHiddenSide.value = "both";
+    } else {
+      compactManualSide.value = "right";
+      responsiveHiddenSide.value = "left";
+    }
+    return;
+  }
+  if (viewportWidth.value < NARROW_BOTH_PANELS_PX) {
+    if (effectiveRightPanelOpen.value) {
+      workspace.toggleRightPanel();
+      if (responsiveHiddenSide.value === "left") {
+        responsiveHiddenSide.value = "none";
+      }
+    } else {
+      if (!workspace.isRightPanelOpen.value) {
+        workspace.toggleRightPanel();
+      }
+      responsiveHiddenSide.value = workspace.settings.value.leftPanelOpen
+        ? "left"
+        : "none";
+    }
+    return;
+  }
+  workspace.toggleRightPanel();
+}
+
+function onWindowResize() {
+  viewportWidth.value = window.innerWidth;
+}
 
 const feedScrollRef = ref<HTMLElement | null>(null);
 const feedListRef = ref<HTMLElement | null>(null);
@@ -97,7 +230,7 @@ const isWindowActive = ref(
 
 const sectionElements = new Map<string, HTMLElement>();
 const codeDiffRefs = new Map<string, InstanceType<typeof CodeDiffView>>();
-let pinnedScrollTarget: { path: string } | null = null;
+let pinnedScrollTarget: { path: string; offsetWithin?: number } | null = null;
 let viewportAnchor: {
   path: string;
   offsetTop: number;
@@ -178,6 +311,35 @@ function isSvgPath(path: string): boolean {
 
 function isMarkdownPath(path: string): boolean {
   return getPreviewFileType(path) === "markdown";
+}
+
+function hasMarkdownBothSides(entry: DiffFileEntry): boolean {
+  const detail = workspace.fileDiffsByPath.value[entry.path];
+  if (detail) {
+    return Boolean(
+      detail.beforeHash &&
+        detail.afterHash &&
+        detail.beforeLineCount > 0 &&
+        detail.afterLineCount > 0,
+    );
+  }
+  return (
+    entry.status !== "added" &&
+    entry.status !== "untracked" &&
+    entry.status !== "deleted" &&
+    entry.beforeSizeBytes > 0 &&
+    entry.afterSizeBytes > 0
+  );
+}
+
+function estimateSectionBodyHeight(entry: DiffFileEntry): number {
+  if (entry.isImage) {
+    return 340;
+  }
+  if (entry.isBinary || entry.isLarge || entry.isMinified || entry.mechanical) {
+    return 140;
+  }
+  return Math.min(1400, Math.max(76, (entry.additions + entry.deletions + 12) * 21));
 }
 
 function definitionChangePrefix(changeKind: string): string {
@@ -349,10 +511,12 @@ watch(
 );
 
 function handleJumpToDefinition(path: string, def: ChangedDefinitionSummary) {
+  activeSearchMatch.value = null;
   jumpToFileLine(path, def.line ?? null, def.side ?? "after");
 }
 
 function handleJumpToSearchMatch(match: DiffSearchMatch) {
+  activeSearchMatch.value = match;
   jumpToFileLine(match.path, match.lineNumber, match.side);
 }
 
@@ -437,6 +601,7 @@ watch(
     manuallyExpandedPaths.value = new Set();
     retainedUpdatedFilterPaths.value = new Set();
     pendingLineJump.value = null;
+    activeSearchMatch.value = null;
     diffSearchOpen.value = false;
     resetFeedPosition();
   },
@@ -541,7 +706,13 @@ function restoreFeedScrollAnchor() {
         0,
         container.scrollHeight - container.clientHeight,
       );
-      const desiredTop = Math.min(targetEl.offsetTop, maxScrollTop);
+      const desiredOffset = collapsedFilePaths.value.has(pinnedScrollTarget.path)
+        ? 0
+        : Math.min(
+            pinnedScrollTarget.offsetWithin ?? 0,
+            Math.max(0, targetEl.offsetHeight - 1),
+          );
+      const desiredTop = Math.min(targetEl.offsetTop + desiredOffset, maxScrollTop);
       if (Math.abs(container.scrollTop - desiredTop) > 1) {
         suppressScrollSpy(300);
         container.scrollTop = desiredTop;
@@ -549,7 +720,7 @@ function restoreFeedScrollAnchor() {
       viewportAnchor = {
         path: pinnedScrollTarget.path,
         offsetTop: targetEl.offsetTop,
-        offsetWithinAnchor: 0,
+        offsetWithinAnchor: desiredOffset,
       };
     }
     return;
@@ -1103,10 +1274,35 @@ let loadedTabId: string | null = tabState.activeTabId.value;
 
 function captureTabSnapshot(): TabUiSnapshot | undefined {
   if (loadedTabId !== tabState.activeTabId.value) return undefined;
+  const scrollTop = feedScrollRef.value?.scrollTop ?? 0;
+  let scrollAnchorPath: string | null = null;
+  let scrollAnchorOffset = 0;
+  if (pinnedScrollTarget) {
+    scrollAnchorPath = pinnedScrollTarget.path;
+    scrollAnchorOffset = Math.max(0, pinnedScrollTarget.offsetWithin ?? 0);
+  } else if (feedScrollRef.value && feedEntries.value.length > 0 && scrollTop > 4) {
+    const list = feedEntries.value;
+    const found = findLastSectionAtOrAbove(list, scrollTop);
+    if (found && (found.offsetTop > 0 || found.path === list[0].path)) {
+      scrollAnchorPath = found.path;
+      scrollAnchorOffset = Math.max(0, scrollTop - found.offsetTop);
+    } else if (
+      viewportAnchor &&
+      list.some((e) => e.path === viewportAnchor!.path)
+    ) {
+      scrollAnchorPath = viewportAnchor.path;
+      scrollAnchorOffset = Math.max(0, viewportAnchor.offsetWithinAnchor);
+    } else {
+      scrollAnchorPath = workspace.selectedFilePath.value;
+      scrollAnchorOffset = 0;
+    }
+  }
   return {
     selectedFilePath: workspace.selectedFilePath.value,
     selectedStageId: workspace.selectedStageId.value,
-    scrollTop: feedScrollRef.value?.scrollTop ?? 0,
+    scrollTop,
+    scrollAnchorPath,
+    scrollAnchorOffset,
     collapsedFilePaths: [...collapsedFilePaths.value],
     fileFilter: workspace.fileFilter.value,
     searchQuery: workspace.searchQuery.value,
@@ -1158,6 +1354,9 @@ async function loadTabIntoWorkspace(tab: WorkspaceTab) {
     }
     if (savedSnapshot.selectedStageId) {
       workspace.selectStage(savedSnapshot.selectedStageId);
+      if (!workspace.selectedStage.value) {
+        workspace.selectStage(null);
+      }
     }
     const savedCollapsed = new Set(savedSnapshot.collapsedFilePaths);
     const reconciledCollapsed = new Set<string>();
@@ -1173,7 +1372,7 @@ async function loadTabIntoWorkspace(tab: WorkspaceTab) {
     collapsedFilePaths.value = reconciledCollapsed;
     if (
       savedSnapshot.selectedFilePath &&
-      workspace.entries.value.some(
+      feedEntries.value.some(
         (e) => e.path === savedSnapshot.selectedFilePath,
       )
     ) {
@@ -1181,8 +1380,54 @@ async function loadTabIntoWorkspace(tab: WorkspaceTab) {
     }
     await nextTick();
     if (seq !== tabSwitchSeq || tabState.activeTabId.value !== tab.id) return;
-    if (feedScrollRef.value && savedSnapshot.scrollTop > 0) {
+    const targetAnchorPath =
+      savedSnapshot.scrollAnchorPath &&
+      feedEntries.value.some((e) => e.path === savedSnapshot.scrollAnchorPath)
+        ? savedSnapshot.scrollAnchorPath
+        : savedSnapshot.scrollTop > 4 &&
+            savedSnapshot.selectedFilePath &&
+            feedEntries.value.some(
+              (e) => e.path === savedSnapshot.selectedFilePath,
+            )
+          ? savedSnapshot.selectedFilePath
+          : null;
+    if (targetAnchorPath && feedScrollRef.value) {
+      const targetEl = sectionElements.get(targetAnchorPath);
+      if (targetEl) {
+        const rawOffset =
+          savedSnapshot.scrollAnchorPath === targetAnchorPath
+            ? Math.max(0, savedSnapshot.scrollAnchorOffset ?? 0)
+            : 0;
+        const desiredOffset = collapsedFilePaths.value.has(targetAnchorPath)
+          ? 0
+          : rawOffset;
+        const immediateOffset =
+          targetEl.offsetHeight > 0
+            ? Math.min(desiredOffset, Math.max(0, targetEl.offsetHeight - 1))
+            : desiredOffset;
+        pinnedScrollTarget = {
+          path: targetAnchorPath,
+          offsetWithin: desiredOffset,
+        };
+        suppressScrollSpy(600);
+        feedScrollRef.value.scrollTop = Math.max(
+          0,
+          targetEl.offsetTop + immediateOffset,
+        );
+        viewportAnchor = {
+          path: targetAnchorPath,
+          offsetTop: targetEl.offsetTop,
+          offsetWithinAnchor: immediateOffset,
+        };
+        if (!collapsedFilePaths.value.has(targetAnchorPath)) {
+          workspace.setPathVisible(targetAnchorPath, true);
+          workspace.ensureFileLoaded(targetAnchorPath, { priority: "high" });
+        }
+        syncVisibleExpandedSections();
+      }
+    } else if (feedScrollRef.value && savedSnapshot.scrollTop > 0) {
       feedScrollRef.value.scrollTop = savedSnapshot.scrollTop;
+      syncVisibleExpandedSections();
     }
   }
 }
@@ -1345,6 +1590,7 @@ let unlistenWindowFullscreen: UnlistenFn | null = null;
 const hasOverlayTitlebar = ref(isMacOsTauri());
 
 onMounted(() => {
+  window.addEventListener("resize", onWindowResize, { passive: true });
   window.addEventListener("keydown", onWindowKeyDownForScroll, { passive: true });
   window.addEventListener("focus", onWindowFocusForBadge);
   window.addEventListener("blur", onWindowBlurForBadge);
@@ -1429,6 +1675,7 @@ onUnmounted(() => {
   unlistenCloseTab = null;
   unlistenWindowFullscreen?.();
   unlistenWindowFullscreen = null;
+  window.removeEventListener("resize", onWindowResize);
   window.removeEventListener("keydown", onWindowKeyDownForScroll);
   window.removeEventListener("focus", onWindowFocusForBadge);
   window.removeEventListener("blur", onWindowBlurForBadge);
@@ -1460,14 +1707,14 @@ onUnmounted(() => {
       :refs="workspace.refs.value"
       :is-loading="workspace.isLoadingEntries.value"
       :loading-label="workspace.loadingContextLabel.value"
-      :left-panel-open="workspace.settings.value.leftPanelOpen"
-      :right-panel-open="workspace.isRightPanelOpen.value"
+      :left-panel-open="effectiveLeftPanelOpen"
+      :right-panel-open="effectiveRightPanelOpen"
       @open-repo="workspace.openRepo($event)"
       @switch-branch="workspace.switchBranch($event.branch, $event.isRemote)"
       @browse-repo="workspace.browseAndOpenRepo()"
       @change-source="workspace.setCompareSource($event)"
-      @toggle-left-panel="workspace.toggleLeftPanel()"
-      @toggle-right-panel="workspace.toggleRightPanel()"
+      @toggle-left-panel="handleToggleLeftPanel()"
+      @toggle-right-panel="handleToggleRightPanel()"
       @refresh="workspace.refreshRepo()"
       @open-settings="openSettingsDialog()"
     />
@@ -1528,7 +1775,7 @@ onUnmounted(() => {
 
     <!-- Main 3-pane review workspace (Left Tree | Center Diff | Right Overview) -->
     <div v-else class="workspace">
-      <template v-if="workspace.settings.value.leftPanelOpen">
+      <template v-if="effectiveLeftPanelOpen">
         <FileTreeSidebar
           v-model:search-query="workspace.searchQuery.value"
           v-model:file-filter="workspace.fileFilter.value"
@@ -1640,12 +1887,14 @@ onUnmounted(() => {
                 :is-svg-code-view="isSvgPath(entry.path) && !workspace.isFileInPreview(entry.path)"
                 :is-markdown="isMarkdownPath(entry.path)"
                 :is-markdown-preview="isMarkdownPath(entry.path) && workspace.isFileInPreview(entry.path)"
+                :markdown-preview-mode="workspace.markdownPreviewMode.value"
+                :has-markdown-both-sides="hasMarkdownBothSides(entry)"
                 @select="workspace.selectedFilePath.value = entry.path"
                 @toggle-collapse="toggleFileCollapse(entry.path)"
                 @toggle-reviewed="handleToggleReviewed(entry.path)"
                 @toggle-since-last-review="workspace.toggleSinceLastReview(entry.path)"
                 @toggle-svg-code-view="workspace.toggleFilePreview(entry.path)"
-                @toggle-markdown-preview="workspace.toggleFilePreview(entry.path)"
+                @select-markdown-mode="workspace.setMarkdownViewMode(entry.path, $event)"
                 @copy-path="workspace.copyFileLocation(entry.path)"
                 @open-in-editor="workspace.openFileInEditor(entry.path)"
               />
@@ -1653,7 +1902,23 @@ onUnmounted(() => {
               <div
                 v-if="!collapsedFilePaths.has(entry.path)"
                 class="diff-file-body"
+                :style="{ '--estimated-body-height': `${estimateSectionBodyHeight(entry)}px` }"
               >
+                <div
+                  v-if="workspace.reviewNotesByPath.value.get(entry.path)?.length"
+                  class="file-review-note"
+                  role="note"
+                  :aria-label="m.app.reviewNoteAria"
+                >
+                  <p
+                    v-for="(note, nIdx) in workspace.reviewNotesByPath.value.get(entry.path)"
+                    :key="nIdx"
+                    class="file-review-note-text"
+                  >
+                    {{ note }}
+                  </p>
+                </div>
+
                 <div
                   v-if="entry.changedDefinitions.length > 0"
                   role="group"
@@ -1714,7 +1979,6 @@ onUnmounted(() => {
                   :detail="workspace.fileDiffsByPath.value[entry.path]"
                   :preview-mode="workspace.markdownPreviewMode.value"
                   :shiki-theme="workspace.activeScheme.value.shikiTheme"
-                  @change-preview-mode="workspace.setMarkdownPreviewMode($event)"
                 />
 
                 <FileSummaryCard
@@ -1739,6 +2003,16 @@ onUnmounted(() => {
                   :shiki-theme="workspace.activeScheme.value.shikiTheme"
                   :collapse-imports="workspace.settings.value.collapseImports"
                   :word-wrap="workspace.settings.value.wordWrap"
+                  :search-highlight="
+                    activeSearchMatch?.path === entry.path
+                      ? {
+                          side: activeSearchMatch.side,
+                          line: activeSearchMatch.lineNumber,
+                          startCol: activeSearchMatch.matchStartCol,
+                          endCol: activeSearchMatch.matchEndCol,
+                        }
+                      : null
+                  "
                   @copy-line-reference="
                     workspace.copyFileLocation(
                       resolveLocationPath(entry, $event.side),
@@ -1756,6 +2030,9 @@ onUnmounted(() => {
                       workspace.fileDiffsByPath.value[entry.path]?.language,
                       $event.side,
                     )
+                  "
+                  @open-in-editor="
+                    workspace.openFileInEditor(entry.path, $event.line)
                   "
                 />
 
@@ -1829,7 +2106,7 @@ onUnmounted(() => {
         </div>
       </main>
 
-      <template v-if="workspace.isRightPanelOpen.value">
+      <template v-if="effectiveRightPanelOpen">
         <div
           class="resize-sash"
           :class="{ 'is-dragging': rightPane.isDragging.value }"
@@ -1996,10 +2273,6 @@ onUnmounted(() => {
   --file-border: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
 }
 
-.diff-file-section:hover :deep(.hover-actions) {
-  display: inline-flex;
-}
-
 .diff-file-section.is-collapsed-file {
   margin-bottom: 0;
 }
@@ -2011,7 +2284,11 @@ onUnmounted(() => {
   overflow: clip;
   background: transparent;
   content-visibility: auto;
-  contain-intrinsic-size: auto 76px;
+  contain-intrinsic-block-size: auto var(--estimated-body-height, 76px);
+}
+
+.diff-file-section.is-active-file .diff-file-body {
+  content-visibility: visible;
 }
 
 .diff-file-placeholder {
@@ -2070,6 +2347,23 @@ onUnmounted(() => {
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 11px;
+}
+
+.file-review-note {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 28%, var(--bg-surface));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.file-review-note-text {
+  margin: 0;
 }
 
 .changed-symbols-bar {

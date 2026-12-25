@@ -36,7 +36,7 @@ function scheme(
   for (const [kind, color] of Object.entries({ add, del, upd: update, move })) {
     tokens[`--diff-${kind}-text`] = color;
     tokens[`--diff-${kind}-bg`] = mix(color, 13, "transparent");
-    tokens[`--diff-${kind}-span`] = mix(color, 32, "transparent");
+    tokens[`--diff-${kind}-span`] = mix(color, mode === "light" ? 23 : 26, "transparent");
   }
   return { id, label, mode, shikiTheme: id, tokens };
 }

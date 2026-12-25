@@ -21,6 +21,7 @@ const props = defineProps<{
 }>();
 
 const { m } = useI18n();
+const root = ref<HTMLElement>();
 const trigger = ref<HTMLButtonElement>();
 const search = ref<HTMLInputElement>();
 const list = ref<HTMLElement>();
@@ -36,6 +37,20 @@ const results = computed(() => {
 
 watch(results, () => { active.value = 0; });
 watch(() => props.disabled, () => { open.value = false; });
+watch(open, (isOpen, _, onCleanup) => {
+  if (!isOpen) return;
+  const onOutsidePointerDown = (event: Event) => {
+    const target = event.target as Node | null;
+    if (target && root.value?.contains(target)) return;
+    open.value = false;
+  };
+  window.addEventListener("pointerdown", onOutsidePointerDown, true);
+  window.addEventListener("mousedown", onOutsidePointerDown, true);
+  onCleanup(() => {
+    window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+    window.removeEventListener("mousedown", onOutsidePointerDown, true);
+  });
+});
 
 async function toggle() {
   open.value = !open.value;
@@ -74,6 +89,7 @@ function leave(event: FocusEvent) {
 
 <template>
   <div
+    ref="root"
     class="picker"
     :class="{ compact }"
     @focusout="leave"
@@ -89,7 +105,7 @@ function leave(event: FocusEvent) {
     >
       <slot /><span>{{ value }}</span>
     </button>
-    <div v-if="open" class="menu" @mousedown.prevent>
+    <div v-if="open" class="menu" data-tauri-drag-region="false" @mousedown.prevent>
       <input
         ref="search" v-model="query" type="search" :placeholder="placeholder" :aria-label="placeholder"
         @mousedown.stop

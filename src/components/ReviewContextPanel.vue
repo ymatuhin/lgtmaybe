@@ -2,6 +2,10 @@
 import AppIcon from "./AppIcon.vue";
 import { computed, ref, watch } from "vue";
 
+import {
+  getOutsideStageEntries,
+  OUTSIDE_STAGES_ID,
+} from "../composables/useReviewWorkspace";
 import { useI18n } from "../i18n";
 import type {
   DiffFileEntry,
@@ -77,6 +81,36 @@ const stageItems = computed<StageViewItem[]>(() => {
     };
   });
 });
+
+const outsideStageItem = computed(() => {
+  const outsideEntries = getOutsideStageEntries(
+    props.entries,
+    props.reviewContext,
+  );
+  if (outsideEntries.length === 0) return null;
+  const paths = outsideEntries.map((e) => e.path);
+  let reviewedCount = 0;
+  for (const entry of outsideEntries) {
+    if (entry.reviewStatus === "reviewed") {
+      reviewedCount += 1;
+    }
+  }
+  const total = paths.length;
+  return {
+    id: OUTSIDE_STAGES_ID,
+    paths,
+    reviewedCount,
+    allReviewed: total > 0 && reviewedCount === total,
+    indeterminate: reviewedCount > 0 && reviewedCount < total,
+    entries: outsideEntries,
+  };
+});
+
+function handleToggleOutsideStagesReviewed() {
+  const item = outsideStageItem.value;
+  if (!item || item.paths.length === 0) return;
+  emit("toggleStageReviewed", item.paths, !item.allReviewed, item.id);
+}
 
 watch(
   [() => props.reviewContext?.generatedAt, () => props.reviewContext?.scopeKey],
@@ -268,6 +302,122 @@ function handleToggleStageReviewed(item: StageViewItem) {
                   <span v-if="file.note" class="stage-note">{{
                     file.note
                   }}</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <section
+          v-if="outsideStageItem"
+          class="stage-card stage-card-outside"
+          :class="{
+            'stage-card-selected': outsideStageItem.id === selectedStageId,
+            'stage-card-reviewed': outsideStageItem.allReviewed,
+          }"
+        >
+          <header class="stage-header">
+            <button
+              type="button"
+              class="stage-collapse-btn"
+              :aria-expanded="!isStageCollapsed(outsideStageItem.id)"
+              :aria-label="
+                isStageCollapsed(outsideStageItem.id)
+                  ? m.reviewContext.expandOutsideStagesAria
+                  : m.reviewContext.collapseOutsideStagesAria
+              "
+              :title="
+                isStageCollapsed(outsideStageItem.id)
+                  ? m.reviewContext.expandStageTitle
+                  : m.reviewContext.collapseStageTitle
+              "
+              @click="toggleStageCollapse(outsideStageItem.id)"
+            >
+              <AppIcon
+                name="chevron"
+                class="stage-chevron"
+                :class="{ 'is-expanded': !isStageCollapsed(outsideStageItem.id) }"
+              />
+            </button>
+
+            <button
+              type="button"
+              class="stage-select-btn"
+              :aria-pressed="outsideStageItem.id === selectedStageId"
+              :title="
+                outsideStageItem.id === selectedStageId
+                  ? m.reviewContext.clearStageTitle
+                  : m.reviewContext.selectOutsideStagesTitle
+              "
+              @click="emit('toggleStageSelection', outsideStageItem.id)"
+            >
+              <span class="stage-title">
+                {{ m.reviewContext.outsideStagesTitle(outsideStageItem.paths.length) }}
+              </span>
+            </button>
+
+            <div class="stage-header-actions">
+              <span
+                class="stage-progress tabular"
+                :title="
+                  m.reviewContext.stageProgressTitle(
+                    outsideStageItem.reviewedCount,
+                    outsideStageItem.paths.length,
+                  )
+                "
+              >
+                {{ outsideStageItem.reviewedCount }}/{{ outsideStageItem.paths.length }}
+              </span>
+              <input
+                type="checkbox"
+                class="review-check"
+                :disabled="outsideStageItem.paths.length === 0"
+                :checked="outsideStageItem.allReviewed"
+                :indeterminate.prop="outsideStageItem.indeterminate"
+                :title="
+                  outsideStageItem.allReviewed
+                    ? m.reviewContext.unmarkStageTitle
+                    : m.reviewContext.markStageTitle
+                "
+                :aria-label="
+                  outsideStageItem.allReviewed
+                    ? m.reviewContext.unmarkOutsideStagesAria
+                    : m.reviewContext.markOutsideStagesAria
+                "
+                @change="handleToggleOutsideStagesReviewed"
+              />
+            </div>
+          </header>
+
+          <div v-if="!isStageCollapsed(outsideStageItem.id)" class="stage-body">
+            <ul class="stage-files">
+              <li
+                v-for="entry in outsideStageItem.entries"
+                :key="`${outsideStageItem.id}-${entry.path}`"
+              >
+                <button
+                  type="button"
+                  class="stage-file-btn"
+                  :class="{
+                    'stage-file-selected': entry.path === selectedFilePath,
+                    'stage-file-reviewed': entry.reviewStatus === 'reviewed',
+                  }"
+                  @click="emit('selectFile', entry.path, outsideStageItem.id, null)"
+                >
+                  <span class="stage-file-top">
+                    <span class="stage-file-path mono">{{ entry.path }}</span>
+                    <span
+                      v-if="entry.additions > 0 || entry.deletions > 0"
+                      class="stage-file-stats mono"
+                    >
+                      <span v-if="entry.additions > 0" class="stat-add">
+                        +{{ entry.additions }}
+                      </span>
+                      <span v-if="entry.deletions > 0" class="stat-del">
+                        -{{ entry.deletions }}
+                      </span>
+                    </span>
+                  </span>
                 </button>
               </li>
             </ul>

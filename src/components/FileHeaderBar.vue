@@ -6,7 +6,11 @@ import {
   localizeAutoAcceptRuleName,
   useI18n,
 } from "../i18n";
-import type { DiffFileEntry, MechanicalCategory } from "../types/ipc";
+import type {
+  DiffFileEntry,
+  MarkdownPreviewMode,
+  MechanicalCategory,
+} from "../types/ipc";
 import { resolveFileIconUrl, type IconThemeMode } from "../utils/fileIcons";
 import { changeBadges, type ReplacementGroup } from "../utils/changeBadges";
 import { formatBytes } from "../utils/format";
@@ -24,6 +28,8 @@ const props = defineProps<{
   isSvgCodeView?: boolean;
   isMarkdown?: boolean;
   isMarkdownPreview?: boolean;
+  markdownPreviewMode?: MarkdownPreviewMode;
+  hasMarkdownBothSides?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -32,7 +38,7 @@ const emit = defineEmits<{
   toggleSinceLastReview: [];
   toggleCollapse: [];
   toggleSvgCodeView: [];
-  toggleMarkdownPreview: [];
+  selectMarkdownMode: [mode: "code" | "preview" | "after" | "split"];
   copyPath: [];
   openInEditor: [];
   select: [];
@@ -196,16 +202,24 @@ function onHeaderClick(event: MouseEvent) {
         <button
           type="button"
           :aria-pressed="!isMarkdownPreview"
-          @click="isMarkdownPreview && emit('toggleMarkdownPreview')"
+          @click="emit('selectMarkdownMode', 'code')"
         >
           {{ m.fileHeader.code }}
         </button>
         <button
           type="button"
-          :aria-pressed="Boolean(isMarkdownPreview)"
-          @click="!isMarkdownPreview && emit('toggleMarkdownPreview')"
+          :aria-pressed="Boolean(isMarkdownPreview) && (!hasMarkdownBothSides || markdownPreviewMode === 'after')"
+          @click="emit('selectMarkdownMode', hasMarkdownBothSides ? 'after' : 'preview')"
         >
           {{ m.fileHeader.preview }}
+        </button>
+        <button
+          v-if="hasMarkdownBothSides"
+          type="button"
+          :aria-pressed="Boolean(isMarkdownPreview) && markdownPreviewMode === 'split'"
+          @click="emit('selectMarkdownMode', 'split')"
+        >
+          {{ m.markdownDiff.beforeAfter }}
         </button>
       </div>
 
@@ -218,7 +232,7 @@ function onHeaderClick(event: MouseEvent) {
         {{ formatBytes(entry.afterSizeBytes, locale) }}
       </span>
 
-      <span class="hover-actions">
+      <span class="header-actions">
         <button
           type="button"
           class="header-icon-btn"
@@ -388,19 +402,10 @@ function onHeaderClick(event: MouseEvent) {
   height: 12px;
 }
 
-/* Secondary file actions stay in flow to avoid layout shift and keep Tab order stable */
-.hover-actions {
+.header-actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.file-header-bar:hover .hover-actions,
-.file-header-bar:focus-within .hover-actions,
-.file-header-bar.is-active .hover-actions {
-  opacity: 1;
 }
 
 .file-path {

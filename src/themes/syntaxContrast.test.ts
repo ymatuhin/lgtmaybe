@@ -4,10 +4,12 @@ import { describe, expect, it } from "vitest";
 import { COLOR_SCHEMES } from "./schemes";
 import {
   MIN_DARK_SYNTAX_APCA_LC,
+  MIN_LIGHT_SYNTAX_APCA_LC,
   adjustSyntaxTokenColor,
   apcaContrast,
   compositeOver,
   darkApcaLc,
+  lightApcaLc,
   parseHexColor,
   resolveSchemeDiffBackgrounds,
   rgbToOklch,
@@ -62,19 +64,39 @@ describe("syntaxContrast (APCA)", () => {
     expect(adjustedCyan.toLowerCase().startsWith("#eeffff")).toBe(true);
   });
 
-  it("leaves light themes and unknown themes untouched", () => {
-    for (const scheme of LIGHT_SCHEMES) {
-      expect(adjustSyntaxTokenColor(scheme.shikiTheme, "#a0a1a7")).toBe("#a0a1a7");
-    }
+  it("darkens low-contrast tokens in light themes while keeping hue", () => {
+    const originalComment = "#a0a1a7";
+    const darkenedComment = adjustSyntaxTokenColor("one-light", originalComment);
+    expect(darkenedComment).toBeDefined();
+    expect(darkenedComment).not.toBe(originalComment);
+
+    const originalString = "#50a14f";
+    const darkenedString = adjustSyntaxTokenColor("one-light", originalString);
+    expect(darkenedString).toBeDefined();
+    expect(darkenedString).not.toBe(originalString);
+
+    const origRgb = parseHexColor(originalString)!;
+    const darkenedRgb = parseHexColor(darkenedString!)!;
+    const [origL, , origHue] = rgbToOklch([origRgb[0], origRgb[1], origRgb[2]]);
+    const [darkenedL, , darkenedHue] = rgbToOklch([darkenedRgb[0], darkenedRgb[1], darkenedRgb[2]]);
+    expect(darkenedL).toBeLessThan(origL);
+    expect(circularHueDelta(origHue, darkenedHue)).toBeLessThan(0.05);
+
+    // Already-contrasting dark tokens on light themes keep their exact input string
+    expect(adjustSyntaxTokenColor("github-light-default", "#1F2328")).toBe("#1F2328");
+  });
+
+  it("leaves unknown themes and undefined colors untouched", () => {
     expect(adjustSyntaxTokenColor("unknown-theme", "#5c6370")).toBe("#5c6370");
     expect(adjustSyntaxTokenColor("github-dark-default", undefined)).toBeUndefined();
+    expect(adjustSyntaxTokenColor("github-light-default", undefined)).toBeUndefined();
   });
 
   it.each(DARK_SCHEMES)(
-    "$label reaches APCA Lc >= 60 for all Shiki token colors on canvas and diff backgrounds",
+    "$label reaches APCA Lc >= 60 for all Shiki token colors on canvas, diff line, and diff span backgrounds",
     async (scheme) => {
       const backgrounds = resolveSchemeDiffBackgrounds(scheme);
-      expect(backgrounds).toHaveLength(5);
+      expect(backgrounds).toHaveLength(9);
 
       const themeMod = await bundledThemes[scheme.shikiTheme as BundledTheme]();
       const theme = themeMod.default;
@@ -102,6 +124,43 @@ describe("syntaxContrast (APCA)", () => {
             darkApcaLc(effective, bg),
             `${scheme.id}: ${rawColor} -> ${adjusted}`,
           ).toBeGreaterThanOrEqual(MIN_DARK_SYNTAX_APCA_LC);
+        }
+      }
+    },
+  );
+
+  it.each(LIGHT_SCHEMES)(
+    "$label reaches APCA Lc >= 60 for all Shiki token colors on canvas, diff line, and diff span backgrounds",
+    async (scheme) => {
+      const backgrounds = resolveSchemeDiffBackgrounds(scheme);
+      expect(backgrounds).toHaveLength(9);
+
+      const themeMod = await bundledThemes[scheme.shikiTheme as BundledTheme]();
+      const theme = themeMod.default;
+      const rawColors = new Set<string>();
+      const editorFg = theme.colors?.["editor.foreground"];
+      if (typeof editorFg === "string" && editorFg.startsWith("#")) {
+        rawColors.add(editorFg);
+      }
+      for (const rule of theme.tokenColors ?? []) {
+        const fg = rule.settings?.foreground;
+        if (typeof fg === "string" && fg.startsWith("#")) {
+          rawColors.add(fg);
+        }
+      }
+      expect(rawColors.size).toBeGreaterThan(0);
+
+      for (const rawColor of rawColors) {
+        const adjusted = adjustSyntaxTokenColor(scheme.shikiTheme, rawColor);
+        expect(adjusted).toBeDefined();
+        const parsed = parseHexColor(adjusted!);
+        expect(parsed).not.toBeNull();
+        for (const bg of backgrounds) {
+          const effective = compositeOver(parsed!, bg);
+          expect(
+            lightApcaLc(effective, bg),
+            `${scheme.id}: ${rawColor} -> ${adjusted}`,
+          ).toBeGreaterThanOrEqual(MIN_LIGHT_SYNTAX_APCA_LC);
         }
       }
     },

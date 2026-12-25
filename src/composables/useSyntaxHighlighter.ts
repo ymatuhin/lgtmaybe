@@ -19,6 +19,7 @@ export interface RenderedSegment {
   text: string;
   color: string | null;
   operation: DiffSpanOperation | null;
+  searchMatch?: boolean;
 }
 
 const SUPPORTED_SHIKI_LANGS = new Set([
@@ -160,9 +161,29 @@ export function resolveLineTokens(
   return fallbackTokens;
 }
 
+export interface HighlightOptions {
+  signal?: AbortSignal;
+  priority?: "high" | "normal";
+}
+
+const MAX_CONCURRENT_WORKER_REQUESTS = 2;
+
+interface QueuedHighlightJob {
+  lines: string[];
+  language: string;
+  shikiTheme: string;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  resolve: (tokens: ThemedToken[][] | null) => void;
+  reject: (err: unknown) => void;
+}
+
 let workerInstance: Worker | null = null;
 let workerDisabled = false;
 let nextWorkerRequestId = 1;
+let inFlightWorkerRequests = 0;
+const highPriorityQueue: QueuedHighlightJob[] = [];
+const normalPriorityQueue: QueuedHighlightJob[] = [];
 const pendingWorkerRequests = new Map<
   number,
   { resolve: (tokens: ThemedToken[][]) => void; reject: (err: unknown) => void }
@@ -193,10 +214,13 @@ function getWorker(): Worker | null {
         workerDisabled = true;
         worker.terminate();
         workerInstance = null;
-        for (const pending of pendingWorkerRequests.values()) {
-          pending.reject(err);
-        }
+        const pending = Array.from(pendingWorkerRequests.values());
         pendingWorkerRequests.clear();
+        inFlightWorkerRequests = 0;
+        for (const entry of pending) {
+          entry.reject(err);
+        }
+        drainWorkerQueue();
       };
       workerInstance = worker;
     } catch {
@@ -205,6 +229,92 @@ function getWorker(): Worker | null {
     }
   }
   return workerInstance;
+}
+
+function drainWorkerQueue() {
+  while (inFlightWorkerRequests < MAX_CONCURRENT_WORKER_REQUESTS) {
+    const job = highPriorityQueue.shift() ?? normalPriorityQueue.shift();
+    if (!job) return;
+
+    if (job.onAbort && job.signal) {
+      job.signal.removeEventListener("abort", job.onAbort);
+      job.onAbort = undefined;
+    }
+    if (job.signal?.aborted) {
+      job.resolve(null);
+      continue;
+    }
+
+    const worker = getWorker();
+    if (!worker) {
+      job.resolve(null);
+      continue;
+    }
+
+    const id = nextWorkerRequestId++;
+    const request: HighlightRequest = {
+      id,
+      lines: job.lines,
+      language: job.language,
+      shikiTheme: job.shikiTheme,
+    };
+    inFlightWorkerRequests++;
+    pendingWorkerRequests.set(id, {
+      resolve: (tokens) => {
+        inFlightWorkerRequests = Math.max(0, inFlightWorkerRequests - 1);
+        job.resolve(tokens);
+        drainWorkerQueue();
+      },
+      reject: (err) => {
+        inFlightWorkerRequests = Math.max(0, inFlightWorkerRequests - 1);
+        job.reject(err);
+        drainWorkerQueue();
+      },
+    });
+    worker.postMessage(request);
+  }
+}
+
+function enqueueWorkerHighlight(
+  lines: string[],
+  language: string,
+  shikiTheme: string,
+  options?: HighlightOptions,
+): Promise<ThemedToken[][] | null> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return Promise.resolve(null);
+  }
+  const queue =
+    options?.priority === "high" ? highPriorityQueue : normalPriorityQueue;
+
+  return new Promise<ThemedToken[][] | null>((resolve, reject) => {
+    const job: QueuedHighlightJob = {
+      lines,
+      language,
+      shikiTheme,
+      signal,
+      resolve,
+      reject,
+    };
+
+    if (signal) {
+      const onAbort = () => {
+        signal.removeEventListener("abort", onAbort);
+        job.onAbort = undefined;
+        const idx = queue.indexOf(job);
+        if (idx !== -1) {
+          queue.splice(idx, 1);
+          resolve(null);
+        }
+      };
+      job.onAbort = onAbort;
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    queue.push(job);
+    drainWorkerQueue();
+  });
 }
 
 function setCachedTokens(key: string, tokens: ThemedToken[][]) {
@@ -230,25 +340,12 @@ function setCachedTokens(key: string, tokens: ThemedToken[][]) {
   }
 }
 
-function highlightInWorker(
-  worker: Worker,
-  lines: string[],
-  language: string,
-  shikiTheme: string,
-): Promise<ThemedToken[][]> {
-  const id = nextWorkerRequestId++;
-  const request: HighlightRequest = { id, lines, language, shikiTheme };
-  return new Promise<ThemedToken[][]>((resolve, reject) => {
-    pendingWorkerRequests.set(id, { resolve, reject });
-    worker.postMessage(request);
-  });
-}
-
 export async function highlightLines(
   cacheKey: string,
   lines: string[],
   language: string,
   shikiTheme: string,
+  options?: HighlightOptions,
 ): Promise<ThemedToken[][]> {
   if (lines.length === 0 || !SUPPORTED_SHIKI_LANGS.has(language)) {
     return lines.map((text) => [{ content: text, offset: 0 }]);
@@ -262,17 +359,79 @@ export async function highlightLines(
     return cached;
   }
 
+  if (options?.signal?.aborted) {
+    return lines.map((text) => [{ content: text, offset: 0 }]);
+  }
+
   try {
     const worker = getWorker();
     if (!worker) {
       return lines.map((text) => [{ content: text, offset: 0 }]);
     }
-    const tokens = await highlightInWorker(worker, lines, language, shikiTheme);
+    const tokens = await enqueueWorkerHighlight(lines, language, shikiTheme, options);
+    if (!tokens) {
+      return lines.map((text) => [{ content: text, offset: 0 }]);
+    }
     setCachedTokens(fullKey, tokens);
     return tokens;
   } catch {
     return lines.map((text) => [{ content: text, offset: 0 }]);
   }
+}
+
+/**
+ * Drops whole-line insert/delete spans on purely added/deleted lines where the
+ * line background already indicates the change, while keeping partial word-diff
+ * spans on replaced lines and all update/move spans.
+ */
+export function filterRedundantWholeLineSpans(
+  line: Pick<DiffLine, "kind" | "text" | "spans">,
+): DiffSpan[] {
+  const expectedOp: DiffSpanOperation | null =
+    line.kind === "added"
+      ? "insert"
+      : line.kind === "deleted"
+        ? "delete"
+        : null;
+  if (!expectedOp || line.spans.length === 0) {
+    return line.spans;
+  }
+  if (!line.spans.every((span) => span.operation === expectedOp)) {
+    return line.spans;
+  }
+
+  const text = line.text;
+  let firstNonWs = 0;
+  while (firstNonWs < text.length && /\s/.test(text[firstNonWs])) {
+    firstNonWs++;
+  }
+  let lastNonWs = text.length;
+  while (lastNonWs > firstNonWs && /\s/.test(text[lastNonWs - 1])) {
+    lastNonWs--;
+  }
+  if (firstNonWs >= lastNonWs) {
+    return [];
+  }
+
+  const sorted = [...line.spans].sort(
+    (a, b) => a.startCol - b.startCol || a.endCol - b.endCol,
+  );
+  let spanIdx = 0;
+  let coveredEnd = -1;
+  for (let i = firstNonWs; i < lastNonWs; i++) {
+    if (/\s/.test(text[i])) continue;
+    while (spanIdx < sorted.length && sorted[spanIdx].startCol <= i) {
+      if (sorted[spanIdx].endCol > coveredEnd) {
+        coveredEnd = sorted[spanIdx].endCol;
+      }
+      spanIdx++;
+    }
+    if (i >= coveredEnd) {
+      return line.spans;
+    }
+  }
+
+  return [];
 }
 
 /**
@@ -283,6 +442,7 @@ export function mergeSyntaxAndDiffSpans(
   text: string,
   syntaxTokens: ThemedToken[] | undefined,
   diffSpans: DiffSpan[],
+  searchMatch?: { startCol: number; endCol: number } | null,
 ): RenderedSegment[] {
   if (text.length === 0) {
     return [{ text: "", color: null, operation: null }];
@@ -309,7 +469,15 @@ export function mergeSyntaxAndDiffSpans(
     baseTokens.push({ start: 0, end: text.length, color: null });
   }
 
-  if (diffSpans.length === 0) {
+  const matchStart = searchMatch
+    ? Math.max(0, Math.min(searchMatch.startCol, text.length))
+    : 0;
+  const matchEnd = searchMatch
+    ? Math.max(matchStart, Math.min(searchMatch.endCol, text.length))
+    : 0;
+  const hasSearchMatch = matchEnd > matchStart;
+
+  if (diffSpans.length === 0 && !hasSearchMatch) {
     return baseTokens.map((t) => ({
       text: text.slice(t.start, t.end),
       color: t.color,
@@ -326,7 +494,7 @@ export function mergeSyntaxAndDiffSpans(
     .filter((span) => span.end > span.start)
     .sort((a, b) => a.start - b.start || a.end - b.end);
 
-  if (normalizedSpans.length === 0) {
+  if (normalizedSpans.length === 0 && !hasSearchMatch) {
     return baseTokens.map((t) => ({
       text: text.slice(t.start, t.end),
       color: t.color,
@@ -342,6 +510,10 @@ export function mergeSyntaxAndDiffSpans(
   for (const span of normalizedSpans) {
     points.add(span.start);
     points.add(span.end);
+  }
+  if (hasSearchMatch) {
+    points.add(matchStart);
+    points.add(matchEnd);
   }
 
   const sorted = Array.from(points).sort((a, b) => a - b);
@@ -376,11 +548,13 @@ export function mergeSyntaxAndDiffSpans(
       end <= normalizedSpans[spanIdx].end
         ? normalizedSpans[spanIdx]
         : undefined;
+    const isMatch = hasSearchMatch && start >= matchStart && end <= matchEnd;
 
     segments.push({
       text: text.slice(start, end),
       color: tok?.color ?? null,
       operation: span?.operation ?? null,
+      ...(isMatch ? { searchMatch: true } : {}),
     });
   }
 

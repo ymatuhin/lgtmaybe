@@ -1,7 +1,9 @@
+export type UncommittedScope = "all" | "staged" | "worktree";
+
 export type CompareSource =
-  | { kind: "uncommitted" }
+  | { kind: "uncommitted"; scope?: UncommittedScope }
   | { kind: "commit"; sha: string }
-  | { kind: "range"; base: string; head: string };
+  | { kind: "range"; base: string; head: string; mergeBase?: boolean };
 
 export interface WorktreeInfo {
   path: string;
@@ -30,6 +32,7 @@ export interface CommitEntry {
   sha: string;
   shortSha: string;
   summary: string;
+  body?: string;
   author: string;
   relativeDate: string;
   timestamp: number;
@@ -214,6 +217,7 @@ export interface ImageSideInfo {
   width: number | null;
   height: number | null;
   sizeBytes: number;
+  isTooLarge?: boolean;
 }
 
 export interface ImageDiffDetail {
@@ -274,6 +278,9 @@ export interface EntryAstSummaryUpdate {
   changeBadge?: ChangeBadge | null;
   mechanical: MechanicalSummary | null;
   changedDefinitions: ChangedDefinitionSummary[];
+  autoAccepted?: boolean;
+  autoAcceptRuleId?: string | null;
+  autoAcceptRuleName?: string | null;
 }
 
 export interface DiffSummariesEnrichedPayload {

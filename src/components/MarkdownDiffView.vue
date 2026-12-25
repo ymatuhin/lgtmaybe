@@ -19,10 +19,6 @@ const props = defineProps<{
   shikiTheme?: string;
 }>();
 
-const emit = defineEmits<{
-  changePreviewMode: [mode: MarkdownPreviewMode];
-}>();
-
 const { locale, m } = useI18n();
 const beforeText = ref<string | null>(null);
 const afterText = ref<string | null>(null);
@@ -180,25 +176,6 @@ watch(
 
 <template>
   <div class="md-preview">
-    <div v-if="hasBothSides" class="md-controls">
-      <div role="group" :aria-label="m.markdownDiff.modeAria" class="segmented">
-        <button
-          type="button"
-          :aria-pressed="effectivePreviewMode === 'after'"
-          @click="emit('changePreviewMode', 'after')"
-        >
-          {{ m.markdownDiff.after }}
-        </button>
-        <button
-          type="button"
-          :aria-pressed="effectivePreviewMode === 'split'"
-          @click="emit('changePreviewMode', 'split')"
-        >
-          {{ m.markdownDiff.beforeAfter }}
-        </button>
-      </div>
-    </div>
-
     <div v-if="isLoading" class="md-status">
       <span class="spinner spinner-sm" aria-hidden="true" />
       <span>{{ m.markdownDiff.preparingPreview }}</span>
@@ -233,14 +210,6 @@ watch(
 .md-preview {
   display: flex;
   flex-direction: column;
-}
-
-.md-controls {
-  display: flex;
-  align-items: center;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
 }
 
 .md-status {

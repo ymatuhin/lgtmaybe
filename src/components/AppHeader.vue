@@ -10,6 +10,7 @@ import type {
   CompareSource,
   GitRefEntry,
   RepoContext,
+  UncommittedScope,
   WorktreeInfo,
 } from "../types/ipc";
 
@@ -38,6 +39,7 @@ const emit = defineEmits<{
 const { m } = useI18n();
 const selectedBaseRef = ref("main");
 const selectedHeadRef = ref("HEAD");
+const useMergeBase = ref(false);
 
 const otherWorktrees = computed(() =>
   (props.repoContext?.worktrees ?? []).filter(
@@ -78,6 +80,7 @@ watch(
     if (src.kind === "range") {
       selectedBaseRef.value = src.base;
       selectedHeadRef.value = src.head;
+      useMergeBase.value = Boolean(src.mergeBase);
     }
   },
   { immediate: true },
@@ -107,6 +110,21 @@ const selectedCommitSha = computed(() =>
   props.compareSource.kind === "commit" ? props.compareSource.sha : "",
 );
 
+const uncommittedScope = computed<UncommittedScope>(() =>
+  props.compareSource.kind === "uncommitted"
+    ? (props.compareSource.scope ?? "all")
+    : "all",
+);
+
+function selectUncommittedScope(scope: UncommittedScope) {
+  if (scope === uncommittedScope.value) return;
+  if (scope === "all") {
+    emit("changeSource", { kind: "uncommitted" });
+    return;
+  }
+  emit("changeSource", { kind: "uncommitted", scope });
+}
+
 function switchMode(kind: CompareSource["kind"]) {
   if (kind === "uncommitted") {
     emit("changeSource", { kind: "uncommitted" });
@@ -122,6 +140,7 @@ function switchMode(kind: CompareSource["kind"]) {
   if (kind === "range") {
     selectedBaseRef.value = pickDefaultBaseRef(props.refs);
     selectedHeadRef.value = "HEAD";
+    useMergeBase.value = false;
     emit("changeSource", {
       kind: "range",
       base: selectedBaseRef.value,
@@ -129,6 +148,32 @@ function switchMode(kind: CompareSource["kind"]) {
     });
   }
 }
+
+const selectedCommitIndex = computed(() =>
+  props.commits.findIndex((c) => c.sha === selectedCommitSha.value),
+);
+
+const selectedCommit = computed(() =>
+  selectedCommitIndex.value >= 0
+    ? (props.commits[selectedCommitIndex.value] ?? null)
+    : null,
+);
+
+const prevCommit = computed(() =>
+  selectedCommitIndex.value >= 0
+    ? (props.commits[selectedCommitIndex.value + 1] ?? null)
+    : null,
+);
+
+const nextCommit = computed(() =>
+  selectedCommitIndex.value > 0
+    ? (props.commits[selectedCommitIndex.value - 1] ?? null)
+    : null,
+);
+
+const selectedCommitBody = computed(() =>
+  modeKind.value === "commit" ? (selectedCommit.value?.body?.trim() ?? "") : "",
+);
 
 const commitItems = computed(() => props.commits.map(commit => ({
   label: `${commit.shortSha} · ${commit.summary}`,
@@ -141,25 +186,74 @@ const commitLabel = computed(() =>
   commitItems.value.find(item => item.current)?.label ?? selectedCommitSha.value,
 );
 
-// Текущее значение может отсутствовать в списке веток (например, SHA из сессии),
-// поэтому добавляем его отдельной опцией, чтобы select его показал.
-const refNames = computed(() =>
-  Array.from(new Set(["HEAD", ...props.refs.map((r) => r.name)])),
-);
-
-function refOptions(current: string): string[] {
-  return refNames.value.includes(current)
-    ? refNames.value
-    : [current, ...refNames.value];
-}
-
 function applyRange() {
   emit("changeSource", {
     kind: "range",
     base: selectedBaseRef.value,
     head: selectedHeadRef.value,
+    ...(useMergeBase.value ? { mergeBase: true } : {}),
   });
 }
+
+function swapRangeRefs() {
+  if (selectedBaseRef.value === selectedHeadRef.value) return;
+  const nextBase = selectedHeadRef.value;
+  selectedHeadRef.value = selectedBaseRef.value;
+  selectedBaseRef.value = nextBase;
+  applyRange();
+}
+
+function setRangeMergeBase(enabled: boolean) {
+  if (useMergeBase.value === enabled) return;
+  useMergeBase.value = enabled;
+  applyRange();
+}
+
+function makeRangeRefItems(current: string, onSelect: (name: string) => void) {
+  const repo = props.repoContext;
+  const headItem = {
+    label: "HEAD",
+    detail: [repo?.currentBranch, repo?.headSha?.slice(0, 7)].filter(Boolean).join(" · ") || undefined,
+    current: current === "HEAD",
+    select: () => onSelect("HEAD"),
+  };
+  const groupedRefs = [
+    ...localBranches.value,
+    ...props.refs.filter((r) => r.kind === "tag"),
+    ...props.refs.filter((r) => r.kind === "remote"),
+  ];
+  const refItems = groupedRefs.map((ref) => ({
+    label: ref.name,
+    group:
+      ref.kind === "branch"
+        ? m.value.header.localBranchesGroup
+        : ref.kind === "tag"
+          ? m.value.header.tagsGroup
+          : m.value.header.remoteBranchesGroup,
+    detail: [ref.author, ref.date, ref.subject].filter(Boolean).join(" · ") || ref.sha,
+    current: ref.name === current,
+    select: () => onSelect(ref.name),
+  }));
+  const items = [headItem, ...refItems];
+  if (current && !items.some((item) => item.label === current)) {
+    return [{ label: current, current: true }, ...items];
+  }
+  return items;
+}
+
+const baseRefItems = computed(() =>
+  makeRangeRefItems(selectedBaseRef.value, (name) => {
+    selectedBaseRef.value = name;
+    applyRange();
+  }),
+);
+
+const headRefItems = computed(() =>
+  makeRangeRefItems(selectedHeadRef.value, (name) => {
+    selectedHeadRef.value = name;
+    applyRange();
+  }),
+);
 
 const mainPath = computed(() => props.repoContext?.worktrees[0]?.path ?? props.repoContext?.rootPath ?? "");
 
@@ -187,6 +281,8 @@ const treeItems = computed(() => {
   }));
 });
 
+const hasMultipleWorktrees = computed(() => treeItems.value.length > 1);
+
 const branchItems = computed(() => {
   const repo = props.repoContext!;
   const items = [...localBranches.value, ...remoteOnlyBranches.value].map(ref => {
@@ -207,6 +303,7 @@ const branchItems = computed(() => {
 </script>
 
 <template>
+  <div class="header-wrap">
   <header
     class="app-header"
     data-tauri-drag-region="deep"
@@ -237,6 +334,7 @@ const branchItems = computed(() => {
           </template>
         </HeaderPicker>
         <HeaderPicker
+          v-if="hasMultipleWorktrees"
           :label="m.header.worktree"
           :value="repoContext.rootPath === mainPath ? m.header.mainTree : repoContext.displayName"
           :placeholder="m.header.searchTrees"
@@ -286,46 +384,142 @@ const branchItems = computed(() => {
         </button>
       </div>
 
-      <HeaderPicker
-        v-if="modeKind === 'commit'"
-        class="commit-select"
-        :label="m.header.selectCommitAria"
-        :value="commitLabel"
-        :placeholder="m.header.searchCommits"
-        :items="commitItems"
-        :disabled="Boolean(loadingLabel)"
+      <div
+        v-if="modeKind === 'uncommitted'"
+        role="group"
+        :aria-label="m.header.uncommittedScopeAria"
+        class="segmented uncommitted-scope"
       >
-        <AppIcon name="commit" small />
-      </HeaderPicker>
+        <button
+          type="button"
+          :aria-pressed="uncommittedScope === 'all'"
+          :disabled="Boolean(loadingLabel)"
+          @click="selectUncommittedScope('all')"
+        >
+          {{ m.header.uncommittedAll }}
+        </button>
+        <button
+          type="button"
+          :aria-pressed="uncommittedScope === 'staged'"
+          :disabled="Boolean(loadingLabel)"
+          @click="selectUncommittedScope('staged')"
+        >
+          {{ m.header.uncommittedStaged }}
+        </button>
+        <button
+          type="button"
+          :aria-pressed="uncommittedScope === 'worktree'"
+          :disabled="Boolean(loadingLabel)"
+          @click="selectUncommittedScope('worktree')"
+        >
+          {{ m.header.uncommittedWorktree }}
+        </button>
+      </div>
+
+      <div v-if="modeKind === 'commit'" class="commit-nav">
+        <button
+          type="button"
+          class="icon-btn commit-step-btn"
+          :aria-label="m.header.prevCommit"
+          :title="
+            prevCommit
+              ? `${m.header.prevCommit}: ${prevCommit.shortSha} · ${prevCommit.summary}`
+              : m.header.prevCommit
+          "
+          :disabled="Boolean(loadingLabel) || !prevCommit"
+          @click="prevCommit && emit('changeSource', { kind: 'commit', sha: prevCommit.sha })"
+        >
+          <AppIcon name="arrowLeft" small />
+        </button>
+        <HeaderPicker
+          class="commit-select"
+          :label="m.header.selectCommitAria"
+          :value="commitLabel"
+          :placeholder="m.header.searchCommits"
+          :items="commitItems"
+          :disabled="Boolean(loadingLabel)"
+        >
+          <AppIcon name="commit" small />
+        </HeaderPicker>
+        <button
+          type="button"
+          class="icon-btn commit-step-btn"
+          :aria-label="m.header.nextCommit"
+          :title="
+            nextCommit
+              ? `${m.header.nextCommit}: ${nextCommit.shortSha} · ${nextCommit.summary}`
+              : m.header.nextCommit
+          "
+          :disabled="Boolean(loadingLabel) || !nextCommit"
+          @click="nextCommit && emit('changeSource', { kind: 'commit', sha: nextCommit.sha })"
+        >
+          <AppIcon name="arrowRight" small />
+        </button>
+      </div>
 
       <div v-if="modeKind === 'range'" class="range-form">
-        <label class="range-field">
+        <span class="range-field">
           <span class="range-label">{{ m.header.base }}</span>
-          <select
-            v-model="selectedBaseRef"
-            class="header-select range-select"
+          <HeaderPicker
+            class="range-picker"
+            :label="m.header.base"
+            :value="selectedBaseRef"
+            :placeholder="m.header.searchRefs"
+            :items="baseRefItems"
             :disabled="Boolean(loadingLabel)"
-            @change="applyRange"
           >
-            <option v-for="name in refOptions(selectedBaseRef)" :key="name">
-              {{ name }}
-            </option>
-          </select>
-        </label>
-        <span class="range-sep" aria-hidden="true">→</span>
-        <label class="range-field" :title="m.header.headTooltip">
+            <AppIcon name="branch" small />
+          </HeaderPicker>
+        </span>
+        <button
+          type="button"
+          class="icon-btn range-swap-btn"
+          :aria-label="m.header.swapRefs"
+          :title="m.header.swapRefs"
+          :disabled="Boolean(loadingLabel) || selectedBaseRef === selectedHeadRef"
+          @click="swapRangeRefs"
+        >
+          <AppIcon name="swap" small />
+        </button>
+        <span class="range-field" :title="m.header.headTooltip">
           <span class="range-label">{{ m.header.compareWith }}</span>
-          <select
-            v-model="selectedHeadRef"
-            class="header-select range-select"
+          <HeaderPicker
+            class="range-picker range-picker-head"
+            :label="m.header.compareWith"
+            :value="selectedHeadRef"
+            :placeholder="m.header.searchRefs"
+            :items="headRefItems"
             :disabled="Boolean(loadingLabel)"
-            @change="applyRange"
           >
-            <option v-for="name in refOptions(selectedHeadRef)" :key="name">
-              {{ name }}
-            </option>
-          </select>
-        </label>
+            <AppIcon name="branch" small />
+          </HeaderPicker>
+        </span>
+        <div
+          role="group"
+          :aria-label="m.header.rangeModeAria"
+          class="segmented range-mode-toggle"
+        >
+          <button
+            type="button"
+            class="mono"
+            :aria-pressed="!useMergeBase"
+            :title="m.header.rangeDirectTitle"
+            :disabled="Boolean(loadingLabel)"
+            @click="setRangeMergeBase(false)"
+          >
+            ..
+          </button>
+          <button
+            type="button"
+            class="mono"
+            :aria-pressed="useMergeBase"
+            :title="m.header.rangeMergeBaseTitle"
+            :disabled="Boolean(loadingLabel)"
+            @click="setRangeMergeBase(true)"
+          >
+            ...
+          </button>
+        </div>
       </div>
     </div>
 
@@ -363,9 +557,22 @@ const branchItems = computed(() => {
       </button>
     </div>
   </header>
+  <div
+    v-if="repoContext && selectedCommitBody"
+    class="commit-body-bar"
+    role="region"
+    :aria-label="m.header.commitBodyAria"
+  >
+    <pre class="commit-body-text">{{ selectedCommitBody }}</pre>
+  </div>
+  </div>
 </template>
 
 <style scoped>
+.header-wrap {
+  flex-shrink: 0;
+}
+
 .app-header {
   min-height: var(--header-height);
   display: flex;
@@ -392,21 +599,14 @@ const branchItems = computed(() => {
   margin-left: auto;
 }
 
-.header-select {
-  height: 28px;
-  padding: 2px 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  max-width: 240px;
-}
-
 .header-center .commit-select {
   display: flex;
   align-self: stretch;
   max-width: 300px;
 }
 
-.commit-select :deep(.menu) {
+.commit-select :deep(.menu),
+.range-picker-head :deep(.menu) {
   left: auto;
   right: 0;
 }
@@ -436,14 +636,40 @@ const branchItems = computed(() => {
   color: var(--text-muted);
 }
 
-.range-select {
-  max-width: 180px;
-  font-family: var(--font-code);
-  font-size: 12px;
+.range-swap-btn,
+.commit-step-btn {
+  height: 24px;
+  width: 24px;
+  padding: 0;
+  justify-content: center;
 }
 
-.range-sep {
-  color: var(--text-muted);
+.range-mode-toggle button {
+  padding-inline: 6px;
+}
+
+.commit-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.commit-body-bar {
+  padding: 6px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.commit-body-text {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .header-left > button,

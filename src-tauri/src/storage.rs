@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -7,6 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::models::{AppSettings, RecentRepo, ReviewSession};
+
+const MAX_SNAPSHOT_FILE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_SNAPSHOTS_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_SNAPSHOT_AGE_SECS: u64 = 30 * 24 * 3600;
+const SNAPSHOT_GC_GRACE_SECS: u64 = 60;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -255,6 +261,10 @@ impl Storage {
         })
     }
 
+    fn is_valid_snapshot_hash(content_hash: &str) -> bool {
+        !content_hash.is_empty() && content_hash.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
     fn snapshot_path(&self, content_hash: &str) -> PathBuf {
         self.base_dir
             .join("snapshots")
@@ -262,6 +272,12 @@ impl Storage {
     }
 
     pub fn save_snapshot(&self, content_hash: &str, bytes: &[u8]) -> Result<(), String> {
+        if !Self::is_valid_snapshot_hash(content_hash) {
+            return Err("Invalid snapshot hash".to_string());
+        }
+        if bytes.len() > MAX_SNAPSHOT_FILE_BYTES {
+            return Ok(());
+        }
         let path = self.snapshot_path(content_hash);
         if path.exists() {
             return Ok(());
@@ -270,7 +286,123 @@ impl Storage {
     }
 
     pub fn load_snapshot(&self, content_hash: &str) -> Option<Vec<u8>> {
+        if !Self::is_valid_snapshot_hash(content_hash) {
+            return None;
+        }
         fs::read(self.snapshot_path(content_hash)).ok()
+    }
+
+    pub fn gc_snapshots(&self) {
+        self.gc_snapshots_with_limits(
+            MAX_SNAPSHOTS_TOTAL_BYTES,
+            MAX_SNAPSHOT_AGE_SECS,
+            SNAPSHOT_GC_GRACE_SECS,
+            now_unix_secs(),
+        );
+    }
+
+    fn gc_snapshots_with_limits(
+        &self,
+        max_total_bytes: u64,
+        max_age_secs: u64,
+        grace_secs: u64,
+        now_secs: u64,
+    ) {
+        let snapshots_dir = self.base_dir.join("snapshots");
+        let Ok(entries) = fs::read_dir(&snapshots_dir) else {
+            return;
+        };
+
+        let mut referenced = HashSet::new();
+        let sessions_dir = self.base_dir.join("sessions");
+        if let Ok(repo_dirs) = fs::read_dir(&sessions_dir) {
+            for repo_entry in repo_dirs.flatten() {
+                let Ok(session_files) = fs::read_dir(repo_entry.path()) else {
+                    continue;
+                };
+                for session_entry in session_files.flatten() {
+                    let path = session_entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Ok(raw) = fs::read_to_string(&path)
+                        && let Ok(session) = serde_json::from_str::<ReviewSession>(&raw)
+                    {
+                        for rec in session.reviewed_files.values() {
+                            referenced.insert(rec.content_hash.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        struct SnapshotMeta {
+            path: PathBuf,
+            size: u64,
+            mtime_secs: u64,
+            is_referenced: bool,
+        }
+
+        let mut remaining: Vec<SnapshotMeta> = Vec::new();
+        let mut protected_bytes: u64 = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("blob") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let hash = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let is_referenced = referenced.contains(hash);
+            let mtime_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let age_secs = now_secs.saturating_sub(mtime_secs);
+
+            if age_secs < grace_secs {
+                protected_bytes = protected_bytes.saturating_add(meta.len());
+                continue;
+            }
+
+            if !is_referenced && age_secs > max_age_secs {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+
+            remaining.push(SnapshotMeta {
+                path,
+                size: meta.len(),
+                mtime_secs,
+                is_referenced,
+            });
+        }
+
+        let mut total_bytes: u64 = protected_bytes
+            .saturating_add(remaining.iter().map(|s| s.size).sum::<u64>());
+        if total_bytes <= max_total_bytes {
+            return;
+        }
+
+        // Evict unreferenced oldest first, then referenced oldest if still over budget.
+        remaining.sort_by_key(|s| (s.is_referenced, s.mtime_secs));
+        for item in remaining {
+            if total_bytes <= max_total_bytes {
+                break;
+            }
+            if fs::remove_file(&item.path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(item.size);
+            }
+        }
     }
 }
 
@@ -625,5 +757,61 @@ mod tests {
         assert_eq!(reloaded.font_size_px, 16);
         assert_eq!(reloaded.recent_repos.len(), 2);
         assert_eq!(reloaded.recent_repos[0].name, "repo-b");
+    }
+
+    #[test]
+    fn skips_oversized_snapshots_and_gc_evicts_expired_and_over_cap() {
+        let tmp = TempDir::new().unwrap();
+        let storage = Storage::new(tmp.path().to_path_buf()).unwrap();
+
+        // Oversized snapshot (> MAX_SNAPSHOT_FILE_BYTES) is skipped silently
+        let oversized = vec![b'x'; MAX_SNAPSHOT_FILE_BYTES + 1];
+        let oversized_hash = sha256_hex(&oversized);
+        storage.save_snapshot(&oversized_hash, &oversized).unwrap();
+        assert!(storage.load_snapshot(&oversized_hash).is_none());
+
+        // Create 3 snapshots: one referenced, two unreferenced
+        let h_ref = sha256_hex(b"referenced-blob-data");
+        let h_unref_1 = sha256_hex(b"unreferenced-blob-one");
+        let h_unref_2 = sha256_hex(b"unreferenced-blob-two");
+        storage.save_snapshot(&h_ref, &[b'a'; 100]).unwrap();
+        storage.save_snapshot(&h_unref_1, &[b'b'; 100]).unwrap();
+        storage.save_snapshot(&h_unref_2, &[b'c'; 100]).unwrap();
+
+        let mut session = storage.load_session("/repo/gc", "uncommitted:abc");
+        session.reviewed_files.insert(
+            "src/a.ts".into(),
+            ReviewedFileRecord {
+                content_hash: h_ref.clone(),
+                reviewed_at: 100,
+                auto_accepted: false,
+            },
+        );
+        storage
+            .save_session("/repo/gc", "uncommitted:abc", &session)
+            .unwrap();
+
+        // Cap at 150 bytes with large max_age and grace=0: should evict unreferenced first and keep referenced
+        let now = now_unix_secs();
+        storage.gc_snapshots_with_limits(150, 3600, 0, now);
+        assert!(storage.load_snapshot(&h_ref).is_some());
+        let unref_remaining = usize::from(storage.load_snapshot(&h_unref_1).is_some())
+            + usize::from(storage.load_snapshot(&h_unref_2).is_some());
+        assert_eq!(unref_remaining, 0);
+
+        // Age expiry deletes unreferenced expired snapshots, preserves referenced ones
+        storage.save_snapshot(&h_unref_1, &[b'b'; 50]).unwrap();
+        storage.gc_snapshots_with_limits(10_000, 10, 0, now + 100);
+        assert!(storage.load_snapshot(&h_ref).is_some());
+        assert!(storage.load_snapshot(&h_unref_1).is_none());
+
+        // Grace window protects freshly written unreferenced snapshots from immediate over-cap eviction
+        storage.save_snapshot(&h_unref_2, &[b'c'; 100]).unwrap();
+        storage.gc_snapshots_with_limits(50, 0, SNAPSHOT_GC_GRACE_SECS, now);
+        assert!(storage.load_snapshot(&h_unref_2).is_some());
+
+        // Invalid hashes are rejected
+        assert!(storage.save_snapshot("../escape", b"data").is_err());
+        assert!(storage.load_snapshot("../escape").is_none());
     }
 }

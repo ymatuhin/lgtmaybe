@@ -148,4 +148,39 @@ describe("useKeyboardNavigation", () => {
     app.unmount();
     container.remove();
   });
+
+  it("ignores keydown events already handled with preventDefault", () => {
+    const actions = createActions();
+    const Host = defineComponent({
+      setup() {
+        useKeyboardNavigation(actions);
+        return () => null;
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp(Host);
+    app.mount(container);
+
+    const downEvent = new KeyboardEvent("keydown", {
+      key: "ArrowDown",
+      cancelable: true,
+    });
+    downEvent.preventDefault();
+    window.dispatchEvent(downEvent);
+
+    const upEvent = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      cancelable: true,
+    });
+    upEvent.preventDefault();
+    window.dispatchEvent(upEvent);
+
+    expect(actions.nextFile).not.toHaveBeenCalled();
+    expect(actions.prevFile).not.toHaveBeenCalled();
+
+    app.unmount();
+    container.remove();
+  });
 });

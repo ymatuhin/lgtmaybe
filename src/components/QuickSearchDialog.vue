@@ -5,6 +5,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useModalDialog } from "../composables/useModalDialog";
 import { useI18n } from "../i18n";
 import type { DiffFileEntry } from "../types/ipc";
+import { fuzzyScore } from "../utils/fuzzyMatch";
 
 const props = defineProps<{
   open: boolean;
@@ -48,7 +49,7 @@ const query = ref("");
 const activeIndex = ref(0);
 
 const matches = computed<QuickMatchItem[]>(() => {
-  const q = query.value.trim().toLowerCase();
+  const q = query.value.trim();
   if (!q) {
     return props.entries.slice(0, 40).map((e) => ({
       kind: "file",
@@ -59,26 +60,55 @@ const matches = computed<QuickMatchItem[]>(() => {
     }));
   }
 
-  const fileMatches: QuickMatchItem[] = [];
-  const symbolMatches: QuickMatchItem[] = [];
+  const scored: Array<{
+    item: QuickMatchItem;
+    score: number;
+    kindRank: number;
+    order: number;
+  }> = [];
+  let order = 0;
 
   for (const e of props.entries) {
-    if (e.path.toLowerCase().includes(q) && fileMatches.length < 30) {
-      fileMatches.push({
-        kind: "file",
-        key: `file:${e.path}`,
-        path: e.path,
-        additions: e.additions,
-        deletions: e.deletions,
+    const fileScore = fuzzyScore(e.path, q);
+    if (fileScore != null) {
+      scored.push({
+        item: {
+          kind: "file",
+          key: `file:${e.path}`,
+          path: e.path,
+          additions: e.additions,
+          deletions: e.deletions,
+        },
+        score: fileScore,
+        kindRank: 0,
+        order: order++,
       });
     }
-    if (symbolMatches.length < 20) {
-      for (const def of e.changedDefinitions) {
-        if (
-          def.name.toLowerCase().includes(q) ||
-          def.qualifiedName.toLowerCase().includes(q)
-        ) {
-          symbolMatches.push({
+    const queryTokens = q.split(/\s+/).filter(Boolean);
+    for (const def of e.changedDefinitions) {
+      const nameScore = fuzzyScore(def.name, q);
+      const qualScore = fuzzyScore(def.qualifiedName, q);
+      let symScore =
+        nameScore != null && qualScore != null
+          ? Math.max(nameScore, qualScore)
+          : (nameScore ?? qualScore);
+      if (
+        symScore == null &&
+        queryTokens.length > 1 &&
+        queryTokens.some(
+          (tok) =>
+            fuzzyScore(def.name, tok) != null ||
+            fuzzyScore(def.qualifiedName, tok) != null,
+        )
+      ) {
+        const combined = fuzzyScore(`${def.qualifiedName || def.name} ${e.path}`, q);
+        if (combined != null) {
+          symScore = combined - 40;
+        }
+      }
+      if (symScore != null) {
+        scored.push({
+          item: {
             kind: "symbol",
             key: `sym:${e.path}:${def.qualifiedName}:${def.line ?? 0}`,
             path: e.path,
@@ -86,14 +116,20 @@ const matches = computed<QuickMatchItem[]>(() => {
             symbolKind: def.kind,
             line: def.line ?? null,
             side: def.side ?? "after",
-          });
-          if (symbolMatches.length >= 20) break;
-        }
+          },
+          score: symScore,
+          kindRank: 1,
+          order: order++,
+        });
       }
     }
   }
 
-  return [...fileMatches, ...symbolMatches].slice(0, 40);
+  scored.sort(
+    (a, b) =>
+      b.score - a.score || a.kindRank - b.kindRank || a.order - b.order,
+  );
+  return scored.slice(0, 40).map((entry) => entry.item);
 });
 
 watch(query, () => {

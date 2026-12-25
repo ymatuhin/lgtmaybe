@@ -184,17 +184,18 @@ function onTabListKeyDown(event: KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   height: 30px;
-  min-width: 130px;
+  min-width: 170px;
   max-width: 260px;
-  padding: 0 6px 0 0;
+  padding: 0 8px 0 0;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.4;
+  cursor: pointer;
   flex-shrink: 0;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
@@ -203,6 +204,7 @@ function onTabListKeyDown(event: KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   min-width: 0;
+  min-block-size: 0;
   flex: 1;
   height: 100%;
   padding: 0 4px 0 12px;
@@ -214,24 +216,28 @@ function onTabListKeyDown(event: KeyboardEvent) {
   cursor: pointer;
 }
 
-.tab-select-btn:hover {
+button.tab-select-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background: transparent;
 }
 
-.tab-select-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+button.tab-select-btn:focus-visible {
+  outline: none;
 }
 
-.tab-item:hover {
-  background: color-mix(in srgb, var(--bg-header) 65%, transparent);
-  color: var(--text-primary);
+.tab-item:has(> .tab-select-btn:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .tab-item.is-active {
   background: var(--bg-header);
   color: var(--text-primary);
   border-color: var(--border-subtle);
+}
+
+.tab-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .tab-label {
@@ -273,6 +279,7 @@ function onTabListKeyDown(event: KeyboardEvent) {
   justify-content: center;
   width: 20px;
   height: 20px;
+  min-block-size: 0;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
@@ -288,8 +295,8 @@ function onTabListKeyDown(event: KeyboardEvent) {
   opacity: 1;
 }
 
-.tab-close-btn:hover {
-  background: var(--bg-elevated);
+button.tab-close-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
   color: var(--text-primary);
 }
 

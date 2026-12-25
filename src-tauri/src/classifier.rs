@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use omnidiff::{DefinitionKind, Diff, Language, Operation, Preset, Side};
 use similar::{ChangeTag, TextDiff};
@@ -32,70 +33,233 @@ pub fn extract_changed_definitions(diff: &Diff) -> Vec<ChangedDefinitionSummary>
         .collect()
 }
 
-pub fn is_import_statement_line(line: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportLanguage {
+    JsLike,
+    Rust,
+    Python,
+    Go,
+    CCpp,
+    CSharp,
+    JavaKotlinScala,
+    SwiftDart,
+    Ruby,
+    Php,
+}
+
+fn import_language_for_path(path: &str) -> Option<ImportLanguage> {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => {
+            Some(ImportLanguage::JsLike)
+        }
+        "rs" => Some(ImportLanguage::Rust),
+        "py" => Some(ImportLanguage::Python),
+        "go" => Some(ImportLanguage::Go),
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" => Some(ImportLanguage::CCpp),
+        "cs" => Some(ImportLanguage::CSharp),
+        "java" | "kt" | "kts" | "scala" => Some(ImportLanguage::JavaKotlinScala),
+        "swift" | "dart" => Some(ImportLanguage::SwiftDart),
+        "rb" => Some(ImportLanguage::Ruby),
+        "php" => Some(ImportLanguage::Php),
+        _ => None,
+    }
+}
+
+fn is_import_statement_line_for_lang(lang: ImportLanguage, line: &str) -> bool {
     let t = line.trim();
     if t.is_empty() {
         return false;
     }
-    t.starts_with("import ")
-        || t.starts_with("import{")
-        || t.starts_with("import(")
-        || t.starts_with("export {")
-        || t.starts_with("export type {")
-        || t.starts_with("export * from ")
-        || t.starts_with("from ")
-        || t.starts_with("use ")
-        || t.starts_with("pub use ")
-        || t.starts_with("pub(crate) use ")
-        || t.starts_with("extern crate ")
-        || t.starts_with("#include ")
-        || t.starts_with("using ")
-        || t.starts_with("require ")
-        || t.starts_with("require_relative ")
-        || t.starts_with("package ")
+    match lang {
+        ImportLanguage::JsLike => {
+            t.starts_with("import ")
+                || t.starts_with("import{")
+                || t.starts_with("export {")
+                || t.starts_with("export type {")
+                || t.starts_with("export * from ")
+                || t.starts_with("export type * from ")
+        }
+        ImportLanguage::Python => {
+            t.starts_with("import ") || (t.starts_with("from ") && t.contains(" import "))
+        }
+        ImportLanguage::Rust => {
+            t.starts_with("use ")
+                || t.starts_with("pub use ")
+                || t.starts_with("pub(crate) use ")
+                || t.starts_with("pub(super) use ")
+                || t.starts_with("extern crate ")
+        }
+        ImportLanguage::Go => {
+            t.starts_with("import ") || t.starts_with("import (") || t.starts_with("package ")
+        }
+        ImportLanguage::CCpp => t.starts_with("#include "),
+        ImportLanguage::CSharp => {
+            if t.starts_with("await using ")
+                || t.starts_with("using (")
+                || t.starts_with("using(")
+                || t.starts_with("using var ")
+                || t.contains('{')
+            {
+                return false;
+            }
+            t.starts_with("using ") || t.starts_with("global using ")
+        }
+        ImportLanguage::JavaKotlinScala => t.starts_with("import ") || t.starts_with("package "),
+        ImportLanguage::SwiftDart => t.starts_with("import "),
+        ImportLanguage::Ruby => t.starts_with("require ") || t.starts_with("require_relative "),
+        ImportLanguage::Php => t.starts_with("use "),
+    }
 }
 
-/// Computes which 0-based lines in `text` belong to import/export/use blocks (including multiline blocks).
-pub fn compute_import_line_mask(text: &str) -> Vec<bool> {
+fn strip_trailing_line_comment(lang: ImportLanguage, line: &str) -> &str {
+    let allow_slash_slash = matches!(
+        lang,
+        ImportLanguage::JsLike
+            | ImportLanguage::Rust
+            | ImportLanguage::Go
+            | ImportLanguage::CCpp
+            | ImportLanguage::CSharp
+            | ImportLanguage::JavaKotlinScala
+            | ImportLanguage::SwiftDart
+            | ImportLanguage::Php
+    );
+    let allow_hash = matches!(
+        lang,
+        ImportLanguage::Python | ImportLanguage::Ruby | ImportLanguage::Php
+    );
+    let allow_backtick = matches!(lang, ImportLanguage::JsLike | ImportLanguage::Go);
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' || (allow_backtick && b == b'`') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if allow_slash_slash && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return &line[..i];
+        }
+        if allow_hash && b == b'#' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn update_delimiter_depth(
+    lang: ImportLanguage,
+    code: &str,
+    brace_depth: &mut i32,
+    paren_depth: &mut i32,
+) {
+    let allow_backtick = matches!(lang, ImportLanguage::JsLike | ImportLanguage::Go);
+    let bytes = code.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for &b in bytes {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => quote = Some(b),
+            b'`' if allow_backtick => quote = Some(b),
+            b'{' => *brace_depth += 1,
+            b'}' => *brace_depth = (*brace_depth - 1).max(0),
+            b'(' => *paren_depth += 1,
+            b')' => *paren_depth = (*paren_depth - 1).max(0),
+            _ => {}
+        }
+    }
+}
+
+/// Computes which 0-based lines in `text` belong to import/export/use blocks for `path`.
+pub fn compute_import_line_mask_for_path(path: &str, text: &str) -> Vec<bool> {
     let lines: Vec<&str> = text.lines().collect();
     let mut mask = vec![false; lines.len()];
+    let Some(lang) = import_language_for_path(path) else {
+        return mask;
+    };
+
+    let supports_multiline = matches!(
+        lang,
+        ImportLanguage::JsLike | ImportLanguage::Rust | ImportLanguage::Python | ImportLanguage::Go
+    );
     let mut in_multiline_import = false;
     let mut in_go_import_paren = false;
+    let mut brace_depth = 0i32;
+    let mut paren_depth = 0i32;
 
     for (idx, line) in lines.iter().enumerate() {
-        let t = line.trim();
+        let code = strip_trailing_line_comment(lang, line).trim();
 
         if in_go_import_paren {
             mask[idx] = true;
-            if t.starts_with(')') || t.ends_with(')') {
+            update_delimiter_depth(lang, code, &mut brace_depth, &mut paren_depth);
+            if paren_depth <= 0 {
                 in_go_import_paren = false;
+                paren_depth = 0;
+                brace_depth = 0;
             }
             continue;
         }
 
         if in_multiline_import {
             mask[idx] = true;
-            if t.contains(" from ") || t.ends_with(';') || t.ends_with('}') || t.ends_with(')') {
+            update_delimiter_depth(lang, code, &mut brace_depth, &mut paren_depth);
+            if brace_depth <= 0 && paren_depth <= 0 {
                 in_multiline_import = false;
+                brace_depth = 0;
+                paren_depth = 0;
             }
             continue;
         }
 
-        if t == "import (" || t.starts_with("import (") {
+        if lang == ImportLanguage::Go && code.starts_with("import (") {
             mask[idx] = true;
-            if !t.contains(')') {
+            brace_depth = 0;
+            paren_depth = 0;
+            update_delimiter_depth(lang, code, &mut brace_depth, &mut paren_depth);
+            if paren_depth > 0 {
                 in_go_import_paren = true;
             }
             continue;
         }
 
-        if is_import_statement_line(t) {
+        if is_import_statement_line_for_lang(lang, code) {
             mask[idx] = true;
-            // Multiline JS/TS/Rust/Python import
-            let opens_brace = t.contains('{') && !t.contains('}');
-            let opens_paren = t.contains('(') && !t.contains(')');
-            if opens_brace || opens_paren {
-                in_multiline_import = true;
+            if supports_multiline {
+                brace_depth = 0;
+                paren_depth = 0;
+                update_delimiter_depth(lang, code, &mut brace_depth, &mut paren_depth);
+                if brace_depth > 0 || paren_depth > 0 {
+                    in_multiline_import = true;
+                }
             }
         }
     }
@@ -202,13 +366,288 @@ fn count_changed_lines(before: &str, after: &str) -> usize {
         .count()
 }
 
-fn is_formatting_only_text(before: &str, after: &str) -> bool {
-    let strip_fmt = |s: &str| -> String {
-        s.chars()
-            .filter(|c| !c.is_whitespace() && !matches!(c, ',' | ';'))
-            .collect()
+fn is_js_ts_language(lang: Language) -> bool {
+    matches!(
+        lang,
+        Language::JavaScript | Language::TypeScript | Language::TSX
+    )
+}
+
+fn is_markdown_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown"))
+}
+
+fn prev_non_ws_char(src: &str, byte_pos: usize) -> Option<(usize, char)> {
+    let prefix = src.get(..byte_pos)?;
+    prefix.char_indices().rev().find(|(_, c)| !c.is_whitespace())
+}
+
+fn next_non_ws_char(src: &str, byte_pos: usize) -> Option<(usize, char)> {
+    let suffix = src.get(byte_pos..)?;
+    suffix
+        .char_indices()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(rel, c)| (byte_pos + rel, c))
+}
+
+fn trailing_ascii_ident(s: &str) -> &str {
+    let trimmed = s.trim_end();
+    let bytes = trimmed.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 {
+        let b = bytes[start - 1];
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    &trimmed[start..]
+}
+
+fn is_control_header_close_paren(src: &str, close_paren_pos: usize) -> bool {
+    let prefix = match src.get(..=close_paren_pos) {
+        Some(p) => p,
+        None => return false,
     };
-    strip_fmt(before) == strip_fmt(after)
+    let mut depth = 0i32;
+    let mut open_pos = None;
+    for (idx, ch) in prefix.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    open_pos = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(open_idx) = open_pos else {
+        return false;
+    };
+    let before_open = src[..open_idx].trim_end();
+    let word = trailing_ascii_ident(before_open);
+    if matches!(word, "if" | "for" | "while") {
+        return true;
+    }
+    if word == "await" {
+        let before_await = &before_open[..before_open.len() - word.len()];
+        if trailing_ascii_ident(before_await) == "for" {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_safe_trailing_comma(src: &str, comma_pos: usize) -> bool {
+    let next_ch = next_non_ws_char(src, comma_pos + 1).map(|(_, c)| c);
+    let prev_ch = prev_non_ws_char(src, comma_pos).map(|(_, c)| c);
+    matches!(next_ch, Some(')' | ']' | '}')) && !matches!(prev_ch, None | Some(',' | '(' | '[' | '{'))
+}
+
+fn is_safe_js_semicolon(src: &str, semi_pos: usize) -> bool {
+    if let Some((prev_pos, prev_ch)) = prev_non_ws_char(src, semi_pos) {
+        if matches!(prev_ch, ';' | '{') {
+            return false;
+        }
+        if prev_ch == ')' && is_control_header_close_paren(src, prev_pos) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // Require `;` followed only by horizontal whitespace before newline/EOF or `}`
+    let rest = &src[semi_pos + 1..];
+    for ch in rest.chars() {
+        match ch {
+            ' ' | '\t' | '\r' => continue,
+            '\n' | '}' => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn is_safe_formatting_span(src: &str, range: std::ops::Range<usize>, allow_semicolon: bool) -> bool {
+    let Some(slice) = src.get(range.clone()) else {
+        return false;
+    };
+    for (rel_idx, ch) in slice.char_indices() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let abs_pos = range.start + rel_idx;
+        match ch {
+            ',' => {
+                if !is_safe_trailing_comma(src, abs_pos) {
+                    return false;
+                }
+            }
+            ';' if allow_semicolon => {
+                if !is_safe_js_semicolon(src, abs_pos) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn is_formatting_only_text_structural(
+    before: &str,
+    after: &str,
+    allow_comma: bool,
+    allow_semicolon: bool,
+) -> bool {
+    let mut b_iter = before
+        .char_indices()
+        .filter(|(_, c)| !c.is_whitespace())
+        .peekable();
+    let mut a_iter = after
+        .char_indices()
+        .filter(|(_, c)| !c.is_whitespace())
+        .peekable();
+
+    loop {
+        match (b_iter.peek().copied(), a_iter.peek().copied()) {
+            (None, None) => return true,
+            (Some((_, bc)), Some((_, ac))) if bc == ac => {
+                b_iter.next();
+                a_iter.next();
+            }
+            (Some((bi, ',')), _) if allow_comma && is_safe_trailing_comma(before, bi) => {
+                b_iter.next();
+            }
+            (_, Some((ai, ','))) if allow_comma && is_safe_trailing_comma(after, ai) => {
+                a_iter.next();
+            }
+            (Some((bi, ';')), _) if allow_semicolon && is_safe_js_semicolon(before, bi) => {
+                b_iter.next();
+            }
+            (_, Some((ai, ';'))) if allow_semicolon && is_safe_js_semicolon(after, ai) => {
+                a_iter.next();
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn is_formatting_only_non_structural(path: &str, before: &str, after: &str) -> bool {
+    if is_markdown_path(path) {
+        return false;
+    }
+    let before_lines: Vec<&str> = before.split('\n').collect();
+    let after_lines: Vec<&str> = after.split('\n').collect();
+    if before_lines.len() != after_lines.len() {
+        return false;
+    }
+    before_lines
+        .iter()
+        .zip(after_lines.iter())
+        .all(|(b, a)| b.trim_end_matches([' ', '\t', '\r']) == a.trim_end_matches([' ', '\t', '\r']))
+}
+
+fn has_asi_newline_boundary_change(before: &str, after: &str) -> bool {
+    let count_asi_nl = |s: &str| -> usize {
+        let mut count = 0usize;
+        for line in s.lines() {
+            if matches!(
+                trailing_ascii_ident(line),
+                "return" | "throw" | "break" | "continue" | "yield"
+            ) {
+                count += 1;
+            }
+        }
+        count
+    };
+    count_asi_nl(before) != count_asi_nl(after)
+}
+
+fn check_formatting_only(
+    path: &str,
+    before: &str,
+    after: &str,
+    diff: &Diff,
+    before_minimal: &[omnidiff::TextChange],
+    after_minimal: &[omnidiff::TextChange],
+) -> bool {
+    if is_markdown_path(path) || diff.language() == Language::MarkDown {
+        return false;
+    }
+
+    if !diff.is_structural()
+        || matches!(diff.language(), Language::YAML | Language::ShellScript)
+    {
+        return is_formatting_only_non_structural(path, before, after);
+    }
+
+    if diff
+        .changed_definitions()
+        .any(|d| d.is_renamed() || d.is_moved() || !d.is_modified())
+    {
+        return false;
+    }
+
+    let lang = diff.language();
+    if lang == Language::Python {
+        return before_minimal.is_empty()
+            && after_minimal.is_empty()
+            && is_formatting_only_text_structural(before, after, false, false);
+    }
+
+    let allow_semicolon = is_js_ts_language(lang);
+    if allow_semicolon && has_asi_newline_boundary_change(before, after) {
+        return false;
+    }
+
+    let check_span = |src: &str, other_src: &str, c: &omnidiff::TextChange| -> bool {
+        match c.operation {
+            Operation::Insert | Operation::Delete => {
+                is_safe_formatting_span(src, c.span.bytes.clone(), allow_semicolon)
+            }
+            Operation::Move => {
+                // omnidiff can emit Move when a block is line-wrapped (e.g. `{ return a; }` -> multiline).
+                // Allow Move only when its text is preserved inside `other` and overall stripped text matches.
+                let Some(other) = c.other.as_ref() else {
+                    return false;
+                };
+                let Some(src_slice) = src.get(c.span.bytes.clone()) else {
+                    return false;
+                };
+                let Some(other_slice) = other_src.get(other.bytes.clone()) else {
+                    return false;
+                };
+                let strip = |s: &str| -> String {
+                    s.chars()
+                        .filter(|ch| {
+                            !ch.is_whitespace()
+                                && *ch != ','
+                                && !(allow_semicolon && *ch == ';')
+                        })
+                        .collect()
+                };
+                let s1 = strip(src_slice);
+                let s2 = strip(other_slice);
+                !s1.is_empty() && (s1 == s2 || s2.contains(&s1) || s1.contains(&s2))
+            }
+            _ => false,
+        }
+    };
+
+    let spans_safe = before_minimal
+        .iter()
+        .all(|c| check_span(before, after, c))
+        && after_minimal.iter().all(|c| check_span(after, before, c));
+
+    spans_safe && is_formatting_only_text_structural(before, after, true, allow_semicolon)
 }
 
 fn is_comment_node_kind(kind: &str) -> bool {
@@ -394,10 +833,55 @@ fn collect_comment_ranges(
     }
 }
 
-fn strip_comments(src: &str, lang: Language) -> Option<String> {
-    let code = parse_for_comments(src, lang)?;
+fn has_possible_comment_marker(src: &str, lang: Language) -> bool {
+    match lang {
+        Language::Python
+        | Language::Ruby
+        | Language::ShellScript
+        | Language::YAML
+        | Language::Perl
+        | Language::R
+        | Language::Bazel => src.contains('#'),
+        Language::HTML | Language::Vue => {
+            src.contains("<!--") || src.contains("//") || src.contains("/*")
+        }
+        Language::XML => src.contains("<!--"),
+        Language::CSS => src.contains("/*") || src.contains("//"),
+        Language::LUA | Language::SQL => src.contains("--") || src.contains("/*"),
+        Language::JavaScript
+        | Language::TypeScript
+        | Language::TSX
+        | Language::Rust
+        | Language::Go
+        | Language::Java
+        | Language::Kotlin
+        | Language::Swift
+        | Language::C
+        | Language::CPP
+        | Language::CSharp
+        | Language::Dart
+        | Language::Scala
+        | Language::ProtoBuf => src.contains("//") || src.contains("/*"),
+        Language::PHP => src.contains("//") || src.contains("/*") || src.contains('#'),
+        _ => true,
+    }
+}
+
+fn strip_comments_with_code(
+    src: &str,
+    lang: Language,
+    preparsed: Option<&omnidiff::code::Code>,
+) -> Option<String> {
+    let owned_code;
+    let code = match preparsed {
+        Some(c) if c.ast.is_some() => c,
+        _ => {
+            owned_code = parse_for_comments(src, lang)?;
+            &owned_code
+        }
+    };
     let mut comment_ranges: Vec<(usize, usize)> = Vec::new();
-    collect_comment_ranges(&code, lang, 0, &mut comment_ranges);
+    collect_comment_ranges(code, lang, 0, &mut comment_ranges);
     if comment_ranges.is_empty() {
         return Some(src.to_string());
     }
@@ -440,17 +924,25 @@ fn strip_comments(src: &str, lang: Language) -> Option<String> {
             }
         };
 
-        if only_ws_before && let Some(le) = line_end_after {
+        let needs_separator = if only_ws_before && let Some(le) = line_end_after {
             cut_start = line_start.max(prev);
             cut_end = le;
+            false
         } else {
             while cut_start > prev && matches!(bytes[cut_start - 1], b' ' | b'\t') {
                 cut_start -= 1;
             }
-        }
+            cut_start > line_start
+                && line_end_after.is_none()
+                && cut_end < bytes.len()
+                && !matches!(bytes[cut_end], b' ' | b'\t' | b'\r' | b'\n')
+        };
 
         if cut_start > prev {
             out.push_str(&src[prev..cut_start]);
+        }
+        if needs_separator {
+            out.push(' ');
         }
         prev = cut_end;
     }
@@ -460,7 +952,13 @@ fn strip_comments(src: &str, lang: Language) -> Option<String> {
     Some(out)
 }
 
-fn is_comments_only(status: FileStatus, before: &str, after: &str, diff: &Diff) -> bool {
+fn is_comments_only(
+    status: FileStatus,
+    before: &str,
+    after: &str,
+    diff: &Diff,
+    parsed_codes: Option<(&omnidiff::code::Code, &omnidiff::code::Code)>,
+) -> bool {
     if matches!(
         status,
         FileStatus::Added | FileStatus::Untracked | FileStatus::Deleted
@@ -473,6 +971,10 @@ fn is_comments_only(status: FileStatus, before: &str, after: &str, diff: &Diff) 
         return false;
     }
 
+    if !has_possible_comment_marker(before, lang) && !has_possible_comment_marker(after, lang) {
+        return false;
+    }
+
     if diff
         .changed_definitions()
         .any(|d| d.is_renamed() || d.is_moved() || !d.is_modified())
@@ -480,8 +982,16 @@ fn is_comments_only(status: FileStatus, before: &str, after: &str, diff: &Diff) 
         return false;
     }
 
+    let (before_code, after_code) = match parsed_codes {
+        Some((b, a)) => (Some(b), Some(a)),
+        None => (None, None),
+    };
+
     matches!(
-        (strip_comments(before, lang), strip_comments(after, lang)),
+        (
+            strip_comments_with_code(before, lang, before_code),
+            strip_comments_with_code(after, lang, after_code)
+        ),
         (Some(b), Some(a)) if b == a
     )
 }
@@ -585,6 +1095,11 @@ fn check_types_only(before: &str, after: &str, diff: &Diff) -> Option<usize> {
     if before_ranges.is_empty() && after_ranges.is_empty() {
         return None;
     }
+    if before_ranges.iter().any(|r| r.operation == Operation::Move)
+        || after_ranges.iter().any(|r| r.operation == Operation::Move)
+    {
+        return None;
+    }
 
     let changed_defs: Vec<_> = diff.changed_definitions().collect();
     let before_lines: Vec<&str> = before.lines().collect();
@@ -645,15 +1160,25 @@ fn check_types_only(before: &str, after: &str, diff: &Diff) -> Option<usize> {
 
     if before_ok && after_ok {
         // Double check that stripping type annotations on lines keeps executable code equivalent
+        // (preserving leading indentation for Python where indentation is semantic).
+        let normalize_line = |l: &str| -> String {
+            let stripped = strip_simple_type_annotations(l);
+            if lang == Language::Python {
+                let indent: String = l.chars().take_while(|c| c.is_whitespace()).collect();
+                format!("{indent}{stripped}")
+            } else {
+                stripped
+            }
+        };
         let b_stripped: Vec<String> = before
             .lines()
             .filter(|l| !is_type_only_line(l))
-            .map(strip_simple_type_annotations)
+            .map(normalize_line)
             .collect();
         let a_stripped: Vec<String> = after
             .lines()
             .filter(|l| !is_type_only_line(l))
-            .map(strip_simple_type_annotations)
+            .map(normalize_line)
             .collect();
         if b_stripped == a_stripped {
             return Some(before_ranges.len().max(after_ranges.len()));
@@ -671,6 +1196,18 @@ pub fn classify_mechanical(
     after: &str,
     diff: &Diff,
 ) -> Option<MechanicalSummary> {
+    classify_mechanical_with_code(status, old_path, new_path, before, after, diff, None)
+}
+
+pub fn classify_mechanical_with_code(
+    status: FileStatus,
+    old_path: Option<&str>,
+    new_path: &str,
+    before: &str,
+    after: &str,
+    diff: &Diff,
+    parsed_codes: Option<(&omnidiff::code::Code, &omnidiff::code::Code)>,
+) -> Option<MechanicalSummary> {
     // 1. Pure file rename (no content changes)
     if status == FileStatus::Renamed && before == after {
         return Some(MechanicalSummary::pure_file_rename(
@@ -686,25 +1223,8 @@ pub fn classify_mechanical(
     let before_minimal = diff.ranges(Side::Before, Preset::Minimal);
     let after_minimal = diff.ranges(Side::After, Preset::Minimal);
 
-    // 2. Formatting only (whitespace, line wraps, or formatting punctuation like trailing commas/semicolons)
-    let is_fmt_punct = |s: &str| {
-        s.chars()
-            .all(|c| c.is_whitespace() || matches!(c, ',' | ';'))
-    };
-    let is_formatting_only = if diff.is_structural() {
-        let non_move_are_punct = before_minimal
-            .iter()
-            .filter(|c| c.operation != Operation::Move)
-            .all(|c| is_fmt_punct(before.get(c.span.bytes.clone()).unwrap_or("")))
-            && after_minimal
-                .iter()
-                .filter(|c| c.operation != Operation::Move)
-                .all(|c| is_fmt_punct(after.get(c.span.bytes.clone()).unwrap_or("")));
-        non_move_are_punct && is_formatting_only_text(before, after)
-    } else {
-        is_formatting_only_text(before, after)
-    };
-    if is_formatting_only {
+    // 2. Formatting only (whitespace, line wraps, or safe formatting punctuation)
+    if check_formatting_only(new_path, before, after, diff, &before_minimal, &after_minimal) {
         let changed_lines = count_changed_lines(before, after);
         return Some(MechanicalSummary {
             category: MechanicalCategory::FormattingOnly,
@@ -720,7 +1240,7 @@ pub fn classify_mechanical(
     }
 
     // 3. Comments only
-    if is_comments_only(status, before, after, diff) {
+    if is_comments_only(status, before, after, diff, parsed_codes) {
         let changed_lines = count_changed_lines(before, after);
         return Some(MechanicalSummary {
             category: MechanicalCategory::CommentsOnly,
@@ -736,8 +1256,8 @@ pub fn classify_mechanical(
     }
 
     // 4. Imports only
-    let before_mask = compute_import_line_mask(before);
-    let after_mask = compute_import_line_mask(after);
+    let before_mask = compute_import_line_mask_for_path(new_path, before);
+    let after_mask = compute_import_line_mask_for_path(new_path, after);
     let line_diff = TextDiff::from_lines(before, after);
     let mut imports_added = 0usize;
     let mut imports_removed = 0usize;
@@ -778,7 +1298,11 @@ pub fn classify_mechanical(
         }
     }
 
-    if has_non_blank_change && all_changes_in_imports && (imports_added > 0 || imports_removed > 0) {
+    if (!diff.is_structural() || diff.changed_definitions().next().is_none())
+        && has_non_blank_change
+        && all_changes_in_imports
+        && (imports_added > 0 || imports_removed > 0)
+    {
         return Some(MechanicalSummary {
             category: MechanicalCategory::ImportsOnly,
             headline: format!("Imports updated: +{imports_added} -{imports_removed}"),
@@ -1407,5 +1931,195 @@ mod tests {
             "export const isAdmin = true;\n",
         );
         assert!(res.is_none());
+    }
+
+    #[test]
+    fn rejects_semantic_formatting_false_positives() {
+        // Python dedent out of `if` block changes control flow
+        let py_before = "def run(is_admin):\n    if is_admin:\n        log()\n        delete_all()\n";
+        let py_after = "def run(is_admin):\n    if is_admin:\n        log()\n    delete_all()\n";
+        assert!(run_classify(FileStatus::Modified, None, "app.py", py_before, py_after).is_none());
+
+        // Python trailing comma changes tuple vs expression
+        assert!(
+            run_classify(FileStatus::Modified, None, "app.py", "x = (1,)\n", "x = (1)\n").is_none()
+        );
+
+        // JS empty statement after `if (...)` changes control flow
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "auth.js",
+                "if (isAdmin); deleteAll();\n",
+                "if (isAdmin) deleteAll();\n",
+            )
+            .is_none()
+        );
+
+        // JS sparse array hole removal changes array length and indices
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "arr.js",
+                "const a = [1, , 2];\n",
+                "const a = [1, 2];\n",
+            )
+            .is_none()
+        );
+
+        // Non-structural files: YAML indentation, shell, CSV, .env, Markdown trailing spaces
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "config.yaml",
+                "a:\n  b: 1\n  c: 2\n",
+                "a:\n  b: 1\nc: 2\n",
+            )
+            .is_none()
+        );
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "deploy.sh",
+                "echo a; echo b\n",
+                "echo a echo b\n",
+            )
+            .is_none()
+        );
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "data.csv",
+                "a,b,c\n1,,3\n",
+                "a,b,c\n1,3\n",
+            )
+            .is_none()
+        );
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                ".env",
+                "FOO=bar baz\n",
+                "FOO=barbaz\n",
+            )
+            .is_none()
+        );
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "README.md",
+                "line one  \nline two\n",
+                "line one\nline two\n",
+            )
+            .is_none()
+        );
+
+        // Non-structural pure CRLF -> LF IS formatting only
+        let crlf = run_classify(
+            FileStatus::Modified,
+            None,
+            "config.yaml",
+            "a: 1\r\nb: 2\r\n",
+            "a: 1\nb: 2\n",
+        )
+        .unwrap();
+        assert_eq!(crlf.category, MechanicalCategory::FormattingOnly);
+    }
+
+    #[test]
+    fn rejects_imports_only_false_positives() {
+        // C# `using (...) { ... }` is a disposable scope, not a namespace import
+        let cs_before = "class A {\n  void Run() {\n    using (var s = Open()) {\n      s.Read();\n    }\n  }\n}\n";
+        let cs_after = "class A {\n  void Run() {\n    using (var s = OpenV2()) {\n      s.Write();\n    }\n  }\n}\n";
+        assert!(run_classify(FileStatus::Modified, None, "App.cs", cs_before, cs_after).is_none());
+
+        // JS dynamic import(...) is runtime code
+        let js_before = "export async function load() {\n  return import('./v1/a');\n}\n";
+        let js_after = "export async function load() {\n  return import('./v2/b');\n}\n";
+        let js_res = run_classify(FileStatus::Modified, None, "load.ts", js_before, js_after);
+        assert_ne!(
+            js_res.as_ref().map(|r| r.category),
+            Some(MechanicalCategory::ImportsOnly)
+        );
+        assert!(js_res.is_none());
+
+        // SQL `from users` must not be classified as ImportsOnly
+        let sql_before = "select *\nfrom users\n";
+        let sql_after = "select *\nfrom admins\n";
+        let sql_res = run_classify(FileStatus::Modified, None, "query.sql", sql_before, sql_after);
+        assert_ne!(
+            sql_res.as_ref().map(|r| r.category),
+            Some(MechanicalCategory::ImportsOnly)
+        );
+        assert!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "query.sql",
+                "select *\nfrom users where active = 1\n",
+                "select *\nfrom admins order by id\n",
+            )
+            .is_none()
+        );
+
+        // Markdown `from ...` must not be classified as ImportsOnly
+        let md_before = "# Notes\nfrom version 1\n";
+        let md_after = "# Notes\nfrom version 2\n";
+        assert!(run_classify(FileStatus::Modified, None, "NOTES.md", md_before, md_after).is_none());
+
+        // Multiline Python import with trailing comment must not swallow following function body
+        let py_before = "from foo import (\n    a,\n)  # noqa\ndef check():\n    return True\n";
+        let py_after = "from foo import (\n    a,\n)  # noqa\ndef check():\n    return False\n";
+        assert_ne!(
+            run_classify(FileStatus::Modified, None, "app.py", py_before, py_after)
+                .map(|r| r.category),
+            Some(MechanicalCategory::ImportsOnly)
+        );
+
+        // Multiline Rust import with trailing comment must not swallow following function body
+        let rs_before = "use foo::{\n    a,\n}; // allow\nfn check() -> bool {\n    true\n}\n";
+        let rs_after = "use foo::{\n    a,\n}; // allow\nfn check() -> bool {\n    false\n}\n";
+        assert_ne!(
+            run_classify(FileStatus::Modified, None, "lib.rs", rs_before, rs_after)
+                .map(|r| r.category),
+            Some(MechanicalCategory::ImportsOnly)
+        );
+
+        // Unclosed paren in single-line import comment must not mask subsequent lines
+        let py_comment_before = "import os  # (see note\nx = 1\n";
+        let py_comment_after = "import os  # (see note\nx = 2\n";
+        assert_ne!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "note.py",
+                py_comment_before,
+                py_comment_after
+            )
+            .map(|r| r.category),
+            Some(MechanicalCategory::ImportsOnly)
+        );
+
+        // Removing inline block comment must not glue adjacent tokens (`return /* note */foo;`)
+        let js_glue_before = "let x = 1;\nreturn /* note */foo;\n";
+        let js_glue_after = "let x = 1;\nreturnfoo;\n";
+        assert_ne!(
+            run_classify(
+                FileStatus::Modified,
+                None,
+                "glue.js",
+                js_glue_before,
+                js_glue_after
+            )
+            .map(|r| r.category),
+            Some(MechanicalCategory::CommentsOnly)
+        );
     }
 }

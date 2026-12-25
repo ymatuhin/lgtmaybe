@@ -1664,3 +1664,277 @@ describe("useReviewWorkspace live git updates and updated badge acknowledgement"
     ws.dispose();
   });
 });
+
+describe("useReviewWorkspace HEAD-scoped sessions and background auto-accept enrichment", () => {
+  beforeEach(setupWorkspaceTestEnv);
+
+  it("matches uncommitted:<headSha> for reviewContext and diff-summaries-enriched while rejecting another HEAD", async () => {
+    let enrichmentHandler!: (
+      payload: import("../types/ipc").DiffSummariesEnrichedPayload,
+    ) => void;
+    apiMocks.listenDiffSummariesEnriched.mockImplementationOnce(async (handler) => {
+      enrichmentHandler = handler;
+      return () => {};
+    });
+
+    const repo = makeRepoContext("/repos/head-scoped");
+    const context: ReviewContext = {
+      generatedAt: 100,
+      summary: "HEAD-scoped review",
+      scopeKey: "uncommitted:head123",
+      stages: [],
+    };
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repo));
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse(
+        "r1",
+        "uncommitted:head123",
+        [makeEntry("src/a.ts")],
+        context,
+      ),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+
+    // Matching HEAD exposes activeReviewContext
+    expect(ws.activeReviewContext.value?.summary).toBe("HEAD-scoped review");
+
+    // Different HEAD enrichment payload is ignored
+    enrichmentHandler({
+      repoPath: repo.rootPath,
+      targetKey: "uncommitted:other999",
+      updates: [
+        {
+          path: "src/a.ts",
+          contentHash: "hash-src/a.ts",
+          changeBadge: "stylesOnly",
+          mechanical: null,
+          changedDefinitions: [],
+        },
+      ],
+    });
+    expect(ws.entries.value[0].changeBadge).toBeUndefined();
+
+    // Matching HEAD enrichment payload is applied
+    enrichmentHandler({
+      repoPath: repo.rootPath,
+      targetKey: "uncommitted:head123",
+      updates: [
+        {
+          path: "src/a.ts",
+          contentHash: "hash-src/a.ts",
+          changeBadge: "stylesOnly",
+          mechanical: null,
+          changedDefinitions: [],
+        },
+      ],
+    });
+    expect(ws.entries.value[0].changeBadge).toBe("stylesOnly");
+
+    // Session belonging to a different HEAD hides activeReviewContext
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse(
+        "r1",
+        "uncommitted:other999",
+        [makeEntry("src/a.ts")],
+        context,
+      ),
+    );
+    await ws.refreshRepo();
+    expect(ws.activeReviewContext.value).toBeNull();
+
+    ws.dispose();
+  });
+
+  it("applies background auto-accept from diff-summaries-enriched without overwriting manual review states", async () => {
+    let enrichmentHandler!: (
+      payload: import("../types/ipc").DiffSummariesEnrichedPayload,
+    ) => void;
+    apiMocks.listenDiffSummariesEnriched.mockImplementationOnce(async (handler) => {
+      enrichmentHandler = handler;
+      return () => {};
+    });
+
+    const repo = makeRepoContext("/repos/auto-accept");
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repo));
+    const diffResp = makeDiffResponse("r1", "uncommitted:head123", [
+      makeEntry("src/auto.ts"),
+      { ...makeEntry("src/manual-reviewed.ts"), reviewStatus: "reviewed" },
+      makeEntry("src/manual-unreviewed.ts"),
+    ]);
+    diffResp.session.reviewedFiles = {
+      "src/manual-reviewed.ts": {
+        contentHash: "hash-src/manual-reviewed.ts",
+        reviewedAt: 1,
+        autoAccepted: false,
+      },
+    };
+    diffResp.session.manuallyUnreviewedHashes = {
+      "src/manual-unreviewed.ts": "hash-src/manual-unreviewed.ts",
+    };
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(diffResp);
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+
+    const mechanical = {
+      category: "formattingOnly" as const,
+      headline: "Formatting only",
+      details: null,
+      occurrences: null,
+      oldSymbol: null,
+      newSymbol: null,
+      importsAdded: null,
+      importsRemoved: null,
+    };
+
+    enrichmentHandler({
+      repoPath: repo.rootPath,
+      targetKey: "uncommitted:head123",
+      updates: [
+        {
+          path: "src/auto.ts",
+          contentHash: "hash-src/auto.ts",
+          mechanical,
+          changedDefinitions: [],
+          autoAccepted: true,
+          autoAcceptRuleId: "rule-fmt",
+          autoAcceptRuleName: "Formatting only",
+        },
+        {
+          path: "src/manual-reviewed.ts",
+          contentHash: "hash-src/manual-reviewed.ts",
+          mechanical,
+          changedDefinitions: [],
+          autoAccepted: true,
+          autoAcceptRuleId: "rule-fmt",
+          autoAcceptRuleName: "Formatting only",
+        },
+        {
+          path: "src/manual-unreviewed.ts",
+          contentHash: "hash-src/manual-unreviewed.ts",
+          mechanical,
+          changedDefinitions: [],
+          autoAccepted: true,
+          autoAcceptRuleId: "rule-fmt",
+          autoAcceptRuleName: "Formatting only",
+        },
+      ],
+    });
+
+    const byPath = new Map(ws.entries.value.map((e) => [e.path, e]));
+    expect(byPath.get("src/auto.ts")).toMatchObject({
+      reviewStatus: "reviewed",
+      autoAccepted: true,
+      autoAcceptRuleId: "rule-fmt",
+      autoAcceptRuleName: "Formatting only",
+    });
+    expect(byPath.get("src/manual-reviewed.ts")).toMatchObject({
+      reviewStatus: "reviewed",
+      autoAccepted: false,
+      autoAcceptRuleName: null,
+    });
+    expect(byPath.get("src/manual-unreviewed.ts")).toMatchObject({
+      reviewStatus: "unreviewed",
+      autoAccepted: false,
+      autoAcceptRuleName: null,
+    });
+
+    ws.dispose();
+  });
+
+  it("applies enrichment against session targetKey when repoContext headSha lags, accepts stale unreview hash and legacy autoAccepted, and clears vanished outside stage", async () => {
+    let enrichmentHandler!: (
+      payload: import("../types/ipc").DiffSummariesEnrichedPayload,
+    ) => void;
+    apiMocks.listenDiffSummariesEnriched.mockImplementationOnce(async (handler) => {
+      enrichmentHandler = handler;
+      return () => {};
+    });
+
+    const repo = makeRepoContext("/repos/enrich-race");
+    repo.headSha = "newhead";
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repo));
+    const diffResp = makeDiffResponse("r1", "uncommitted:newhead", [
+      makeEntry("src/staged.ts"),
+      makeEntry("src/stale-unrev.ts"),
+      makeEntry("src/legacy-auto.ts"),
+    ]);
+    diffResp.session.reviewContext = {
+      generatedAt: 1,
+      summary: "Review",
+      scopeKey: "uncommitted:newhead",
+      stages: [
+        {
+          id: "stage-1",
+          title: "Stage 1",
+          description: "",
+          order: 1,
+          files: [{ path: "src/staged.ts", symbol: null, note: "Keep me" }],
+        },
+      ],
+    };
+    diffResp.session.manuallyUnreviewedHashes = {
+      "src/stale-unrev.ts": "older-hash",
+    };
+    diffResp.session.reviewedFiles = {
+      "src/legacy-auto.ts": {
+        contentHash: "hash-src/legacy-auto.ts",
+        reviewedAt: 1,
+        autoAccepted: true,
+      },
+    };
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(diffResp);
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+
+    ws.selectStage("__outside_stages__");
+    expect(ws.selectedStage.value?.id).toBe("__outside_stages__");
+
+    // Simulate repoContext.headSha lagging behind the session loaded by loadDiffEntries
+    ws.repoContext.value!.headSha = "oldhead";
+
+    enrichmentHandler({
+      repoPath: repo.rootPath,
+      targetKey: "uncommitted:newhead",
+      updates: [
+        {
+          path: "src/stale-unrev.ts",
+          contentHash: "hash-src/stale-unrev.ts",
+          mechanical: null,
+          changedDefinitions: [],
+          autoAccepted: true,
+          autoAcceptRuleId: "rule-fmt",
+          autoAcceptRuleName: "Formatting only",
+        },
+        {
+          path: "src/legacy-auto.ts",
+          contentHash: "hash-src/legacy-auto.ts",
+          mechanical: null,
+          changedDefinitions: [],
+          autoAccepted: true,
+          autoAcceptRuleId: "rule-fmt",
+          autoAcceptRuleName: "Formatting only",
+        },
+      ],
+    });
+
+    const byPath = new Map(ws.entries.value.map((e) => [e.path, e]));
+    expect(byPath.get("src/stale-unrev.ts")?.autoAccepted).toBe(true);
+    expect(byPath.get("src/stale-unrev.ts")?.reviewStatus).toBe("reviewed");
+    expect(byPath.get("src/legacy-auto.ts")?.autoAccepted).toBe(true);
+    expect(byPath.get("src/legacy-auto.ts")?.reviewStatus).toBe("reviewed");
+
+    // Once refreshRepoContext catches up to the new HEAD, review notes remain visible (outside stage cleared)
+    ws.repoContext.value!.headSha = "newhead";
+    expect(ws.selectedStageId.value).toBeNull();
+    expect(ws.reviewNotesByPath.value.get("src/staged.ts")).toEqual(["Keep me"]);
+
+    ws.dispose();
+  });
+});

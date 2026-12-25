@@ -20,7 +20,7 @@
   corner-shape: round;
 }
 
-:root {
+* {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-muted) 50%, transparent) transparent;
 }

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ThemedToken } from "shiki";
 
 import {
+  filterRedundantWholeLineSpans,
   getCachedHighlightLines,
   highlightLines,
   isSupportedSyntaxLanguage,
@@ -61,6 +62,28 @@ describe("mergeSyntaxAndDiffSpans", () => {
     expect(segments.map((s) => s.text).join("")).toBe(line);
     expect(segments.find((s) => s.operation === "insert")?.text).toBe("alpha");
     expect(segments.find((s) => s.operation === "delete")?.text).toBe("beta");
+  });
+
+  it("splits syntax tokens and diff spans around a search match range", () => {
+    const line = "const value = computeValue();";
+    const tokens: ThemedToken[] = [
+      { content: "const ", offset: 0, color: "#c678dd" },
+      { content: "value = ", offset: 6, color: "#e5c07b" },
+      { content: "computeValue();", offset: 14, color: "#61afef" },
+    ];
+    const startCol = line.indexOf("compute");
+    const endCol = startCol + "compute".length;
+
+    const segments = mergeSyntaxAndDiffSpans(line, tokens, [], {
+      startCol,
+      endCol,
+    });
+
+    expect(segments.map((s) => s.text).join("")).toBe(line);
+    const matched = segments.filter((s) => s.searchMatch);
+    expect(matched).toHaveLength(1);
+    expect(matched[0].text).toBe("compute");
+    expect(matched[0].color).toBe("#61afef");
   });
 
   it("returns plain fallback tokens for unsupported languages", async () => {
@@ -134,5 +157,170 @@ describe("mergeSyntaxAndDiffSpans", () => {
         fallback,
       ),
     ).toEqual(fallback);
+  });
+});
+
+describe("filterRedundantWholeLineSpans", () => {
+  it("drops redundant whole-line insert/delete spans on added/deleted lines", () => {
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "added",
+        text: "  const x = 1;  ",
+        spans: [{ operation: "insert", startCol: 2, endCol: 14 }],
+      }),
+    ).toEqual([]);
+
+    // Multiple spans covering all non-whitespace tokens also collapse to []
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "deleted",
+        text: "  foo   bar",
+        spans: [
+          { operation: "delete", startCol: 2, endCol: 5 },
+          { operation: "delete", startCol: 8, endCol: 11 },
+        ],
+      }),
+    ).toEqual([]);
+
+    // Whitespace-only lines with matching spans drop them
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "added",
+        text: "   \t  ",
+        spans: [{ operation: "insert", startCol: 0, endCol: 6 }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("preserves partial word-diff spans and update/move spans", () => {
+    const partialSpans = [{ operation: "insert" as const, startCol: 8, endCol: 11 }];
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "added",
+        text: "  const foo = 1;",
+        spans: partialSpans,
+      }),
+    ).toBe(partialSpans);
+
+    const updateSpans = [{ operation: "update" as const, startCol: 0, endCol: 10 }];
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "added",
+        text: "const x=1;",
+        spans: updateSpans,
+      }),
+    ).toBe(updateSpans);
+
+    const moveSpans = [{ operation: "move" as const, startCol: 0, endCol: 10 }];
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "moved",
+        text: "const x=1;",
+        spans: moveSpans,
+      }),
+    ).toBe(moveSpans);
+  });
+});
+
+describe("highlightLines worker queue", () => {
+  it("skips worker postMessage for aborted queued requests and prioritizes high-priority jobs", async () => {
+    const posted: Array<{ id: number; lines: string[] }> = [];
+    let workerInstance: {
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: ((err: unknown) => void) | null;
+      postMessage: (msg: { id: number; lines: string[] }) => void;
+      terminate: () => void;
+    } | null = null;
+
+    class MockWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((err: unknown) => void) | null = null;
+      constructor() {
+        workerInstance = this;
+      }
+      postMessage(msg: { id: number; lines: string[] }) {
+        posted.push(msg);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal("Worker", MockWorker);
+    try {
+      vi.resetModules();
+      const { highlightLines: isolatedHighlightLines } = await import(
+        "./useSyntaxHighlighter"
+      );
+      // Pre-aborted request resolves immediately with plain fallback without posting
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const preAbortedTokens = await isolatedHighlightLines(
+        "q-pre-aborted",
+        ["const skipped = 0;"],
+        "typescript",
+        "one-dark-pro",
+        { signal: preAborted.signal },
+      );
+      expect(preAbortedTokens).toEqual([[{ content: "const skipped = 0;", offset: 0 }]]);
+      expect(posted).toHaveLength(0);
+
+      // Fill both concurrent worker slots
+      const p1 = isolatedHighlightLines("q-1", ["const a = 1;"], "typescript", "one-dark-pro");
+      const p2 = isolatedHighlightLines("q-2", ["const b = 2;"], "typescript", "one-dark-pro");
+      expect(posted).toHaveLength(2);
+
+      // Queue a normal request that gets aborted before dispatch
+      const queuedAbort = new AbortController();
+      const pAborted = isolatedHighlightLines(
+        "q-aborted",
+        ["const gone = 3;"],
+        "typescript",
+        "one-dark-pro",
+        { signal: queuedAbort.signal },
+      );
+
+      // Queue a normal request, then a high-priority request
+      const pNormal = isolatedHighlightLines("q-normal", ["const n = 4;"], "typescript", "one-dark-pro");
+      const pHigh = isolatedHighlightLines("q-high", ["const h = 5;"], "typescript", "one-dark-pro", {
+        priority: "high",
+      });
+
+      // Abort the queued request before any worker slot frees up
+      queuedAbort.abort();
+      const abortedResult = await pAborted;
+      expect(abortedResult).toEqual([[{ content: "const gone = 3;", offset: 0 }]]);
+      expect(posted).toHaveLength(2);
+
+      // Complete first in-flight job -> high-priority job should dispatch next
+      const respond = (idx: number) => {
+        const req = posted[idx];
+        workerInstance!.onmessage!({
+          data: {
+            id: req.id,
+            tokens: req.lines.map((line) => [{ content: line, offset: 0, color: "#61afef" }]),
+          },
+        } as MessageEvent);
+      };
+
+      respond(0);
+      await p1;
+      expect(posted).toHaveLength(3);
+      expect(posted[2].lines).toEqual(["const h = 5;"]);
+
+      // Complete second in-flight job -> normal-priority job dispatches, aborted job never posts
+      respond(1);
+      await p2;
+      expect(posted).toHaveLength(4);
+      expect(posted[3].lines).toEqual(["const n = 4;"]);
+      expect(posted.some((req) => req.lines[0] === "const gone = 3;")).toBe(false);
+
+      respond(2);
+      respond(3);
+      const [highTokens, normalTokens] = await Promise.all([pHigh, pNormal]);
+      expect(highTokens[0][0].color).toBe("#61afef");
+      expect(normalTokens[0][0].color).toBe("#61afef");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });

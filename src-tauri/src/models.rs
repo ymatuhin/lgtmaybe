@@ -1,21 +1,53 @@
 use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum UncommittedScope {
+    #[default]
+    All,
+    Staged,
+    Worktree,
+}
+
+fn is_default_uncommitted_scope(scope: &UncommittedScope) -> bool {
+    *scope == UncommittedScope::All
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CompareSource {
-    Uncommitted,
+    Uncommitted {
+        #[serde(default, skip_serializing_if = "is_default_uncommitted_scope")]
+        scope: UncommittedScope,
+    },
     Commit { sha: String },
-    Range { base: String, head: String },
+    Range {
+        base: String,
+        head: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        merge_base: bool,
+    },
 }
 
 impl CompareSource {
-    pub fn target_key(&self) -> String {
-        match self {
-            CompareSource::Uncommitted => "uncommitted".to_string(),
-            CompareSource::Commit { sha } => format!("commit:{sha}"),
-            CompareSource::Range { base, head } => format!("range:{base}..{head}"),
+    pub fn uncommitted_all() -> Self {
+        Self::Uncommitted {
+            scope: UncommittedScope::All,
         }
+    }
+
+    pub fn reads_worktree_after(&self) -> bool {
+        matches!(
+            self,
+            CompareSource::Uncommitted {
+                scope: UncommittedScope::All | UncommittedScope::Worktree
+            }
+        )
     }
 }
 
@@ -54,6 +86,8 @@ pub struct CommitEntry {
     pub sha: String,
     pub short_sha: String,
     pub summary: String,
+    #[serde(default)]
+    pub body: String,
     pub author: String,
     pub relative_date: String,
     pub timestamp: i64,
@@ -328,6 +362,8 @@ pub struct ImageSideInfo {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub size_bytes: usize,
+    #[serde(default)]
+    pub is_too_large: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -435,6 +471,9 @@ pub struct EntryAstSummaryUpdate {
     pub change_badge: Option<ChangeBadge>,
     pub mechanical: Option<MechanicalSummary>,
     pub changed_definitions: Vec<ChangedDefinitionSummary>,
+    pub auto_accepted: bool,
+    pub auto_accept_rule_id: Option<String>,
+    pub auto_accept_rule_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

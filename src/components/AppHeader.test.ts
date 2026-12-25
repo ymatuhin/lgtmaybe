@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { createApp, h, nextTick } from "vue";
+import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguagePreference } from "../i18n";
 import AppHeader from "./AppHeader.vue";
-import type { GitRefEntry, RepoContext } from "../types/ipc";
+import type {
+  CommitEntry,
+  CompareSource,
+  GitRefEntry,
+  RepoContext,
+} from "../types/ipc";
 
 const SAMPLE_REPO: RepoContext = {
   rootPath: "/tmp/demo",
@@ -17,10 +22,13 @@ const SAMPLE_REPO: RepoContext = {
 
 function mountHeader(options: {
   repoContext: RepoContext | null;
+  compareSource?: CompareSource;
+  commits?: CommitEntry[];
   refs?: GitRefEntry[];
   loadingLabel?: string | null;
   onOpenRepo?: (path: string) => void;
   onSwitchBranch?: (payload: { branch: string; isRemote: boolean }) => void;
+  onChangeSource?: (source: CompareSource) => void;
   onOpenSettings?: () => void;
   onToggleLeftPanel?: () => void;
   onToggleRightPanel?: () => void;
@@ -31,8 +39,8 @@ function mountHeader(options: {
     render() {
       return h(AppHeader, {
         repoContext: options.repoContext,
-        compareSource: { kind: "uncommitted" },
-        commits: [],
+        compareSource: options.compareSource ?? { kind: "uncommitted" },
+        commits: options.commits ?? [],
         refs: options.refs ?? [],
         isLoading: false,
         loadingLabel: options.loadingLabel ?? null,
@@ -40,6 +48,7 @@ function mountHeader(options: {
         rightPanelOpen: false,
         onOpenRepo: options.onOpenRepo,
         onSwitchBranch: options.onSwitchBranch,
+        onChangeSource: options.onChangeSource,
         onOpenSettings: options.onOpenSettings,
         onToggleLeftPanel: options.onToggleLeftPanel,
         onToggleRightPanel: options.onToggleRightPanel,
@@ -194,11 +203,285 @@ describe("AppHeader", () => {
     });
     try {
       const buttons = detached.container.querySelectorAll<HTMLButtonElement>(".trigger");
-      expect(buttons).toHaveLength(3);
-      expect(buttons[2].textContent).toContain("abcdef1");
+      expect(buttons).toHaveLength(2);
+      expect(buttons[1].textContent).toContain("abcdef1");
       expect(Array.from(buttons).every(button => button.disabled)).toBe(true);
     } finally {
       detached.unmount();
+    }
+  });
+
+  it("hides worktree picker for single-worktree repo and shows it for multi-worktree repo", () => {
+    const single = mountHeader({
+      repoContext: {
+        ...SAMPLE_REPO,
+        worktrees: [
+          { path: "/tmp/demo", branch: "main", headSha: "a", isCurrent: true, isBare: false },
+        ],
+      },
+    });
+    const multi = mountHeader({
+      repoContext: {
+        ...SAMPLE_REPO,
+        worktrees: [
+          { path: "/tmp/demo", branch: "main", headSha: "a", isCurrent: true, isBare: false },
+          { path: "/tmp/demo-wt", branch: "feat", headSha: "b", isCurrent: false, isBare: false },
+        ],
+      },
+    });
+    try {
+      expect(
+        single.container.querySelector('button[aria-label="Рабочее дерево"]'),
+      ).toBeNull();
+      expect(single.container.querySelector(".separator")?.textContent).toBe("/");
+
+      expect(
+        multi.container.querySelector('button[aria-label="Рабочее дерево"]'),
+      ).not.toBeNull();
+      expect(multi.container.querySelector(".separator")?.textContent).toBe("/");
+    } finally {
+      single.unmount();
+      multi.unmount();
+    }
+  });
+
+  it("uses HeaderPicker for range base and compare refs, supports search, and emits changeSource", async () => {
+    const onChangeSource = vi.fn();
+    const view = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "range", base: "main", head: "HEAD" },
+      refs: [
+        { name: "main", kind: "branch", sha: "aaa1111", author: "Alice", date: "1d", subject: "init" },
+        { name: "release/v2", kind: "branch", sha: "bbb2222", author: "Bob", date: "2h", subject: "prep" },
+        { name: "v1.0.0", kind: "tag", sha: "ccc3333" },
+        { name: "origin/dev", kind: "remote", sha: "ddd4444" },
+      ],
+      onChangeSource,
+    });
+    try {
+      expect(view.container.querySelectorAll("select")).toHaveLength(0);
+
+      const baseTrigger = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="База"]',
+      )!;
+      expect(baseTrigger.textContent).toContain("main");
+      baseTrigger.click();
+      await nextTick();
+
+      const baseInput = view.container.querySelector<HTMLInputElement>(".menu input")!;
+      baseInput.value = "v1.0";
+      baseInput.dispatchEvent(new Event("input"));
+      await nextTick();
+
+      const baseRows = Array.from(view.container.querySelectorAll<HTMLButtonElement>(".row"));
+      expect(baseRows).toHaveLength(1);
+      expect(baseRows[0].textContent).toContain("v1.0.0");
+      baseRows[0].click();
+      await nextTick();
+
+      expect(onChangeSource).toHaveBeenCalledWith({
+        kind: "range",
+        base: "v1.0.0",
+        head: "HEAD",
+      });
+
+      const headTrigger = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Сравнить с"]',
+      )!;
+      headTrigger.click();
+      await nextTick();
+
+      const headInput = view.container.querySelector<HTMLInputElement>(".menu input")!;
+      headInput.value = "origin/dev";
+      headInput.dispatchEvent(new Event("input"));
+      await nextTick();
+
+      const headRows = Array.from(view.container.querySelectorAll<HTMLButtonElement>(".row"));
+      expect(headRows).toHaveLength(1);
+      headRows[0].click();
+      await nextTick();
+
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "range",
+        base: "v1.0.0",
+        head: "origin/dev",
+      });
+
+      // Toggle merge-base (...) and swap refs
+      const rangeModeBtns = view.container.querySelectorAll<HTMLButtonElement>(
+        '.range-mode-toggle button',
+      );
+      expect(rangeModeBtns).toHaveLength(2);
+      expect(rangeModeBtns[0].getAttribute("aria-pressed")).toBe("true");
+      expect(rangeModeBtns[1].getAttribute("aria-pressed")).toBe("false");
+      rangeModeBtns[1].click();
+      await nextTick();
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "range",
+        base: "v1.0.0",
+        head: "origin/dev",
+        mergeBase: true,
+      });
+
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Поменять местами"]')!
+        .click();
+      await nextTick();
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "range",
+        base: "origin/dev",
+        head: "v1.0.0",
+        mergeBase: true,
+      });
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("switches uncommitted scope filter between all, staged, and worktree", async () => {
+    const compareSource = ref<CompareSource>({ kind: "uncommitted" });
+    const onChangeSource = vi.fn((next: CompareSource) => {
+      compareSource.value = next;
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(AppHeader, {
+          repoContext: SAMPLE_REPO,
+          compareSource: compareSource.value,
+          commits: [],
+          refs: [],
+          isLoading: false,
+          loadingLabel: null,
+          leftPanelOpen: true,
+          rightPanelOpen: false,
+          onChangeSource,
+        });
+      },
+    });
+    app.mount(container);
+    try {
+      const buttons = container.querySelectorAll<HTMLButtonElement>(
+        '.uncommitted-scope button',
+      );
+      expect(buttons).toHaveLength(3);
+      expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+
+      // Clicking already-active scope button is a no-op
+      buttons[0].click();
+      await nextTick();
+      expect(onChangeSource).not.toHaveBeenCalled();
+
+      buttons[1].click();
+      await nextTick();
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "uncommitted",
+        scope: "staged",
+      });
+
+      buttons[2].click();
+      await nextTick();
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "uncommitted",
+        scope: "worktree",
+      });
+
+      buttons[0].click();
+      await nextTick();
+      expect(onChangeSource).toHaveBeenLastCalledWith({ kind: "uncommitted" });
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
+
+  it("shows commit body and navigates to previous and next commits", async () => {
+    const onChangeSource = vi.fn();
+    const commits: CommitEntry[] = [
+      {
+        sha: "ccc3333",
+        shortSha: "ccc3333",
+        summary: "latest",
+        body: "",
+        author: "Alice",
+        relativeDate: "1m",
+        timestamp: 300,
+        parents: ["bbb2222"],
+      },
+      {
+        sha: "bbb2222",
+        shortSha: "bbb2222",
+        summary: "middle",
+        body: "Detailed explanation\nSecond line",
+        author: "Bob",
+        relativeDate: "5m",
+        timestamp: 200,
+        parents: ["aaa1111"],
+      },
+      {
+        sha: "aaa1111",
+        shortSha: "aaa1111",
+        summary: "oldest",
+        body: "",
+        author: "Carol",
+        relativeDate: "10m",
+        timestamp: 100,
+        parents: [],
+      },
+    ];
+    const view = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "commit", sha: "bbb2222" },
+      commits,
+      onChangeSource,
+    });
+    try {
+      expect(view.container.querySelector(".commit-body-text")?.textContent).toBe(
+        "Detailed explanation\nSecond line",
+      );
+      const prevBtn = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Предыдущий коммит"]',
+      )!;
+      const nextBtn = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Следующий коммит"]',
+      )!;
+      expect(prevBtn.disabled).toBe(false);
+      expect(nextBtn.disabled).toBe(false);
+
+      prevBtn.click();
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "commit",
+        sha: "aaa1111",
+      });
+      nextBtn.click();
+      expect(onChangeSource).toHaveBeenLastCalledWith({
+        kind: "commit",
+        sha: "ccc3333",
+      });
+    } finally {
+      view.unmount();
+    }
+
+    const latestView = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "commit", sha: "ccc3333" },
+      commits,
+    });
+    try {
+      expect(latestView.container.querySelector(".commit-body-bar")).toBeNull();
+      expect(
+        latestView.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Следующий коммит"]',
+        )!.disabled,
+      ).toBe(true);
+      expect(
+        latestView.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Предыдущий коммит"]',
+        )!.disabled,
+      ).toBe(false);
+    } finally {
+      latestView.unmount();
     }
   });
 
@@ -211,6 +494,71 @@ describe("AppHeader", () => {
       expect(header?.getAttribute("data-tauri-drag-region")).toBe("deep");
     } finally {
       view.unmount();
+    }
+  });
+
+  it("closes open picker when clicking drag-region header or tab bar above it", async () => {
+    const tabBar = document.createElement("nav");
+    tabBar.className = "tab-bar";
+    tabBar.setAttribute("data-tauri-drag-region", "deep");
+    document.body.appendChild(tabBar);
+
+    const simulateTauriDrag = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-tauri-drag-region="deep"]')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    document.addEventListener("mousedown", simulateTauriDrag);
+
+    const view = mountHeader({
+      repoContext: SAMPLE_REPO,
+    });
+    try {
+      const trigger = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Проект"]',
+      )!;
+      const header = view.container.querySelector<HTMLElement>(".app-header")!;
+
+      trigger.click();
+      await nextTick();
+      const menu = view.container.querySelector<HTMLElement>(".menu")!;
+      expect(menu).not.toBeNull();
+      expect(menu.getAttribute("data-tauri-drag-region")).toBe("false");
+
+      // Mousedown inside menu keeps it open
+      menu.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      await nextTick();
+      expect(view.container.querySelector(".menu")).not.toBeNull();
+
+      // Clicking the header drag-region bar closes the menu
+      header.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      await nextTick();
+      expect(view.container.querySelector(".menu")).toBeNull();
+
+      // Reopen and click the tab bar above it
+      trigger.click();
+      await nextTick();
+      expect(view.container.querySelector(".menu")).not.toBeNull();
+
+      tabBar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      await nextTick();
+      expect(view.container.querySelector(".menu")).toBeNull();
+
+      // Reopen and click trigger button to toggle closed without reopening
+      trigger.click();
+      await nextTick();
+      expect(view.container.querySelector(".menu")).not.toBeNull();
+
+      trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      trigger.click();
+      await nextTick();
+      expect(view.container.querySelector(".menu")).toBeNull();
+    } finally {
+      document.removeEventListener("mousedown", simulateTauriDrag);
+      view.unmount();
+      tabBar.remove();
     }
   });
 });

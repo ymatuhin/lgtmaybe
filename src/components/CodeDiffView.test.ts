@@ -129,13 +129,14 @@ it("scrolls the feed when a vertical trackpad gesture drifts sideways", () => {
 const waitForSelectionMenu = () =>
   new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => nextTick());
 
-it.each(["unified", "split"] as const)("copies line references and code snippets in %s", async viewMode => {
+it.each(["unified", "split"] as const)("copies line references, snippets, and opens in editor in %s", async viewMode => {
   const container = document.body.appendChild(document.createElement("div"));
   const onCopyLineReference = vi.fn();
   const onCopyCodeSnippet = vi.fn();
+  const onOpenInEditor = vi.fn();
   const app = createApp(CodeDiffView, {
     detail: exampleDetail(), viewMode, wordWrap: true, collapseImports: false,
-    shikiTheme: "dark-plus", onCopyLineReference, onCopyCodeSnippet,
+    shikiTheme: "dark-plus", onCopyLineReference, onCopyCodeSnippet, onOpenInEditor,
   });
   app.mount(container);
   try {
@@ -153,7 +154,7 @@ it.each(["unified", "split"] as const)("copies line references and code snippets
     code.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     await waitForSelectionMenu();
     expect(menu.showPopover).toHaveBeenCalledTimes(1);
-    expect(actionButtons()).toHaveLength(2);
+    expect(actionButtons()).toHaveLength(3);
 
     if (viewMode === "unified") {
       actionButtons()[0].click();
@@ -175,15 +176,34 @@ it.each(["unified", "split"] as const)("copies line references and code snippets
     }
     expect(menu.hidePopover).toHaveBeenCalledTimes(1);
 
-    // Clicking the line number copies the single-line reference immediately without opening the popover
+    // Clicking the line number opens the line action menu with copy ref, snippet, and open in editor
     container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
     await nextTick();
-    expect(menu.showPopover).toHaveBeenCalledTimes(1);
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+    actionButtons()[2].click();
+    expect(onOpenInEditor).toHaveBeenCalledWith({
+      line: 2,
+      side: "after",
+    });
+    expect(menu.hidePopover).toHaveBeenCalledTimes(2);
+
+    // Opening line menu and clicking copy ref copies the single-line reference
+    container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
+    await nextTick();
+    actionButtons()[0].click();
     expect(onCopyLineReference).toHaveBeenLastCalledWith({
       startLine: 2,
       endLine: 2,
       side: "after",
     });
+
+    // Clicking the same line number again closes the menu
+    container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
+    await nextTick();
+    expect(menu.showPopover).toHaveBeenCalledTimes(4);
+    container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
+    await nextTick();
+    expect(menu.hidePopover).toHaveBeenCalledTimes(4);
   } finally {
     window.getSelection()!.removeAllRanges();
     app.unmount();
@@ -444,5 +464,159 @@ it("merges adjacent gaps and collapsed imports into one row with a single expand
     expect(restoredGapLabels).toEqual(["2", "23", "10"]);
   } finally {
     app.unmount();
+  }
+});
+
+it("drops redundant whole-line insert/delete spans while keeping partial word-diff spans", () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    {
+      kind: "added",
+      oldLineNumber: null,
+      newLineNumber: 1,
+      text: "  const wholeAdded = 1;",
+      spans: [{ operation: "insert", startCol: 2, endCol: 23 }],
+      moveArrow: null,
+    },
+    {
+      kind: "deleted",
+      oldLineNumber: 2,
+      newLineNumber: null,
+      text: "  const oldName = 2;",
+      spans: [{ operation: "delete", startCol: 8, endCol: 15 }],
+      moveArrow: null,
+    },
+  ];
+
+  const container = document.createElement("div");
+  const app = createApp(() => h(CodeDiffView, {
+    detail, viewMode: "unified", wordWrap: true, collapseImports: false, shikiTheme: "dark-plus",
+  }));
+  app.mount(container);
+  try {
+    expect(container.querySelectorAll(".diff-span-insert")).toHaveLength(0);
+    const delSpans = container.querySelectorAll(".diff-span-delete");
+    expect(delSpans).toHaveLength(1);
+    expect(delSpans[0].textContent).toBe("oldName");
+  } finally {
+    app.unmount();
+  }
+});
+
+it("expands a collapsed gap in scrollToLine when the target line is hidden inside it", async () => {
+  const detail = exampleDetail();
+  const container = document.createElement("div");
+  const diffRef = ref<InstanceType<typeof CodeDiffView> | null>(null);
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      ref: diffRef,
+      detail,
+      viewMode: "unified",
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    expect(container.querySelector(".diff-gap-row")).not.toBeNull();
+    const ok = await diffRef.value!.scrollToLine(1, "after");
+    await nextTick();
+    expect(ok).toBe(true);
+    expect(container.querySelector(".diff-gap-row")).toBeNull();
+    expect(container.textContent).toContain("type DisplayRow =");
+  } finally {
+    app.unmount();
+  }
+});
+
+it.each(["unified", "split"] as const)("highlights search match substring inside the target line in %s", (viewMode) => {
+  const detail = exampleDetail();
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode,
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+      searchHighlight: {
+        side: "after",
+        line: 2,
+        startCol: 2,
+        endCol: 8,
+      },
+    }),
+  );
+  app.mount(container);
+  try {
+    const matches = container.querySelectorAll(".diff-search-match");
+    expect(matches).toHaveLength(1);
+    expect(matches[0].textContent).toBe("string");
+  } finally {
+    app.unmount();
+  }
+});
+
+it("closes line-actions popover on second click even after light-dismiss beforetoggle, and opens editor at newLineNumber on context left gutter", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].lines = [
+    {
+      kind: "context",
+      oldLineNumber: 10,
+      newLineNumber: 25,
+      text: "const same = true;",
+      spans: [],
+      moveArrow: null,
+    },
+  ];
+  const onOpenInEditor = vi.fn();
+  const container = document.body.appendChild(document.createElement("div"));
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: "unified",
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+      onOpenInEditor,
+    }),
+  );
+  app.mount(container);
+  try {
+    const menu = container.querySelector<HTMLElement>("[popover]")!;
+    menu.showPopover = vi.fn();
+    menu.hidePopover = vi.fn();
+    const leftGutter = container.querySelectorAll<HTMLButtonElement>("button.diff-lineno")[0];
+
+    // First click opens popover
+    leftGutter.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    leftGutter.click();
+    await nextTick();
+    expect(menu.showPopover).toHaveBeenCalledTimes(1);
+
+    // Editor button opens at newLineNumber (25), not oldLineNumber (10)
+    const buttons = menu.querySelectorAll<HTMLButtonElement>(".selection-btn");
+    buttons[2].click();
+    await nextTick();
+    expect(onOpenInEditor).toHaveBeenCalledWith({ line: 25, side: "before" });
+
+    // Re-open, simulate light-dismiss beforetoggle("closed") before second click
+    leftGutter.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    leftGutter.click();
+    await nextTick();
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+
+    leftGutter.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const closeEvt = new Event("beforetoggle");
+    Object.defineProperty(closeEvt, "newState", { value: "closed" });
+    menu.dispatchEvent(closeEvt);
+    leftGutter.click();
+    await nextTick();
+    expect(menu.showPopover).toHaveBeenCalledTimes(2);
+  } finally {
+    app.unmount();
+    container.remove();
   }
 });

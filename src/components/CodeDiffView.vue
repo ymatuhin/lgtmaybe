@@ -12,6 +12,7 @@ import type { ThemedToken } from "shiki";
 
 import { expandContextLines, loadFileLines } from "../api/tauri";
 import {
+  filterRedundantWholeLineSpans,
   getCachedHighlightLines,
   highlightLines,
   isSupportedSyntaxLanguage,
@@ -39,6 +40,12 @@ const props = defineProps<{
   shikiTheme: string;
   collapseImports: boolean;
   wordWrap: boolean;
+  searchHighlight?: {
+    side: DiffSide;
+    line: number;
+    startCol: number;
+    endCol: number;
+  } | null;
 }>();
 
 const emit = defineEmits<{
@@ -53,6 +60,7 @@ const emit = defineEmits<{
       snippet: string;
     },
   ];
+  openInEditor: [payload: { line: number; side: DiffSide }];
 }>();
 
 interface GapExpansionState {
@@ -242,6 +250,7 @@ interface CodeSelection {
   endLine: number;
   side: DiffSide;
   snippet: string;
+  editorLine?: number;
 }
 
 const selection = ref<CodeSelection | null>(null);
@@ -250,6 +259,8 @@ let selectionTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingMouseUp: ((event: MouseEvent) => void) | null = null;
 let scrollDismissTarget: HTMLElement | null = null;
 let dismissOnScroll = false;
+let suppressNextLineMenuClick: { side: DiffSide; line: number } | null = null;
+let lastLineTriggerEl: HTMLElement | null = null;
 
 function clearSelectionTimer() {
   if (selectionTimer != null) {
@@ -304,6 +315,7 @@ function resetSelectionState() {
 }
 
 let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+let jumpSeq = 0;
 
 function clearPulseTimer() {
   if (pulseTimer) {
@@ -327,6 +339,7 @@ const fileIdentity = computed(() => {
 
 // Reset per-file state when switching files or diff modes
 watch(fileIdentity, () => {
+  jumpSeq += 1;
   expandedGaps.value = {};
   inFlightGapIds.value = new Set();
   expandedImportHunks.value.clear();
@@ -588,8 +601,10 @@ watch(
   [fileIdentity, () => props.detail.language, () => props.shikiTheme],
   async ([_identity, language, shikiTheme], _prev, onCleanup) => {
     let cancelled = false;
+    const controller = new AbortController();
     onCleanup(() => {
       cancelled = true;
+      controller.abort();
     });
 
     fullFileHighlightSettled.value = false;
@@ -617,10 +632,12 @@ watch(
       if (cached) return cached;
 
       const lines = await loadFileLines(hash).catch(() => null);
-      if (!lines || lines.length === 0 || lines.length > MAX_FULL_FILE_HIGHLIGHT_LINES) {
+      if (cancelled || !lines || lines.length === 0 || lines.length > MAX_FULL_FILE_HIGHLIGHT_LINES) {
         return null;
       }
-      return highlightLines(cacheKey, lines, language, shikiTheme);
+      return highlightLines(cacheKey, lines, language, shikiTheme, {
+        signal: controller.signal,
+      });
     };
 
     const needsBefore = props.detail.hunks.some((hunk) =>
@@ -692,8 +709,10 @@ watch(
     if (!settled) return;
 
     let cancelled = false;
+    const controller = new AbortController();
     onCleanup(() => {
       cancelled = true;
+      controller.abort();
     });
 
     if (!needsFallback || keys.length === 0) {
@@ -712,6 +731,7 @@ watch(
       texts,
       language,
       shikiTheme,
+      { signal: controller.signal },
     );
 
     if (cancelled) return;
@@ -730,18 +750,32 @@ const renderedSegments = computed(() => {
   const tokens = syntaxMap.value;
   const beforeTokens = beforeFileTokens.value;
   const afterTokens = afterFileTokens.value;
+  const hl = props.searchHighlight ?? null;
+  const hlRange = hl ? { startCol: hl.startCol, endCol: hl.endCol } : null;
+
   for (const row of renderedRows.value) {
     if (row.kind === "unified-line") {
+      const matchRange =
+        hl &&
+        ((hl.side === "after" && row.line.newLineNumber === hl.line) ||
+          (hl.side === "before" && row.line.oldLineNumber === hl.line))
+          ? hlRange
+          : null;
       map.set(
         row.id,
         mergeSyntaxAndDiffSpans(
           row.line.text,
           resolveLineTokens(row.line, beforeTokens, afterTokens, tokens[row.tokenKey]),
-          row.line.spans,
+          filterRedundantWholeLineSpans(row.line),
+          matchRange,
         ),
       );
     } else if (row.kind === "split-row") {
       if (row.row.left) {
+        const leftMatch =
+          hl && hl.side === "before" && row.row.left.oldLineNumber === hl.line
+            ? hlRange
+            : null;
         map.set(
           `${row.id}:L`,
           mergeSyntaxAndDiffSpans(
@@ -752,11 +786,16 @@ const renderedSegments = computed(() => {
               afterTokens,
               tokens[row.leftKey],
             ),
-            row.row.left.spans,
+            filterRedundantWholeLineSpans(row.row.left),
+            leftMatch,
           ),
         );
       }
       if (row.row.right) {
+        const rightMatch =
+          hl && hl.side === "after" && row.row.right.newLineNumber === hl.line
+            ? hlRange
+            : null;
         map.set(
           `${row.id}:R`,
           mergeSyntaxAndDiffSpans(
@@ -767,7 +806,8 @@ const renderedSegments = computed(() => {
               afterTokens,
               tokens[row.rightKey],
             ),
-            row.row.right.spans,
+            filterRedundantWholeLineSpans(row.row.right),
+            rightMatch,
           ),
         );
       }
@@ -981,7 +1021,7 @@ function openSelectionMenu(
   menu.style.setProperty("--x", `${x}px`);
   menu.style.setProperty("--y", `${y}px`);
   setScrollDismiss(true);
-  menu.showPopover();
+  menu.showPopover?.();
 }
 
 function openMenuFromTextSelection(x: number, y: number) {
@@ -1106,14 +1146,35 @@ function showSelection(event: MouseEvent) {
 
 function onMenuToggle(event: ToggleEvent) {
   if (event.newState === "closed") {
+    const active = document.activeElement;
+    const focusWasInside = Boolean(
+      popover.value && active && popover.value.contains(active),
+    );
+    const shouldRestoreFocus =
+      Boolean(lastLineTriggerEl) &&
+      (focusWasInside || active === document.body || active == null);
+    const trigger = lastLineTriggerEl;
+    lastLineTriggerEl = null;
     resetSelectionState();
+    if (shouldRestoreFocus && trigger?.isConnected) {
+      trigger.focus();
+    }
   }
 }
 
 function closeSelectionMenu() {
+  const trigger = lastLineTriggerEl;
+  const active = document.activeElement;
+  const focusWasInside = Boolean(
+    popover.value && active && popover.value.contains(active),
+  );
+  lastLineTriggerEl = null;
   window.getSelection()?.removeAllRanges();
   resetSelectionState();
   popover.value?.hidePopover?.();
+  if (focusWasInside && trigger?.isConnected) {
+    trigger.focus();
+  }
 }
 
 function copySelectedReference() {
@@ -1130,21 +1191,117 @@ function copySelectedSnippet() {
   closeSelectionMenu();
 }
 
-function copyLineNumber(line: DiffLine, side: DiffSide) {
-  const targetNum =
-    side === "after" ? line.newLineNumber : line.oldLineNumber;
-  if (targetNum == null) return;
-  emit("copyLineReference", {
-    startLine: targetNum,
-    endLine: targetNum,
-    side,
-  });
+function openSelectedInEditor() {
+  if (!selection.value) return;
+  const { startLine, editorLine, side } = selection.value;
+  emit("openInEditor", { line: editorLine ?? startLine, side });
+  closeSelectionMenu();
 }
 
-function scrollToLine(
+function onLineButtonPointerDown(line: DiffLine, side: DiffSide) {
+  const targetNum =
+    side === "after" ? line.newLineNumber : line.oldLineNumber;
+  if (
+    targetNum != null &&
+    selection.value &&
+    selection.value.side === side &&
+    selection.value.startLine === targetNum &&
+    selection.value.endLine === targetNum
+  ) {
+    suppressNextLineMenuClick = { side, line: targetNum };
+  } else {
+    suppressNextLineMenuClick = null;
+  }
+}
+
+function openLineMenu(event: MouseEvent, line: DiffLine, side: DiffSide) {
+  const targetNum =
+    side === "after" ? line.newLineNumber : line.oldLineNumber;
+  if (targetNum == null) {
+    suppressNextLineMenuClick = null;
+    return;
+  }
+  const suppressed =
+    suppressNextLineMenuClick?.side === side &&
+    suppressNextLineMenuClick?.line === targetNum;
+  suppressNextLineMenuClick = null;
+  if (
+    suppressed ||
+    (selection.value &&
+      selection.value.side === side &&
+      selection.value.startLine === targetNum &&
+      selection.value.endLine === targetNum)
+  ) {
+    closeSelectionMenu();
+    return;
+  }
+  window.getSelection()?.removeAllRanges();
+  const targetEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+  lastLineTriggerEl = targetEl;
+  const rect = targetEl?.getBoundingClientRect();
+  let x = event.clientX;
+  let y = event.clientY;
+  let placement: "above" | "below" = "below";
+  if (rect && (rect.width > 0 || rect.height > 0)) {
+    x = rect.right + 8;
+    if (rect.top >= POPOVER_CLEARANCE) {
+      y = rect.top;
+      placement = "above";
+    } else {
+      y = rect.bottom;
+      placement = "below";
+    }
+  }
+  openSelectionMenu(
+    {
+      startLine: targetNum,
+      endLine: targetNum,
+      side,
+      snippet: line.text,
+      editorLine: line.newLineNumber ?? targetNum,
+    },
+    x,
+    y,
+    placement,
+  );
+  if (event.detail === 0) {
+    void nextTick(() => {
+      popover.value?.querySelector<HTMLButtonElement>(".selection-btn")?.focus();
+    });
+  }
+}
+
+function findGapContainingLine(
+  targetLine: number,
+  side: DiffSide,
+): CollapsedGap | null {
+  const gaps: CollapsedGap[] = [];
+  for (const hunk of props.detail.hunks) {
+    if (hunk.gapBefore) gaps.push(hunk.gapBefore);
+  }
+  if (props.detail.trailingGap) {
+    gaps.push(props.detail.trailingGap);
+  }
+  for (const gap of gaps) {
+    const exp = expandedGaps.value[gap.id];
+    if (exp?.fullyExpanded) continue;
+    const topLen = exp?.topLines.length ?? 0;
+    const botLen = exp?.bottomLines.length ?? 0;
+    const start = (side === "after" ? gap.newStart : gap.oldStart) + topLen;
+    const end = (side === "after" ? gap.newEnd : gap.oldEnd) - botLen;
+    if (start <= end && targetLine >= start && targetLine <= end) {
+      return gap;
+    }
+  }
+  return null;
+}
+
+async function scrollToLine(
   targetLine: number,
   targetSide: DiffSide = "after",
-): boolean {
+): Promise<boolean> {
+  const myJumpSeq = ++jumpSeq;
+  const identityAtJump = fileIdentity.value;
   const altSide: DiffSide = targetSide === "after" ? "before" : "after";
 
   if (props.collapseImports) {
@@ -1180,7 +1337,30 @@ function scrollToLine(
     if (idx >= 0) effectiveSide = altSide;
   }
 
-  // Fallback to closest visible line if target line is inside a collapsed gap
+  // If the target line is inside a collapsed gap, expand that gap and retry
+  if (idx < 0) {
+    const gapOnTarget = findGapContainingLine(targetLine, targetSide);
+    const gapOnAlt = gapOnTarget ? null : findGapContainingLine(targetLine, altSide);
+    const containingGap = gapOnTarget ?? gapOnAlt;
+    if (containingGap) {
+      await expandGap(containingGap, "all");
+      if (myJumpSeq !== jumpSeq || fileIdentity.value !== identityAtJump) {
+        return false;
+      }
+      effectiveSide = targetSide;
+      idx = displayRows.value.findIndex(
+        (row) => rowLineNumber(row, targetSide) === targetLine,
+      );
+      if (idx < 0) {
+        idx = displayRows.value.findIndex(
+          (row) => rowLineNumber(row, altSide) === targetLine,
+        );
+        if (idx >= 0) effectiveSide = altSide;
+      }
+    }
+  }
+
+  // Fallback to closest visible line if target line is still not present
   if (idx < 0) {
     let bestDist = Number.POSITIVE_INFINITY;
     displayRows.value.forEach((row, i) => {
@@ -1202,6 +1382,7 @@ function scrollToLine(
     visibleRowLimit.value = idx + 50;
   }
   void nextTick(() => {
+    if (myJumpSeq !== jumpSeq || fileIdentity.value !== identityAtJump) return;
     const rowEl = containerRef.value?.querySelector<HTMLElement>(
       `[data-row-id="${CSS.escape(targetRow.id)}"]`,
     );
@@ -1223,7 +1404,7 @@ function scrollToLine(
 
 function jumpToMoveTarget(targetLine: number, direction: MoveDirection) {
   const targetSide: DiffSide = direction === "to" ? "after" : "before";
-  scrollToLine(targetLine, targetSide);
+  void scrollToLine(targetLine, targetSide);
 }
 
 function copySelectedLocation(): boolean {
@@ -1272,9 +1453,10 @@ defineExpose({ copySelectedLocation, scrollToLine });
                 v-if="line && lineNumber != null"
                 type="button"
                 class="diff-lineno tabular"
-                :title="m.codeDiff.copyLineTitle"
-                :aria-label="m.codeDiff.copyLineAria(lineNumber)"
-                @click="copyLineNumber(line, side)"
+                :title="m.codeDiff.lineActionsTitle"
+                :aria-label="m.codeDiff.lineActionsAria(lineNumber)"
+                @pointerdown="onLineButtonPointerDown(line, side)"
+                @click="openLineMenu($event, line, side)"
               >
                 {{ lineNumber }}
               </button>
@@ -1292,7 +1474,10 @@ defineExpose({ copySelectedLocation, scrollToLine });
                   v-for="(seg, sIdx) in renderedSegments.get(segmentKey) ?? []"
                   :key="sIdx"
                   :style="seg.color ? { color: seg.color } : undefined"
-                  :class="seg.operation ? `diff-span-${seg.operation}` : undefined"
+                  :class="[
+                    seg.operation ? `diff-span-${seg.operation}` : undefined,
+                    seg.searchMatch ? 'diff-search-match' : undefined,
+                  ]"
                 >{{ seg.text }}</span>
                 <button
                   v-if="line.moveArrow"
@@ -1404,9 +1589,10 @@ defineExpose({ copySelectedLocation, scrollToLine });
               v-if="row.line.oldLineNumber != null"
               type="button"
               class="diff-lineno tabular"
-              :title="m.codeDiff.copyLineTitle"
-              :aria-label="m.codeDiff.copyLineAria(row.line.oldLineNumber)"
-              @click="copyLineNumber(row.line, 'before')"
+              :title="m.codeDiff.lineActionsTitle"
+              :aria-label="m.codeDiff.lineActionsAria(row.line.oldLineNumber)"
+              @pointerdown="onLineButtonPointerDown(row.line, 'before')"
+              @click="openLineMenu($event, row.line, 'before')"
             >
               {{ row.line.oldLineNumber }}
             </button>
@@ -1415,9 +1601,10 @@ defineExpose({ copySelectedLocation, scrollToLine });
               v-if="row.line.newLineNumber != null"
               type="button"
               class="diff-lineno tabular"
-              :title="m.codeDiff.copyLineTitle"
-              :aria-label="m.codeDiff.copyLineAria(row.line.newLineNumber)"
-              @click="copyLineNumber(row.line, 'after')"
+              :title="m.codeDiff.lineActionsTitle"
+              :aria-label="m.codeDiff.lineActionsAria(row.line.newLineNumber)"
+              @pointerdown="onLineButtonPointerDown(row.line, 'after')"
+              @click="openLineMenu($event, row.line, 'after')"
             >
               {{ row.line.newLineNumber }}
             </button>
@@ -1434,7 +1621,10 @@ defineExpose({ copySelectedLocation, scrollToLine });
                 v-for="(seg, sIdx) in renderedSegments.get(row.id) ?? []"
                 :key="sIdx"
                 :style="seg.color ? { color: seg.color } : undefined"
-                :class="seg.operation ? `diff-span-${seg.operation}` : undefined"
+                :class="[
+                  seg.operation ? `diff-span-${seg.operation}` : undefined,
+                  seg.searchMatch ? 'diff-search-match' : undefined,
+                ]"
               >{{ seg.text }}</span>
               <button
                 v-if="row.line.moveArrow"
@@ -1493,6 +1683,15 @@ defineExpose({ copySelectedLocation, scrollToLine });
           @click="copySelectedSnippet"
         >
           <span>{{ m.codeDiff.copySnippet }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn-subtle selection-btn"
+          :title="m.codeDiff.openInEditorTitle"
+          @click="openSelectedInEditor"
+        >
+          <AppIcon name="external" small />
+          <span>{{ m.codeDiff.openInEditor }}</span>
         </button>
       </div>
     </div>

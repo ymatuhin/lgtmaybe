@@ -151,14 +151,57 @@ function createDefaultSettings(recentRepos: RecentRepo[] = []): AppSettings {
   };
 }
 
+export const OUTSIDE_STAGES_ID = "__outside_stages__";
+
+export function getOutsideStageEntries(
+  entries: DiffFileEntry[],
+  reviewContext: ReviewContext | null,
+): DiffFileEntry[] {
+  if (!reviewContext || reviewContext.stages.length === 0) {
+    return [];
+  }
+  const stagedPaths = new Set<string>();
+  for (const stage of reviewContext.stages) {
+    for (const file of stage.files) {
+      stagedPaths.add(file.path);
+    }
+  }
+  return entries.filter(
+    (entry) =>
+      !stagedPaths.has(entry.path) &&
+      !(entry.autoAccepted && entry.reviewStatus === "reviewed"),
+  );
+}
+
 const MAX_CONCURRENT_FILE_LOADS = 4;
 
 type LoadPriority = "high" | "normal";
 
 function compareSourceTargetKey(source: CompareSource): string {
-  if (source.kind === "uncommitted") return "uncommitted";
+  if (source.kind === "uncommitted") {
+    if (source.scope === "staged") return "uncommitted:staged";
+    if (source.scope === "worktree") return "uncommitted:worktree";
+    return "uncommitted";
+  }
   if (source.kind === "commit") return `commit:${source.sha}`;
-  return `range:${source.base}..${source.head}`;
+  return source.mergeBase
+    ? `range:${source.base}...${source.head}`
+    : `range:${source.base}..${source.head}`;
+}
+
+function matchesSessionTargetKey(
+  targetKey: string | undefined,
+  source: CompareSource,
+  headSha: string | null,
+): boolean {
+  const baseKey = compareSourceTargetKey(source);
+  if (source.kind === "uncommitted") {
+    return (
+      targetKey === baseKey ||
+      targetKey === `${baseKey}:${headSha || "unborn"}`
+    );
+  }
+  return targetKey === baseKey;
 }
 
 function workspaceTargetKey(
@@ -309,12 +352,42 @@ export function useReviewWorkspace() {
       : null,
   );
 
+  function matchesActiveTargetKey(targetKey: string | undefined): boolean {
+    if (!targetKey) return false;
+    const baseKey = compareSourceTargetKey(compareSource.value);
+    if (compareSource.value.kind === "uncommitted") {
+      const sessionKey = session.value?.targetKey;
+      const matchesLoadedSession = Boolean(
+        sessionKey &&
+          (sessionKey === baseKey ||
+            (sessionKey.startsWith(`${baseKey}:`) &&
+              !sessionKey.slice(baseKey.length + 1).includes(":"))) &&
+          targetKey === sessionKey,
+      );
+      return (
+        matchesLoadedSession ||
+        matchesSessionTargetKey(
+          targetKey,
+          compareSource.value,
+          repoContext.value?.headSha ?? null,
+        )
+      );
+    }
+    return matchesSessionTargetKey(targetKey, compareSource.value, null);
+  }
+
   const activeReviewContext = computed<ReviewContext | null>(() => {
     const ctx = session.value?.reviewContext;
     if (!repoContext.value || !ctx || entries.value.length === 0) {
       return null;
     }
-    if (session.value?.targetKey !== compareSourceTargetKey(compareSource.value)) {
+    if (
+      !matchesSessionTargetKey(
+        session.value?.targetKey,
+        compareSource.value,
+        repoContext.value.headSha ?? null,
+      )
+    ) {
       return null;
     }
     const existing = entriesByPath.value;
@@ -344,18 +417,47 @@ export function useReviewWorkspace() {
     return { ...ctx, summary, stages };
   });
 
+  const outsideStageEntries = computed<DiffFileEntry[]>(() =>
+    getOutsideStageEntries(entries.value, activeReviewContext.value),
+  );
+
+  const outsideStage = computed<ReviewStage | null>(() => {
+    const list = outsideStageEntries.value;
+    if (list.length === 0 || !activeReviewContext.value) return null;
+    return {
+      id: OUTSIDE_STAGES_ID,
+      title: messages.value.reviewContext.outsideStagesLabel,
+      description: "",
+      order: activeReviewContext.value.stages.length + 1,
+      files: list.map((entry) => ({
+        path: entry.path,
+        note: null,
+        symbol: null,
+      })),
+    };
+  });
+
   const selectedStageIndex = computed<number>(() => {
-    if (!selectedStageId.value || !activeReviewContext.value) return -1;
+    if (
+      !selectedStageId.value ||
+      selectedStageId.value === OUTSIDE_STAGES_ID ||
+      !activeReviewContext.value
+    ) {
+      return -1;
+    }
     return activeReviewContext.value.stages.findIndex(
       (s) => s.id === selectedStageId.value,
     );
   });
 
-  const selectedStage = computed<ReviewStage | null>(() =>
-    selectedStageIndex.value >= 0
+  const selectedStage = computed<ReviewStage | null>(() => {
+    if (selectedStageId.value === OUTSIDE_STAGES_ID) {
+      return outsideStage.value;
+    }
+    return selectedStageIndex.value >= 0
       ? (activeReviewContext.value?.stages[selectedStageIndex.value] ?? null)
-      : null,
-  );
+      : null;
+  });
 
   const selectedStageNumber = computed<number | null>(() =>
     selectedStageIndex.value >= 0 ? selectedStageIndex.value + 1 : null,
@@ -364,6 +466,26 @@ export function useReviewWorkspace() {
   const nextStage = computed<ReviewStage | null>(() => {
     if (selectedStageIndex.value < 0 || !activeReviewContext.value) return null;
     return activeReviewContext.value.stages[selectedStageIndex.value + 1] ?? null;
+  });
+
+  const reviewNotesByPath = computed<Map<string, string[]>>(() => {
+    const map = new Map<string, string[]>();
+    const ctx = activeReviewContext.value;
+    if (!ctx || selectedStage.value?.id === OUTSIDE_STAGES_ID) return map;
+    const stages = selectedStage.value ? [selectedStage.value] : ctx.stages;
+    for (const stage of stages) {
+      for (const file of stage.files) {
+        const note = file.note?.trim();
+        if (!note) continue;
+        const existing = map.get(file.path);
+        if (existing) {
+          if (!existing.includes(note)) existing.push(note);
+        } else {
+          map.set(file.path, [note]);
+        }
+      }
+    }
+    return map;
   });
 
   function isStageFullyReviewed(stage: ReviewStage): boolean {
@@ -448,9 +570,13 @@ export function useReviewWorkspace() {
   const sourceLabel = computed(() => {
     const src = compareSource.value;
     const msg = messages.value.workspace;
-    if (src.kind === "uncommitted") return msg.uncommittedSource;
+    if (src.kind === "uncommitted") {
+      if (src.scope === "staged") return msg.uncommittedStagedSource;
+      if (src.scope === "worktree") return msg.uncommittedWorktreeSource;
+      return msg.uncommittedSource;
+    }
     if (src.kind === "commit") return msg.commitSource(src.sha.slice(0, 7));
-    return `${src.base}..${src.head}`;
+    return src.mergeBase ? `${src.base}...${src.head}` : `${src.base}..${src.head}`;
   });
 
   function notify(message: string) {
@@ -605,7 +731,11 @@ export function useReviewWorkspace() {
         ) {
           return;
         }
-        if (compareSource.value.kind !== "uncommitted" && !gitChanged) {
+        if (
+          (compareSource.value.kind !== "uncommitted" ||
+            compareSource.value.scope === "staged") &&
+          !gitChanged
+        ) {
           return;
         }
         pendingGitChanged = pendingGitChanged || gitChanged;
@@ -626,7 +756,7 @@ export function useReviewWorkspace() {
         if (
           !repoContext.value ||
           repoContext.value.rootPath !== payload.repoPath ||
-          compareSourceTargetKey(compareSource.value) !== payload.targetKey ||
+          !matchesActiveTargetKey(payload.targetKey) ||
           payload.updates.length === 0
         ) {
           return;
@@ -645,16 +775,36 @@ export function useReviewWorkspace() {
           ) {
             return entry;
           }
+          const existingRec = session.value?.reviewedFiles?.[entry.path];
+          const hasManualReview = Boolean(existingRec && !existingRec.autoAccepted);
+          const isManuallyUnreviewed =
+            session.value?.manuallyUnreviewedHashes?.[entry.path] === entry.contentHash;
+          const canAutoAccept =
+            Boolean(upd.autoAccepted) &&
+            entry.reviewStatus === "unreviewed" &&
+            !isManuallyUnreviewed &&
+            !hasManualReview;
           anyChanged = true;
           return {
             ...entry,
             changeBadge: upd.changeBadge,
             mechanical: upd.mechanical,
             changedDefinitions: upd.changedDefinitions,
+            ...(canAutoAccept
+              ? {
+                  reviewStatus: "reviewed" as const,
+                  autoAccepted: true,
+                  autoAcceptRuleId: upd.autoAcceptRuleId ?? null,
+                  autoAcceptRuleName: upd.autoAcceptRuleName ?? null,
+                }
+              : {}),
           };
         });
         if (anyChanged) {
           entries.value = nextEntries;
+          if (selectedStageId.value && !selectedStage.value) {
+            selectedStageId.value = null;
+          }
         }
       });
     } catch {
@@ -1037,7 +1187,7 @@ export function useReviewWorkspace() {
         ? msg.loadingUncommitted
         : source.kind === "commit"
           ? msg.loadingCommit(source.sha.slice(0, 7))
-          : msg.loadingRange(source.base, source.head);
+          : msg.loadingRange(source.base, source.head, source.mergeBase);
     compareSource.value = source;
     resetDiffState();
     loadingContextLabel.value = label;
@@ -1529,6 +1679,28 @@ export function useReviewWorkspace() {
     patchSettings({ markdownPreviewMode: mode });
   }
 
+  function setMarkdownViewMode(
+    path: string,
+    mode: "code" | "preview" | "after" | "split",
+  ) {
+    if (mode === "code") {
+      if (isFileInPreview(path)) {
+        toggleFilePreview(path);
+      }
+      return;
+    }
+    if (mode === "preview") {
+      if (!isFileInPreview(path)) {
+        toggleFilePreview(path);
+      }
+      return;
+    }
+    setMarkdownPreviewMode(mode);
+    if (!isFileInPreview(path)) {
+      toggleFilePreview(path);
+    }
+  }
+
   async function setUiZoom(nextPercent: number) {
     const clamped = Math.min(200, Math.max(75, Math.round(nextPercent)));
     if (settings.value.uiZoomPercent === clamped) return;
@@ -1775,6 +1947,8 @@ export function useReviewWorkspace() {
     scopedDeletions,
     session,
     activeReviewContext,
+    outsideStageEntries,
+    reviewNotesByPath,
     isRightPanelOpen,
     selectedStageId,
     selectedStage,
@@ -1814,6 +1988,7 @@ export function useReviewWorkspace() {
     setViewMode,
     markdownPreviewMode,
     setMarkdownPreviewMode,
+    setMarkdownViewMode,
     setUiZoom,
     stepUiZoom,
     toggleIgnoreWhitespace,

@@ -3,7 +3,18 @@ use serde_json::Value;
 
 use crate::models::ChangeBadge;
 
+#[allow(dead_code)]
 pub fn classify_change(path: &str, before: &str, after: &str, diff: &Diff) -> Option<ChangeBadge> {
+    classify_change_with_code(path, before, after, diff, None)
+}
+
+pub fn classify_change_with_code(
+    path: &str,
+    before: &str,
+    after: &str,
+    diff: &Diff,
+    parsed_codes: Option<(&omnidiff::code::Code, &omnidiff::code::Code)>,
+) -> Option<ChangeBadge> {
     if path == "package.json" || path.ends_with("/package.json") {
         return dependency_change(before, after);
     }
@@ -12,8 +23,18 @@ pub fn classify_change(path: &str, before: &str, after: &str, diff: &Diff) -> Op
     }
     if path.ends_with(".vue") || path.ends_with(".svelte") {
         let vue = path.ends_with(".vue");
-        let (old_styles, old_template) = component_blocks(before, vue)?;
-        let (new_styles, new_template) = component_blocks(after, vue)?;
+        let (old_styles, old_template, new_styles, new_template) = match parsed_codes {
+            Some((before_code, after_code)) => {
+                let (os, ot) = component_blocks_from_code(before, before_code)?;
+                let (ns, nt) = component_blocks_from_code(after, after_code)?;
+                (os, ot, ns, nt)
+            }
+            None => {
+                let (os, ot) = component_blocks(before, vue)?;
+                let (ns, nt) = component_blocks(after, vue)?;
+                (os, ot, ns, nt)
+            }
+        };
         if old_styles == new_styles {
             return Some(ChangeBadge::StylesOnly);
         }
@@ -27,6 +48,10 @@ pub fn classify_change(path: &str, before: &str, after: &str, diff: &Diff) -> Op
 fn component_blocks(src: &str, vue: bool) -> Option<(String, String)> {
     let lang = if vue { Language::Vue } else { Language::HTML };
     let code = omnidiff::code::Code::parse_only(src, &lang);
+    component_blocks_from_code(src, &code)
+}
+
+fn component_blocks_from_code(src: &str, code: &omnidiff::code::Code) -> Option<(String, String)> {
     let root = code.ast.as_ref()?.root_node();
     let mut cursor = root.walk();
     let mut without_styles = String::new();

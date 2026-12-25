@@ -61,6 +61,8 @@ const emit = defineEmits<{
 
 const { locale, m } = useI18n();
 const collapsedDirs = ref(new Set<string>());
+const focusedRowId = ref<string | null>(null);
+const pendingFocusRowId = ref<string | null>(null);
 const scrollContainerRef = ref<HTMLElement | null>(null);
 let skipNextAutoScrollForPath: string | null = null;
 let prevFullyReviewedDirs = new Set<string>();
@@ -109,6 +111,8 @@ const isStageAllReviewed = computed(
 
 function resetTreeCollapseState() {
   collapsedDirs.value = new Set();
+  focusedRowId.value = null;
+  pendingFocusRowId.value = null;
   prevFullyReviewedDirs = new Set();
   skipNextAutoScrollForPath = null;
 }
@@ -136,6 +140,38 @@ const virtualizer = useVirtualizer(
     scrollPaddingStart: 28,
     scrollPaddingEnd: 28,
   })),
+);
+
+const activeTabRowId = computed<string | null>(() => {
+  const rows = visibleRows.value;
+  if (rows.length === 0) return null;
+  let candidateId = rows[0].id;
+  if (focusedRowId.value && rows.some((r) => r.id === focusedRowId.value)) {
+    candidateId = focusedRowId.value;
+  } else if (props.selectedFilePath) {
+    const selectedRow = rows.find(
+      (r) => r.kind === "file" && r.fullPath === props.selectedFilePath,
+    );
+    if (selectedRow) candidateId = selectedRow.id;
+  }
+  const virtualItems = virtualizer.value.getVirtualItems();
+  if (
+    virtualItems.length > 0 &&
+    !virtualItems.some((item) => rows[item.index]?.id === candidateId)
+  ) {
+    return rows[virtualItems[0].index]?.id ?? candidateId;
+  }
+  return candidateId;
+});
+
+watch(
+  () => virtualizer.value.getVirtualItems(),
+  () => {
+    if (pendingFocusRowId.value) {
+      tryFocusPendingRow();
+    }
+  },
+  { flush: "post" },
 );
 
 watch(
@@ -246,10 +282,137 @@ function handleSelectFile(path: string) {
 }
 
 function toggleDir(dirId: string) {
-  if (collapsedDirs.value.has(dirId)) {
-    collapsedDirs.value.delete(dirId);
+  const next = new Set(collapsedDirs.value);
+  if (next.has(dirId)) {
+    next.delete(dirId);
   } else {
-    collapsedDirs.value.add(dirId);
+    next.add(dirId);
+  }
+  collapsedDirs.value = next;
+}
+
+function findRowElement(rowId: string): HTMLElement | null {
+  const container = scrollContainerRef.value;
+  if (!container) return null;
+  const rows = container.querySelectorAll<HTMLElement>("[data-row-id]");
+  for (const el of rows) {
+    if (el.dataset.rowId === rowId) return el;
+  }
+  return null;
+}
+
+function tryFocusPendingRow(): boolean {
+  const targetId = pendingFocusRowId.value;
+  if (!targetId) return false;
+  if (!visibleRows.value.some((r) => r.id === targetId)) {
+    pendingFocusRowId.value = null;
+    return false;
+  }
+  const el = findRowElement(targetId);
+  if (!el) return false;
+  pendingFocusRowId.value = null;
+  el.focus();
+  return true;
+}
+
+function handleRowFocus(rowId: string) {
+  focusedRowId.value = rowId;
+  if (pendingFocusRowId.value && pendingFocusRowId.value !== rowId) {
+    pendingFocusRowId.value = null;
+  }
+}
+
+async function focusRowByIndex(index: number) {
+  const rows = visibleRows.value;
+  if (index < 0 || index >= rows.length) return;
+  const target = rows[index];
+  focusedRowId.value = target.id;
+  pendingFocusRowId.value = target.id;
+  const container = scrollContainerRef.value;
+  if (container && container.clientHeight > 0) {
+    virtualizer.value.scrollToIndex(index, { align: "auto" });
+  }
+  await nextTick();
+  tryFocusPendingRow();
+}
+
+function handleRowKeydown(
+  event: KeyboardEvent,
+  row: VisibleTreeRow,
+  index: number,
+) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  switch (event.key) {
+    case "ArrowDown":
+      event.preventDefault();
+      event.stopPropagation();
+      if (index + 1 < visibleRows.value.length) {
+        void focusRowByIndex(index + 1);
+      }
+      break;
+    case "ArrowUp":
+      event.preventDefault();
+      event.stopPropagation();
+      if (index - 1 >= 0) {
+        void focusRowByIndex(index - 1);
+      }
+      break;
+    case "ArrowRight":
+      event.preventDefault();
+      event.stopPropagation();
+      if (row.kind === "dir") {
+        if (!row.isExpanded) {
+          toggleDir(row.id);
+        } else {
+          const next = visibleRows.value[index + 1];
+          if (next && next.parentId === row.id) {
+            void focusRowByIndex(index + 1);
+          }
+        }
+      }
+      break;
+    case "ArrowLeft":
+      event.preventDefault();
+      event.stopPropagation();
+      if (row.kind === "dir" && row.isExpanded) {
+        toggleDir(row.id);
+      } else if (row.parentId) {
+        const parentIndex = visibleRows.value.findIndex(
+          (r) => r.id === row.parentId,
+        );
+        if (parentIndex >= 0) {
+          void focusRowByIndex(parentIndex);
+        }
+      }
+      break;
+    case "Home":
+      event.preventDefault();
+      event.stopPropagation();
+      void focusRowByIndex(0);
+      break;
+    case "End":
+      event.preventDefault();
+      event.stopPropagation();
+      void focusRowByIndex(visibleRows.value.length - 1);
+      break;
+    case "Enter":
+      event.preventDefault();
+      event.stopPropagation();
+      if (row.kind === "dir") {
+        toggleDir(row.id);
+      } else {
+        handleSelectFile(row.fullPath);
+      }
+      break;
+    case " ":
+      event.preventDefault();
+      event.stopPropagation();
+      if (row.kind === "dir") {
+        handleToggleDirReviewed(row);
+      } else {
+        emit("toggleReviewed", row.fullPath);
+      }
+      break;
   }
 }
 
@@ -355,8 +518,11 @@ function statusClass(status: FileStatus): string {
 
     <div v-if="selectedStage && !isSwitching" class="stage-filter-banner">
       <div class="stage-filter-head">
-        <span class="stage-filter-pill tabular">
-          {{ m.sidebar.stagePill(selectedStageNumber ?? null) }}
+        <span
+          v-if="selectedStageNumber != null"
+          class="stage-filter-pill tabular"
+        >
+          {{ m.sidebar.stagePill(selectedStageNumber) }}
         </span>
         <span class="stage-filter-title" :title="selectedStage.title">
           {{ selectedStage.title }}
@@ -449,6 +615,8 @@ function statusClass(status: FileStatus): string {
 
       <div
         v-else
+        role="tree"
+        :aria-label="m.sidebar.filesTitle"
         class="tree-virtual-container"
         :style="{ height: `${virtualizer.getTotalSize()}px` }"
       >
@@ -463,20 +631,26 @@ function statusClass(status: FileStatus): string {
         >
           <div
             v-if="visibleRows[vRow.index].kind === 'dir'"
-            role="button"
-            tabindex="0"
+            role="treeitem"
+            :tabindex="visibleRows[vRow.index].id === activeTabRowId ? 0 : -1"
+            :data-row-id="visibleRows[vRow.index].id"
             class="tree-row tree-dir"
-            :aria-expanded="visibleRows[vRow.index].isExpanded"
+            :aria-level="visibleRows[vRow.index].depth + 1"
+            :aria-setsize="visibleRows[vRow.index].setSize"
+            :aria-posinset="visibleRows[vRow.index].posInSet"
+            :aria-expanded="Boolean(visibleRows[vRow.index].isExpanded)"
+            aria-selected="false"
             :class="{
               'tree-dir-reviewed': isDirAllReviewed(visibleRows[vRow.index]),
             }"
             :style="{ '--tree-depth': visibleRows[vRow.index].depth }"
+            @focus="handleRowFocus(visibleRows[vRow.index].id)"
             @click="toggleDir(visibleRows[vRow.index].id)"
-            @keydown.enter.prevent="toggleDir(visibleRows[vRow.index].id)"
-            @keydown.space.prevent="toggleDir(visibleRows[vRow.index].id)"
+            @keydown="handleRowKeydown($event, visibleRows[vRow.index], vRow.index)"
           >
             <input
               type="checkbox"
+              tabindex="-1"
               class="review-check"
               :class="{
                 'review-check-auto': isDirAllAutoAccepted(visibleRows[vRow.index]),
@@ -525,9 +699,14 @@ function statusClass(status: FileStatus): string {
 
           <div
             v-else-if="visibleRows[vRow.index].entry"
-            role="button"
-            tabindex="0"
+            role="treeitem"
+            :tabindex="visibleRows[vRow.index].id === activeTabRowId ? 0 : -1"
+            :data-row-id="visibleRows[vRow.index].id"
             class="tree-row tree-file"
+            :aria-level="visibleRows[vRow.index].depth + 1"
+            :aria-setsize="visibleRows[vRow.index].setSize"
+            :aria-posinset="visibleRows[vRow.index].posInSet"
+            :aria-selected="visibleRows[vRow.index].fullPath === selectedFilePath"
             :aria-label="`${visibleRows[vRow.index].name}, ${statusLabel(visibleRows[vRow.index].entry!.status)}`"
             :aria-current="
               visibleRows[vRow.index].fullPath === selectedFilePath
@@ -541,16 +720,13 @@ function statusClass(status: FileStatus): string {
                 visibleRows[vRow.index].entry!.reviewStatus === 'reviewed',
             }"
             :style="{ '--tree-depth': visibleRows[vRow.index].depth }"
+            @focus="handleRowFocus(visibleRows[vRow.index].id)"
             @click="handleSelectFile(visibleRows[vRow.index].fullPath)"
-            @keydown.enter.prevent="
-              handleSelectFile(visibleRows[vRow.index].fullPath)
-            "
-            @keydown.space.prevent="
-              handleSelectFile(visibleRows[vRow.index].fullPath)
-            "
+            @keydown="handleRowKeydown($event, visibleRows[vRow.index], vRow.index)"
           >
             <input
               type="checkbox"
+              tabindex="-1"
               class="review-check"
               :class="{
                 'review-check-auto': isEntryAutoAccepted(
@@ -867,6 +1043,11 @@ function statusClass(status: FileStatus): string {
   background-repeat: repeat-x;
 }
 
+.tree-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .tree-dir {
   cursor: pointer;
   color: var(--text-secondary);
@@ -875,11 +1056,6 @@ function statusClass(status: FileStatus): string {
 
 .tree-dir:hover {
   background: var(--bg-hover);
-}
-
-.tree-dir:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .tree-dir-reviewed .row-name {
@@ -893,11 +1069,6 @@ function statusClass(status: FileStatus): string {
 
 .tree-file:hover {
   background: var(--bg-hover);
-}
-
-.tree-file:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .tree-file-selected {

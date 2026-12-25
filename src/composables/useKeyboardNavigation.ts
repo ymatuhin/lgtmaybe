@@ -36,6 +36,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 export function useKeyboardNavigation(actions: KeyboardActions): void {
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
     const hasMetaOrCtrl = event.metaKey || event.ctrlKey;
 
     // Cmd+P or Ctrl+P opens quick file/symbol search (EN/RU via event.code)

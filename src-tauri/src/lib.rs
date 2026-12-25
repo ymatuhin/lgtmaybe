@@ -23,19 +23,23 @@ use tauri::{
 
 use crate::auto_accept::{
     compile_auto_accept_rules, match_compiled_auto_accept_rule, resolve_file_review_state,
-    rules_need_mechanical_classification,
 };
 use crate::cli::split_command_line;
 use crate::diff_engine::{
-    DiffCache, compute_file_diff, load_cached_file_lines, load_context_lines, search_diff_entries,
+    CachedIncrementalEntry, DiffCache, IncrementalEntryKey, compute_file_diff,
+    compute_file_diff_from_sides, extract_searchable_lines, finalize_diff_search_matches,
+    load_cached_file_lines, load_context_lines, scan_file_diff_detail_matches,
+    scan_searchable_lines_matches,
 };
 use crate::git::{
-    RawChangedFile, get_repo_context, list_changed_files, list_commits, list_refs, parse_cli_ref,
-    read_file_after, read_file_after_batch, read_file_sides, read_file_sides_batch,
-    resolve_git_common_dir, resolve_git_dir, resolve_repo_root, resolve_review_scope_key,
-    switch_branch as git_switch_branch,
+    FileSideData, RawChangedFile, canonical_after_hash, get_repo_context, list_changed_files,
+    list_commits, list_refs, parse_cli_ref, read_file_after_batch_bounded,
+    read_file_after_bounded, read_file_sides, read_file_sides_batch_bounded,
+    read_file_sides_bounded, resolve_git_common_dir, resolve_git_dir, resolve_repo_root,
+    resolve_review_scope_key, resolve_session_target_key, switch_branch as git_switch_branch,
+    worktree_file_stamp,
 };
-use crate::images::build_image_diff;
+use crate::images::{MAX_INLINE_IMAGE_BYTES, build_image_diff_from_sides};
 use crate::models::{
     AppSettings, CliInstallResult, CommitEntry, CompareSource, ContextExpansion, DiffEngineMode,
     DiffEntriesResponse, DiffFileEntry, DiffSearchResponse, DiffSummariesEnrichedPayload,
@@ -52,13 +56,17 @@ const INLINE_AST_FILE_LIMIT: usize = 25;
 const AST_ENRICHMENT_BATCH_SIZE: usize = 25;
 const MAX_PENDING_AST_BYTES: usize = 64 * 1024 * 1024;
 
+type PendingAstEntry = (RawChangedFile, IncrementalEntryKey, Option<(Vec<u8>, Vec<u8>)>);
+type SearchMissEntry = (RawChangedFile, IncrementalEntryKey, Option<(String, String)>);
+
 struct AnalyzedFileEntry {
     entry: DiffFileEntry,
-    pending_ast: Option<(RawChangedFile, Vec<u8>, Vec<u8>)>,
+    pending_ast: Option<PendingAstEntry>,
 }
 
 struct PendingAstFile {
     raw: RawChangedFile,
+    inc_key: IncrementalEntryKey,
     sides: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -145,7 +153,7 @@ fn resolve_single_changed_file(
     source: &CompareSource,
     path: &str,
 ) -> Result<RawChangedFile, String> {
-    let target_key = source.target_key();
+    let target_key = resolve_session_target_key(repo_root, source);
     if let Some(cached) = diff_cache.get_changed_file(repo_path, &target_key, path) {
         return Ok(cached);
     }
@@ -168,15 +176,27 @@ fn read_single_diff_file(
     Ok((raw, before, after))
 }
 
+fn read_single_diff_file_bounded(
+    diff_cache: &DiffCache,
+    repo_path: &str,
+    repo_root: &Path,
+    source: &CompareSource,
+    path: &str,
+    max_bytes: usize,
+) -> Result<(RawChangedFile, FileSideData, FileSideData), String> {
+    let raw = resolve_single_changed_file(diff_cache, repo_path, repo_root, source, path)?;
+    let (before, after) = read_file_sides_bounded(repo_root, source, &raw, max_bytes);
+    Ok((raw, before, after))
+}
+
 fn resolve_before_for_review(
     storage: &Storage,
     session: &ReviewSession,
     path: &str,
     git_before: Vec<u8>,
-    after: &[u8],
+    after_hash: &str,
     since_last_review: bool,
 ) -> (Vec<u8>, bool, bool) {
-    let after_hash = sha256_hex(after);
     let reviewed_snapshot = session
         .reviewed_files
         .get(path)
@@ -188,6 +208,32 @@ fn resolve_before_for_review(
     let use_snapshot = since_last_review && can_show_since_last_review;
     let effective_before = if use_snapshot {
         reviewed_snapshot.unwrap_or(git_before)
+    } else {
+        git_before
+    };
+    (effective_before, can_show_since_last_review, use_snapshot)
+}
+
+fn resolve_before_for_review_sides(
+    storage: &Storage,
+    session: &ReviewSession,
+    path: &str,
+    git_before: FileSideData,
+    after_hash: &str,
+    since_last_review: bool,
+) -> (FileSideData, bool, bool) {
+    let reviewed_snapshot = session
+        .reviewed_files
+        .get(path)
+        .filter(|rec| !rec.auto_accepted && rec.content_hash != after_hash)
+        .and_then(|rec| storage.load_snapshot(&rec.content_hash));
+
+    let can_show_since_last_review = reviewed_snapshot.is_some();
+    let use_snapshot = since_last_review && can_show_since_last_review;
+    let effective_before = if use_snapshot {
+        reviewed_snapshot
+            .map(FileSideData::Loaded)
+            .unwrap_or(git_before)
     } else {
         git_before
     };
@@ -280,7 +326,7 @@ fn import_review_context_file(
         return Err("Review context does not match any file in the current diff".to_string());
     }
 
-    let target_key = source.target_key();
+    let target_key = resolve_session_target_key(root, source);
     storage
         .update_session(root_str, &target_key, |session| {
             session.review_context = Some(review_ctx);
@@ -506,7 +552,7 @@ async fn open_repo(
             if let Some(ctx_file) = context_path.as_deref().filter(|s| !s.trim().is_empty()) {
                 let effective_source = parsed_source
                     .clone()
-                    .unwrap_or(CompareSource::Uncommitted);
+                    .unwrap_or_else(CompareSource::uncommitted_all);
                 match import_review_context_file(
                     &storage,
                     &root,
@@ -609,178 +655,307 @@ async fn load_diff_entries(
     let repo_path_for_bg = repo_path.clone();
     let source_for_bg = source.clone();
 
-    let (response, mut pending_ast, line_limit, byte_limit) = tokio::task::spawn_blocking(move || {
-        let settings = storage.load_settings();
-        let target_key = source.target_key();
-        let session = storage.load_session(&repo_path, &target_key);
-        let root = PathBuf::from(&repo_path);
-        let raw_files = list_changed_files(&root, &source)?;
-        diff_cache.store_changed_files(&repo_path, &target_key, &raw_files);
+    let (response, mut pending_ast, target_key_for_bg, bg_rules, line_limit, byte_limit) =
+        tokio::task::spawn_blocking(move || {
+            let settings = storage.load_settings();
+            let root = PathBuf::from(&repo_path);
+            let target_key = resolve_session_target_key(&root, &source);
+            let session = storage.load_session(&repo_path, &target_key);
+            let raw_files = list_changed_files(&root, &source)?;
+            diff_cache.store_changed_files(&repo_path, &target_key, &raw_files);
 
-        let line_limit = settings.large_file_line_limit;
-        let byte_limit = settings.large_file_byte_limit;
-        let compiled_rules = compile_auto_accept_rules(&settings.auto_accept_rules);
-        let should_compute_ast_inline =
-            rules_need_mechanical_classification(&settings.auto_accept_rules)
-                || raw_files.len() <= INLINE_AST_FILE_LIMIT;
+            let line_limit = settings.large_file_line_limit;
+            let byte_limit = settings.large_file_byte_limit;
+            let compiled_rules = compile_auto_accept_rules(&settings.auto_accept_rules);
+            let should_compute_ast_inline = raw_files.len() <= INLINE_AST_FILE_LIMIT;
 
-        let sides = read_file_sides_batch(&root, &source, &raw_files);
-
-        let analyzed: Vec<AnalyzedFileEntry> = raw_files
-            .into_par_iter()
-            .zip(sides.into_par_iter())
-            .map(|(raw, (before, after))| {
-                let (before_hash, after_hash, summary) = if should_compute_ast_inline {
-                    diff_cache.get_or_compute_summary(
-                        raw.status,
-                        raw.old_path.as_deref(),
-                        &raw.path,
-                        &before,
-                        &after,
+            let uses_worktree = source.reads_worktree_after();
+            let keyed_files: Vec<(RawChangedFile, IncrementalEntryKey)> = raw_files
+                .into_par_iter()
+                .map(|raw| {
+                    let after_stamp = if uses_worktree {
+                        worktree_file_stamp(&root, &raw)
+                    } else {
+                        raw.new_oid.clone().unwrap_or_default()
+                    };
+                    let inc_key = IncrementalEntryKey {
+                        repo_path: repo_path.clone(),
+                        path: raw.path.clone(),
+                        old_path: raw.old_path.clone(),
+                        status_code: raw.status as u8,
+                        old_mode: raw.old_mode.clone(),
+                        new_mode: raw.new_mode.clone(),
+                        old_oid: raw.old_oid.clone(),
+                        after_stamp,
                         line_limit,
                         byte_limit,
-                    )
-                } else {
-                    diff_cache.get_or_compute_summary_fast(
-                        raw.status,
-                        raw.old_path.as_deref(),
+                    };
+                    (raw, inc_key)
+                })
+                .collect();
+
+            let mut ordered: Vec<Option<AnalyzedFileEntry>> =
+                (0..keyed_files.len()).map(|_| None).collect();
+            let mut misses: Vec<(usize, RawChangedFile, IncrementalEntryKey)> = Vec::new();
+
+            for (idx, (raw, inc_key)) in keyed_files.into_iter().enumerate() {
+                if let Some(hit) = diff_cache.get_incremental_entry(&inc_key)
+                    && (!should_compute_ast_inline || hit.summary.is_ast_settled)
+                {
+                    let changed_lines = hit.summary.additions + hit.summary.deletions;
+                    let matched_rule = match_compiled_auto_accept_rule(
+                        &compiled_rules,
                         &raw.path,
-                        &before,
-                        &after,
-                        line_limit,
-                        byte_limit,
-                    )
-                };
-
-                let changed_lines = summary.additions + summary.deletions;
-                let matched_rule = match_compiled_auto_accept_rule(
-                    &compiled_rules,
-                    &raw.path,
-                    summary.mechanical.as_ref().map(|m| m.category),
-                    changed_lines,
-                );
-
-                let manually_unreviewed = session
-                    .manually_unreviewed_hashes
-                    .get(&raw.path)
-                    .is_some_and(|h| h == &after_hash);
-
-                let resolved = resolve_file_review_state(
-                    session.reviewed_files.get(&raw.path),
-                    &after_hash,
-                    matched_rule.is_some(),
-                    manually_unreviewed,
-                );
-                let needs_bg_ast = !should_compute_ast_inline && !summary.is_ast_settled;
-                let before_len = before.len();
-                let after_len = after.len();
-                let accepted_rule = matched_rule.filter(|_| resolved.auto_accepted);
-
-                let entry = DiffFileEntry {
-                    path: raw.path.clone(),
-                    old_path: raw.old_path.clone(),
-                    status: raw.status,
-                    additions: summary.additions,
-                    deletions: summary.deletions,
-                    is_binary: summary.is_binary,
-                    is_image: summary.is_image,
-                    is_large: summary.is_large,
-                    is_minified: summary.is_minified,
-                    before_size_bytes: before_len,
-                    after_size_bytes: after_len,
-                    before_line_count: summary.before_line_count,
-                    after_line_count: summary.after_line_count,
-                    before_hash,
-                    content_hash: after_hash,
-                    change_badge: summary.change_badge,
-                    mechanical: summary.mechanical.clone(),
-                    auto_accepted: resolved.auto_accepted,
-                    auto_accept_rule_id: accepted_rule.map(|rule| rule.id.clone()),
-                    auto_accept_rule_name: accepted_rule.map(|rule| rule.name.clone()),
-                    review_status: resolved.review_status,
-                    changed_definitions: summary.changed_definitions.clone(),
-                };
-                AnalyzedFileEntry {
-                    entry,
-                    pending_ast: needs_bg_ast.then_some((raw, before, after)),
-                }
-            })
-            .collect();
-
-        let mut entries = Vec::with_capacity(analyzed.len());
-        let mut pending_ast: Vec<PendingAstFile> = Vec::new();
-        let mut retained_bytes = 0usize;
-        let mut total_additions = 0usize;
-        let mut total_deletions = 0usize;
-
-        for item in analyzed {
-            total_additions += item.entry.additions;
-            total_deletions += item.entry.deletions;
-            if let Some((raw, before, after)) = item.pending_ast {
-                let pair_bytes = before.len() + after.len();
-                if retained_bytes + pair_bytes <= MAX_PENDING_AST_BYTES {
-                    retained_bytes += pair_bytes;
-                    pending_ast.push(PendingAstFile {
-                        raw,
-                        sides: Some((before, after)),
+                        hit.summary.mechanical.as_ref().map(|m| m.category),
+                        changed_lines,
+                    );
+                    let manually_unreviewed = session
+                        .manually_unreviewed_hashes
+                        .get(&raw.path)
+                        .is_some_and(|h| h == &hit.after_hash);
+                    let resolved = resolve_file_review_state(
+                        session.reviewed_files.get(&raw.path),
+                        &hit.after_hash,
+                        matched_rule.is_some(),
+                        manually_unreviewed,
+                    );
+                    let needs_bg_ast = !should_compute_ast_inline && !hit.summary.is_ast_settled;
+                    let accepted_rule = matched_rule.filter(|_| resolved.auto_accepted);
+                    let entry = DiffFileEntry {
+                        path: raw.path.clone(),
+                        old_path: raw.old_path.clone(),
+                        status: raw.status,
+                        additions: hit.summary.additions,
+                        deletions: hit.summary.deletions,
+                        is_binary: hit.summary.is_binary,
+                        is_image: hit.summary.is_image,
+                        is_large: hit.summary.is_large,
+                        is_minified: hit.summary.is_minified,
+                        before_size_bytes: hit.before_size_bytes,
+                        after_size_bytes: hit.after_size_bytes,
+                        before_line_count: hit.summary.before_line_count,
+                        after_line_count: hit.summary.after_line_count,
+                        before_hash: hit.before_hash,
+                        content_hash: hit.after_hash,
+                        change_badge: hit.summary.change_badge,
+                        mechanical: hit.summary.mechanical.clone(),
+                        auto_accepted: resolved.auto_accepted,
+                        auto_accept_rule_id: accepted_rule.map(|rule| rule.id.clone()),
+                        auto_accept_rule_name: accepted_rule.map(|rule| rule.name.clone()),
+                        review_status: resolved.review_status,
+                        changed_definitions: hit.summary.changed_definitions.clone(),
+                    };
+                    ordered[idx] = Some(AnalyzedFileEntry {
+                        entry,
+                        pending_ast: needs_bg_ast.then_some((raw, inc_key, None)),
                     });
                 } else {
-                    pending_ast.push(PendingAstFile { raw, sides: None });
+                    misses.push((idx, raw, inc_key));
                 }
             }
-            entries.push(item.entry);
-        }
 
-        let mut updated_session = session;
+            if !misses.is_empty() {
+                let miss_raws: Vec<RawChangedFile> =
+                    misses.iter().map(|(_, raw, _)| raw.clone()).collect();
+                let sides = read_file_sides_batch_bounded(&root, &source, &miss_raws, byte_limit);
 
-        if let Some(ref mut review_ctx) = updated_session.review_context {
-            let expected_scope = resolve_review_scope_key(&root, &source);
-            let valid =
-                validate_and_sanitize_review_context(review_ctx, &expected_scope, &entries);
-            if !valid {
-                let scope_mismatch = review_ctx
-                    .scope_key
-                    .as_deref()
-                    .is_some_and(|saved| saved != expected_scope);
-                let should_clear_persisted = scope_mismatch || !entries.is_empty();
-                let stale_generated_at = review_ctx.generated_at;
-                let stale_scope_key = review_ctx.scope_key.clone();
-                updated_session.review_context = None;
-                if should_clear_persisted {
-                    let _ = storage.update_session(&repo_path, &target_key, |s| {
-                        let is_same_stale = s.review_context.as_ref().is_some_and(|c| {
-                            c.generated_at == stale_generated_at && c.scope_key == stale_scope_key
-                        });
-                        if is_same_stale {
-                            s.review_context = None;
-                            true
+                let analyzed_misses: Vec<(usize, AnalyzedFileEntry)> = misses
+                    .into_par_iter()
+                    .zip(sides.into_par_iter())
+                    .map(|((idx, raw, inc_key), (before, after))| {
+                        let (before_hash, after_hash, summary) = if should_compute_ast_inline {
+                            diff_cache.get_or_compute_summary_from_sides(
+                                raw.status,
+                                raw.old_path.as_deref(),
+                                &raw.path,
+                                &before,
+                                &after,
+                                line_limit,
+                                byte_limit,
+                            )
                         } else {
-                            false
-                        }
-                    });
+                            diff_cache.get_or_compute_summary_fast_from_sides(
+                                raw.status,
+                                raw.old_path.as_deref(),
+                                &raw.path,
+                                &before,
+                                &after,
+                                line_limit,
+                                byte_limit,
+                            )
+                        };
+
+                        let before_len = before.size_bytes();
+                        let after_len = after.size_bytes();
+
+                        diff_cache.store_incremental_entry(
+                            inc_key.clone(),
+                            CachedIncrementalEntry {
+                                before_hash: before_hash.clone(),
+                                after_hash: after_hash.clone(),
+                                before_size_bytes: before_len,
+                                after_size_bytes: after_len,
+                                summary: summary.clone(),
+                            },
+                        );
+
+                        let changed_lines = summary.additions + summary.deletions;
+                        let matched_rule = match_compiled_auto_accept_rule(
+                            &compiled_rules,
+                            &raw.path,
+                            summary.mechanical.as_ref().map(|m| m.category),
+                            changed_lines,
+                        );
+
+                        let manually_unreviewed = session
+                            .manually_unreviewed_hashes
+                            .get(&raw.path)
+                            .is_some_and(|h| h == &after_hash);
+
+                        let resolved = resolve_file_review_state(
+                            session.reviewed_files.get(&raw.path),
+                            &after_hash,
+                            matched_rule.is_some(),
+                            manually_unreviewed,
+                        );
+                        let needs_bg_ast = !should_compute_ast_inline && !summary.is_ast_settled;
+                        let accepted_rule = matched_rule.filter(|_| resolved.auto_accepted);
+
+                        let entry = DiffFileEntry {
+                            path: raw.path.clone(),
+                            old_path: raw.old_path.clone(),
+                            status: raw.status,
+                            additions: summary.additions,
+                            deletions: summary.deletions,
+                            is_binary: summary.is_binary,
+                            is_image: summary.is_image,
+                            is_large: summary.is_large,
+                            is_minified: summary.is_minified,
+                            before_size_bytes: before_len,
+                            after_size_bytes: after_len,
+                            before_line_count: summary.before_line_count,
+                            after_line_count: summary.after_line_count,
+                            before_hash,
+                            content_hash: after_hash,
+                            change_badge: summary.change_badge,
+                            mechanical: summary.mechanical.clone(),
+                            auto_accepted: resolved.auto_accepted,
+                            auto_accept_rule_id: accepted_rule.map(|rule| rule.id.clone()),
+                            auto_accept_rule_name: accepted_rule.map(|rule| rule.name.clone()),
+                            review_status: resolved.review_status,
+                            changed_definitions: summary.changed_definitions.clone(),
+                        };
+                        let pending_sides = match (before, after) {
+                            (FileSideData::Loaded(b), FileSideData::Loaded(a)) => Some((b, a)),
+                            _ => None,
+                        };
+                        (
+                            idx,
+                            AnalyzedFileEntry {
+                                entry,
+                                pending_ast: needs_bg_ast.then_some((raw, inc_key, pending_sides)),
+                            },
+                        )
+                    })
+                    .collect();
+
+                for (idx, item) in analyzed_misses {
+                    ordered[idx] = Some(item);
                 }
             }
-        }
 
-        Ok::<_, String>((
-            DiffEntriesResponse {
-                entries,
-                session: updated_session,
-                total_additions,
-                total_deletions,
-            },
-            pending_ast,
-            line_limit,
-            byte_limit,
-        ))
-    })
-    .await
-    .map_err(|e| format!("Background task failed: {e}"))??;
+            let mut entries = Vec::with_capacity(ordered.len());
+            let mut pending_ast: Vec<PendingAstFile> = Vec::new();
+            let mut retained_bytes = 0usize;
+            let mut total_additions = 0usize;
+            let mut total_deletions = 0usize;
+
+            for item in ordered.into_iter().flatten() {
+                total_additions += item.entry.additions;
+                total_deletions += item.entry.deletions;
+                if let Some((raw, inc_key, sides)) = item.pending_ast {
+                    if let Some((before, after)) = sides {
+                        let pair_bytes = before.len() + after.len();
+                        if retained_bytes + pair_bytes <= MAX_PENDING_AST_BYTES {
+                            retained_bytes += pair_bytes;
+                            pending_ast.push(PendingAstFile {
+                                raw,
+                                inc_key,
+                                sides: Some((before, after)),
+                            });
+                        } else {
+                            pending_ast.push(PendingAstFile {
+                                raw,
+                                inc_key,
+                                sides: None,
+                            });
+                        }
+                    } else {
+                        pending_ast.push(PendingAstFile {
+                            raw,
+                            inc_key,
+                            sides: None,
+                        });
+                    }
+                }
+                entries.push(item.entry);
+            }
+
+            let mut updated_session = session;
+
+            if let Some(ref mut review_ctx) = updated_session.review_context {
+                let expected_scope = resolve_review_scope_key(&root, &source);
+                let valid =
+                    validate_and_sanitize_review_context(review_ctx, &expected_scope, &entries);
+                if !valid {
+                    let scope_mismatch = review_ctx
+                        .scope_key
+                        .as_deref()
+                        .is_some_and(|saved| saved != expected_scope);
+                    let should_clear_persisted = scope_mismatch || !entries.is_empty();
+                    let stale_generated_at = review_ctx.generated_at;
+                    let stale_scope_key = review_ctx.scope_key.clone();
+                    updated_session.review_context = None;
+                    if should_clear_persisted {
+                        let _ = storage.update_session(&repo_path, &target_key, |s| {
+                            let is_same_stale = s.review_context.as_ref().is_some_and(|c| {
+                                c.generated_at == stale_generated_at
+                                    && c.scope_key == stale_scope_key
+                            });
+                            if is_same_stale {
+                                s.review_context = None;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    }
+                }
+            }
+
+            Ok::<_, String>((
+                DiffEntriesResponse {
+                    entries,
+                    session: updated_session,
+                    total_additions,
+                    total_deletions,
+                },
+                pending_ast,
+                target_key,
+                compiled_rules,
+                line_limit,
+                byte_limit,
+            ))
+        })
+        .await
+        .map_err(|e| format!("Background task failed: {e}"))??;
 
     if !pending_ast.is_empty() {
         let diff_cache_bg = state.diff_cache.clone();
-        let target_key = source_for_bg.target_key();
+        let target_key = target_key_for_bg;
         let root_bg = PathBuf::from(&repo_path_for_bg);
+        let reviewed_files = response.session.reviewed_files.clone();
+        let manually_unreviewed_hashes = response.session.manually_unreviewed_hashes.clone();
         tokio::task::spawn_blocking(move || {
             while !pending_ast.is_empty() {
                 if !is_window_enrichment_current(
@@ -799,31 +974,48 @@ async fn load_diff_entries(
                     .filter(|item| item.sides.is_none())
                     .map(|item| item.raw.clone())
                     .collect();
-                let mut fetched_map: HashMap<String, (Vec<u8>, Vec<u8>)> = if missing_raws.is_empty()
-                {
-                    HashMap::new()
-                } else {
-                    let fetched = read_file_sides_batch(&root_bg, &source_for_bg, &missing_raws);
-                    missing_raws
-                        .into_iter()
-                        .zip(fetched)
-                        .map(|(r, pair)| (r.path, pair))
-                        .collect()
-                };
+                let mut fetched_map: HashMap<String, (FileSideData, FileSideData)> =
+                    if missing_raws.is_empty() {
+                        HashMap::new()
+                    } else {
+                        let fetched = read_file_sides_batch_bounded(
+                            &root_bg,
+                            &source_for_bg,
+                            &missing_raws,
+                            byte_limit,
+                        );
+                        missing_raws
+                            .into_iter()
+                            .zip(fetched)
+                            .map(|(r, pair)| (r.path, pair))
+                            .collect()
+                    };
 
-                let work_items: Vec<(RawChangedFile, Vec<u8>, Vec<u8>)> = chunk
+                let work_items: Vec<(
+                    RawChangedFile,
+                    IncrementalEntryKey,
+                    FileSideData,
+                    FileSideData,
+                    bool,
+                )> = chunk
                     .into_iter()
                     .filter_map(|item| match item.sides {
-                        Some((b, a)) => Some((item.raw, b, a)),
+                        Some((b, a)) => Some((
+                            item.raw,
+                            item.inc_key,
+                            FileSideData::Loaded(b),
+                            FileSideData::Loaded(a),
+                            false,
+                        )),
                         None => fetched_map
                             .remove(&item.raw.path)
-                            .map(|(b, a)| (item.raw, b, a)),
+                            .map(|(b, a)| (item.raw, item.inc_key, b, a, true)),
                     })
                     .collect();
 
                 let updates: Vec<EntryAstSummaryUpdate> = work_items
                     .par_iter()
-                    .filter_map(|(raw, before, after)| {
+                    .filter_map(|(raw, inc_key, before, after, was_reloaded)| {
                         if !is_window_enrichment_current(
                             &enrichment_generations,
                             &window_label,
@@ -832,7 +1024,7 @@ async fn load_diff_entries(
                             return None;
                         }
                         let (before_hash, after_hash, summary) = diff_cache_bg
-                            .get_or_compute_summary(
+                            .get_or_compute_summary_from_sides(
                                 raw.status,
                                 raw.old_path.as_deref(),
                                 &raw.path,
@@ -841,9 +1033,44 @@ async fn load_diff_entries(
                                 line_limit,
                                 byte_limit,
                             );
+                        let stamp_still_current = !*was_reloaded
+                            || !source_for_bg.reads_worktree_after()
+                            || worktree_file_stamp(&root_bg, raw) == inc_key.after_stamp;
+                        if stamp_still_current {
+                            diff_cache_bg.store_incremental_entry(
+                                inc_key.clone(),
+                                CachedIncrementalEntry {
+                                    before_hash: before_hash.clone(),
+                                    after_hash: after_hash.clone(),
+                                    before_size_bytes: before.size_bytes(),
+                                    after_size_bytes: after.size_bytes(),
+                                    summary: summary.clone(),
+                                },
+                            );
+                        }
+
+                        let changed_lines = summary.additions + summary.deletions;
+                        let matched_rule = match_compiled_auto_accept_rule(
+                            &bg_rules,
+                            &raw.path,
+                            summary.mechanical.as_ref().map(|m| m.category),
+                            changed_lines,
+                        );
+                        let manually_unreviewed = manually_unreviewed_hashes
+                            .get(&raw.path)
+                            .is_some_and(|h| h == &after_hash);
+                        let resolved = resolve_file_review_state(
+                            reviewed_files.get(&raw.path),
+                            &after_hash,
+                            matched_rule.is_some(),
+                            manually_unreviewed,
+                        );
+                        let accepted_rule = matched_rule.filter(|_| resolved.auto_accepted);
+
                         if summary.change_badge.is_some()
                             || summary.mechanical.is_some()
                             || !summary.changed_definitions.is_empty()
+                            || resolved.auto_accepted
                         {
                             Some(EntryAstSummaryUpdate {
                                 path: raw.path.clone(),
@@ -852,6 +1079,9 @@ async fn load_diff_entries(
                                 change_badge: summary.change_badge,
                                 mechanical: summary.mechanical.clone(),
                                 changed_definitions: summary.changed_definitions.clone(),
+                                auto_accepted: resolved.auto_accepted,
+                                auto_accept_rule_id: accepted_rule.map(|r| r.id.clone()),
+                                auto_accept_rule_name: accepted_rule.map(|r| r.name.clone()),
                             })
                         } else {
                             None
@@ -901,30 +1131,84 @@ async fn load_file_diff(
 
     tokio::task::spawn_blocking(move || {
         let settings = storage.load_settings();
-        let target_key = source.target_key();
-        let session = storage.load_session(&repo_path, &target_key);
         let root = PathBuf::from(&repo_path);
+        let target_key = resolve_session_target_key(&root, &source);
+        let session = storage.load_session(&repo_path, &target_key);
 
-        let (raw, git_before, after) =
-            read_single_diff_file(&diff_cache, &repo_path, &root, &source, &path)?;
-        let (effective_before, can_show_since_last_review, use_snapshot) =
-            resolve_before_for_review(&storage, &session, &path, git_before, &after, since_last_review);
+        if force_full_view {
+            let (raw, git_before, after) =
+                read_single_diff_file(&diff_cache, &repo_path, &root, &source, &path)?;
+            let after_hash = if after.len() > settings.large_file_byte_limit {
+                read_file_after_bounded(&root, &source, &raw, settings.large_file_byte_limit)
+                    .content_hash()
+            } else {
+                sha256_hex(&after)
+            };
+            let (effective_before, can_show_since_last_review, use_snapshot) =
+                resolve_before_for_review(
+                    &storage,
+                    &session,
+                    &path,
+                    git_before,
+                    &after_hash,
+                    since_last_review,
+                );
 
-        Ok(compute_file_diff(
-            &diff_cache,
-            raw.status,
-            raw.old_path.as_deref(),
-            &raw.path,
-            &effective_before,
-            &after,
-            engine,
-            ignore_whitespace,
-            force_full_view,
-            can_show_since_last_review,
-            use_snapshot,
-            settings.large_file_line_limit,
-            settings.large_file_byte_limit,
-        ))
+            Ok(compute_file_diff(
+                &diff_cache,
+                raw.status,
+                raw.old_path.as_deref(),
+                &raw.path,
+                raw.old_mode.as_deref(),
+                raw.new_mode.as_deref(),
+                &effective_before,
+                &after,
+                engine,
+                ignore_whitespace,
+                true,
+                can_show_since_last_review,
+                use_snapshot,
+                settings.large_file_line_limit,
+                settings.large_file_byte_limit,
+            ))
+        } else {
+            let (raw, git_before, after) = read_single_diff_file_bounded(
+                &diff_cache,
+                &repo_path,
+                &root,
+                &source,
+                &path,
+                settings.large_file_byte_limit,
+            )?;
+            let after_hash = after.content_hash();
+            let (effective_before, can_show_since_last_review, use_snapshot) =
+                resolve_before_for_review_sides(
+                    &storage,
+                    &session,
+                    &path,
+                    git_before,
+                    &after_hash,
+                    since_last_review,
+                );
+
+            Ok(compute_file_diff_from_sides(
+                &diff_cache,
+                raw.status,
+                raw.old_path.as_deref(),
+                &raw.path,
+                raw.old_mode.as_deref(),
+                raw.new_mode.as_deref(),
+                &effective_before,
+                &after,
+                engine,
+                ignore_whitespace,
+                false,
+                can_show_since_last_review,
+                use_snapshot,
+                settings.large_file_line_limit,
+                settings.large_file_byte_limit,
+            ))
+        }
     })
     .await
     .map_err(|e| format!("Background task failed: {e}"))?
@@ -957,16 +1241,32 @@ async fn load_image_diff(
     let storage = state.storage.clone();
     let diff_cache = state.diff_cache.clone();
     tokio::task::spawn_blocking(move || {
-        let target_key = source.target_key();
-        let session = storage.load_session(&repo_path, &target_key);
+        let settings = storage.load_settings();
         let root = PathBuf::from(&repo_path);
+        let target_key = resolve_session_target_key(&root, &source);
+        let session = storage.load_session(&repo_path, &target_key);
 
-        let (_raw, git_before, after) =
-            read_single_diff_file(&diff_cache, &repo_path, &root, &source, &path)?;
+        let (raw, git_before, after) = read_single_diff_file_bounded(
+            &diff_cache,
+            &repo_path,
+            &root,
+            &source,
+            &path,
+            MAX_INLINE_IMAGE_BYTES,
+        )?;
+        let after_hash =
+            canonical_after_hash(&root, &source, &raw, &after, settings.large_file_byte_limit);
         let (effective_before, can_show_since_last_review, use_snapshot) =
-            resolve_before_for_review(&storage, &session, &path, git_before, &after, since_last_review);
+            resolve_before_for_review_sides(
+                &storage,
+                &session,
+                &path,
+                git_before,
+                &after_hash,
+                since_last_review,
+            );
 
-        Ok(build_image_diff(
+        Ok(build_image_diff_from_sides(
             &path,
             &effective_before,
             &after,
@@ -989,14 +1289,17 @@ async fn set_file_reviewed(
     let storage = state.storage.clone();
     let diff_cache = state.diff_cache.clone();
     tokio::task::spawn_blocking(move || {
-        let target_key = source.target_key();
+        let settings = storage.load_settings();
         let root = PathBuf::from(&repo_path);
+        let target_key = resolve_session_target_key(&root, &source);
         let raw = resolve_single_changed_file(&diff_cache, &repo_path, &root, &source, &path)?;
-        let after = read_file_after(&root, &source, &raw);
-        let after_hash = sha256_hex(&after);
+        let after = read_file_after_bounded(&root, &source, &raw, settings.large_file_byte_limit);
+        let after_hash = after.content_hash();
 
-        if reviewed {
-            storage.save_snapshot(&after_hash, &after)?;
+        if reviewed
+            && let FileSideData::Loaded(bytes) = &after
+        {
+            storage.save_snapshot(&after_hash, bytes)?;
         }
 
         storage.update_session(&repo_path, &target_key, |session| {
@@ -1034,13 +1337,14 @@ async fn set_files_reviewed(
     let storage = state.storage.clone();
     let diff_cache = state.diff_cache.clone();
     tokio::task::spawn_blocking(move || {
-        let target_key = source.target_key();
+        let settings = storage.load_settings();
+        let root = PathBuf::from(&repo_path);
+        let target_key = resolve_session_target_key(&root, &source);
         let target_set: HashSet<String> = paths.into_iter().collect();
         if target_set.is_empty() {
             return Ok(storage.load_session(&repo_path, &target_key));
         }
 
-        let root = PathBuf::from(&repo_path);
         let mut matched = Vec::with_capacity(target_set.len());
         let mut missing_from_cache = false;
         for p in &target_set {
@@ -1060,14 +1364,21 @@ async fn set_files_reviewed(
                 .collect();
         }
 
-        let after_blobs = read_file_after_batch(&root, &source, &matched);
+        let after_sides = read_file_after_batch_bounded(
+            &root,
+            &source,
+            &matched,
+            settings.large_file_byte_limit,
+        );
         let prepared: Vec<(String, String)> = matched
             .par_iter()
-            .zip(after_blobs.par_iter())
+            .zip(after_sides.par_iter())
             .map(|(raw, after)| {
-                let after_hash = sha256_hex(after);
-                if reviewed {
-                    let _ = storage.save_snapshot(&after_hash, after);
+                let after_hash = after.content_hash();
+                if reviewed
+                    && let FileSideData::Loaded(bytes) = after
+                {
+                    let _ = storage.save_snapshot(&after_hash, bytes);
                 }
                 (raw.path.clone(), after_hash)
             })
@@ -1103,13 +1414,18 @@ async fn set_files_reviewed(
 }
 
 #[tauri::command]
-fn reset_review_session(
+async fn reset_review_session(
     state: State<'_, AppState>,
     repo_path: String,
     source: CompareSource,
 ) -> Result<ReviewSession, String> {
-    let target_key = source.target_key();
-    state.storage.reset_session(&repo_path, &target_key)
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        let target_key = resolve_session_target_key(Path::new(&repo_path), &source);
+        storage.reset_session(&repo_path, &target_key)
+    })
+    .await
+    .map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1121,30 +1437,212 @@ async fn search_diff_text(
     scope_paths: Option<Vec<String>>,
 ) -> Result<DiffSearchResponse, String> {
     let storage = state.storage.clone();
+    let diff_cache = state.diff_cache.clone();
     tokio::task::spawn_blocking(move || {
-        if query.trim().is_empty() {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             return Ok(DiffSearchResponse {
                 matches: Vec::new(),
                 total_matches: 0,
                 truncated: false,
             });
         }
+        let query_lower = trimmed.to_lowercase();
+        let query_chars: Vec<char> = query_lower.chars().collect();
+
         let settings = storage.load_settings();
+        let line_limit = settings.large_file_line_limit;
+        let byte_limit = settings.large_file_byte_limit;
         let root = PathBuf::from(&repo_path);
         let mut raw_files = list_changed_files(&root, &source)?;
         if let Some(paths) = scope_paths {
             let allowed: HashSet<String> = paths.into_iter().collect();
             raw_files.retain(|f| allowed.contains(&f.path));
         }
-        let sides = read_file_sides_batch(&root, &source, &raw_files);
-        Ok(search_diff_entries(
-            &raw_files,
-            &sides,
-            &query,
-            300,
-            settings.large_file_line_limit,
-            settings.large_file_byte_limit,
-        ))
+
+        let uses_worktree = source.reads_worktree_after();
+        let keyed_files: Vec<(RawChangedFile, IncrementalEntryKey)> = raw_files
+            .into_par_iter()
+            .map(|raw| {
+                let after_stamp = if uses_worktree {
+                    worktree_file_stamp(&root, &raw)
+                } else {
+                    raw.new_oid.clone().unwrap_or_default()
+                };
+                let inc_key = IncrementalEntryKey {
+                    repo_path: repo_path.clone(),
+                    path: raw.path.clone(),
+                    old_path: raw.old_path.clone(),
+                    status_code: raw.status as u8,
+                    old_mode: raw.old_mode.clone(),
+                    new_mode: raw.new_mode.clone(),
+                    old_oid: raw.old_oid.clone(),
+                    after_stamp,
+                    line_limit,
+                    byte_limit,
+                };
+                (raw, inc_key)
+            })
+            .collect();
+
+        enum SearchPass1 {
+            Matches(Vec<crate::models::DiffSearchMatch>),
+            Miss(Box<SearchMissEntry>),
+        }
+
+        let pass1: Vec<SearchPass1> = keyed_files
+            .into_par_iter()
+            .map(|(raw, inc_key)| {
+                if let Some(hit) = diff_cache.get_incremental_entry(&inc_key) {
+                    if hit.summary.is_binary || hit.summary.is_large || hit.summary.is_minified {
+                        return SearchPass1::Matches(Vec::new());
+                    }
+                    if let Some(detail) = diff_cache.get_cached_detail_for_search(
+                        &hit.before_hash,
+                        &hit.after_hash,
+                        &raw,
+                        line_limit,
+                        byte_limit,
+                    ) {
+                        return SearchPass1::Matches(scan_file_diff_detail_matches(
+                            &raw.path,
+                            &detail,
+                            &query_lower,
+                            &query_chars,
+                        ));
+                    }
+                    if let Some(lines) = diff_cache.get_search_lines(
+                        &hit.before_hash,
+                        &hit.after_hash,
+                        &raw.path,
+                        line_limit,
+                        byte_limit,
+                    ) {
+                        return SearchPass1::Matches(scan_searchable_lines_matches(
+                            &raw.path,
+                            &lines,
+                            &query_lower,
+                            &query_chars,
+                        ));
+                    }
+                    return SearchPass1::Miss(Box::new((
+                        raw,
+                        inc_key,
+                        Some((hit.before_hash, hit.after_hash)),
+                    )));
+                }
+                SearchPass1::Miss(Box::new((raw, inc_key, None)))
+            })
+            .collect();
+
+        let mut all_matches = Vec::new();
+        let mut misses: Vec<SearchMissEntry> = Vec::new();
+        for item in pass1 {
+            match item {
+                SearchPass1::Matches(mut m) => all_matches.append(&mut m),
+                SearchPass1::Miss(entry) => misses.push(*entry),
+            }
+        }
+
+        if !misses.is_empty() {
+            let miss_raws: Vec<RawChangedFile> =
+                misses.iter().map(|(raw, _, _)| raw.clone()).collect();
+            let sides = read_file_sides_batch_bounded(&root, &source, &miss_raws, byte_limit);
+
+            let miss_matches: Vec<crate::models::DiffSearchMatch> = misses
+                .into_par_iter()
+                .zip(sides.into_par_iter())
+                .flat_map_iter(|((raw, inc_key, _known_hashes), (before_data, after_data))| {
+                    let before_hash = before_data.content_hash();
+                    let after_hash = after_data.content_hash();
+                    let (before_hash, after_hash) = {
+                        let (bh, ah, summary) = diff_cache.get_or_compute_summary_fast_from_sides(
+                            raw.status,
+                            raw.old_path.as_deref(),
+                            &raw.path,
+                            &before_data,
+                            &after_data,
+                            line_limit,
+                            byte_limit,
+                        );
+                        let stamp_still_current = !uses_worktree
+                            || worktree_file_stamp(&root, &raw) == inc_key.after_stamp;
+                        if stamp_still_current {
+                            diff_cache.store_incremental_entry(
+                                inc_key,
+                                CachedIncrementalEntry {
+                                    before_hash: bh.clone(),
+                                    after_hash: ah.clone(),
+                                    before_size_bytes: before_data.size_bytes(),
+                                    after_size_bytes: after_data.size_bytes(),
+                                    summary: summary.clone(),
+                                },
+                            );
+                        }
+                        if summary.is_binary || summary.is_large || summary.is_minified {
+                            return Vec::new();
+                        }
+                        (before_hash, after_hash)
+                    };
+
+                    let (Some(before), Some(after)) =
+                        (before_data.as_loaded(), after_data.as_loaded())
+                    else {
+                        return Vec::new();
+                    };
+
+                    if let Some(detail) = diff_cache.get_cached_detail_for_search(
+                        &before_hash,
+                        &after_hash,
+                        &raw,
+                        line_limit,
+                        byte_limit,
+                    ) {
+                        return scan_file_diff_detail_matches(
+                            &raw.path,
+                            &detail,
+                            &query_lower,
+                            &query_chars,
+                        );
+                    }
+                    if let Some(lines) = diff_cache.get_search_lines(
+                        &before_hash,
+                        &after_hash,
+                        &raw.path,
+                        line_limit,
+                        byte_limit,
+                    ) {
+                        return scan_searchable_lines_matches(
+                            &raw.path,
+                            &lines,
+                            &query_lower,
+                            &query_chars,
+                        );
+                    }
+
+                    let extracted = extract_searchable_lines(
+                        &raw.path,
+                        before,
+                        after,
+                        line_limit,
+                        byte_limit,
+                    );
+                    let cached = diff_cache.store_search_lines(
+                        &before_hash,
+                        &after_hash,
+                        &raw.path,
+                        line_limit,
+                        byte_limit,
+                        extracted,
+                    );
+                    scan_searchable_lines_matches(&raw.path, &cached, &query_lower, &query_chars)
+                })
+                .collect();
+
+            all_matches.extend(miss_matches);
+        }
+
+        Ok(finalize_diff_search_matches(all_matches, 300))
     })
     .await
     .map_err(|e| format!("Background task failed: {e}"))?
@@ -1487,7 +1985,7 @@ fn prepare_open_tab_payload(storage: &Storage, target: LaunchTarget) -> OpenTabP
     {
         let effective_source = parsed_source
             .clone()
-            .unwrap_or(CompareSource::Uncommitted);
+            .unwrap_or_else(CompareSource::uncommitted_all);
         match import_review_context_file(
             storage,
             &root,
@@ -1524,14 +2022,14 @@ pub fn run() {
         .menu(build_app_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
-            if id == MENU_OPEN_SETTINGS_ID || id == MENU_NEW_TAB_ID || id == MENU_CLOSE_TAB_ID {
-                if let Some(window) = find_target_window(app) {
-                    if id == MENU_OPEN_SETTINGS_ID {
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
-                    let _ = app.emit_to(window.label(), id, ());
+            if (id == MENU_OPEN_SETTINGS_ID || id == MENU_NEW_TAB_ID || id == MENU_CLOSE_TAB_ID)
+                && let Some(window) = find_target_window(app)
+            {
+                if id == MENU_OPEN_SETTINGS_ID {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
                 }
+                let _ = app.emit_to(window.label(), id, ());
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -1597,6 +2095,10 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("lgtmaybe"));
             let storage = Arc::new(Storage::new(data_dir).map_err(std::io::Error::other)?);
+            let storage_gc = storage.clone();
+            std::thread::spawn(move || {
+                storage_gc.gc_snapshots();
+            });
             let initial_settings = storage.load_settings();
             apply_zoom_to_all_windows(app.handle(), initial_settings.ui_zoom_percent);
             update_menu_locale(
@@ -1772,13 +2274,14 @@ mod tests {
         std::fs::write(repo.join("real.ts"), "export const a = 2;\n").unwrap();
 
         let root_str = repo.to_string_lossy().to_string();
+        let target_key = resolve_session_target_key(&repo, &CompareSource::uncommitted_all());
         let existing_ctx = make_context(
-            Some(&resolve_review_scope_key(&repo, &CompareSource::Uncommitted)),
+            Some(&resolve_review_scope_key(&repo, &CompareSource::uncommitted_all())),
             Some("Previous overview"),
             &["real.ts"],
         );
         storage
-            .update_session(&root_str, "uncommitted", |s| {
+            .update_session(&root_str, &target_key, |s| {
                 s.review_context = Some(existing_ctx.clone());
                 true
             })
@@ -1795,13 +2298,13 @@ mod tests {
             &storage,
             &repo,
             &root_str,
-            &CompareSource::Uncommitted,
+            &CompareSource::uncommitted_all(),
             &bad_ctx_file,
         )
         .unwrap_err();
         assert!(err.contains("does not match any file"));
 
-        let saved = storage.load_session(&root_str, "uncommitted");
+        let saved = storage.load_session(&root_str, &target_key);
         assert_eq!(
             saved.review_context.as_ref().and_then(|c| c.summary.as_deref()),
             Some("Previous overview")
@@ -1817,12 +2320,12 @@ mod tests {
             &storage,
             &repo,
             &root_str,
-            &CompareSource::Uncommitted,
+            &CompareSource::uncommitted_all(),
             &good_ctx_file,
         )
         .unwrap();
 
-        let updated = storage.load_session(&root_str, "uncommitted");
+        let updated = storage.load_session(&root_str, &target_key);
         let ctx = updated.review_context.unwrap();
         assert_eq!(ctx.stages.len(), 1);
         assert_eq!(ctx.stages[0].files.len(), 1);
@@ -1953,12 +2456,13 @@ mod tests {
             },
         );
 
+        let new_hash = sha256_hex(b"new content\n");
         let (auto_before, auto_can_show, auto_used) = resolve_before_for_review(
             &storage,
             &session,
             "a.spec.ts",
             b"git base\n".to_vec(),
-            b"new content\n",
+            &new_hash,
             true,
         );
         assert_eq!(auto_before, b"git base\n");
@@ -1970,11 +2474,66 @@ mod tests {
             &session,
             "manual.ts",
             b"git base\n".to_vec(),
-            b"new content\n",
+            &new_hash,
             true,
         );
         assert_eq!(manual_before, prev_bytes);
         assert!(manual_can_show);
         assert!(manual_used);
+    }
+
+    #[test]
+    fn oversized_file_review_hash_matches_across_bounded_and_canonical_paths() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root).unwrap();
+        let status = std::process::Command::new("git")
+            .args(["-C", root.to_str().unwrap(), "init", "-b", "main"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let data = vec![b'z'; 2048];
+        std::fs::write(root.join("big.bin"), &data).unwrap();
+        let raw = RawChangedFile {
+            path: "big.bin".into(),
+            old_path: None,
+            status: FileStatus::Added,
+            old_oid: None,
+            new_oid: None,
+            old_mode: None,
+            new_mode: Some("100644".into()),
+        };
+
+        let byte_limit = 512;
+        let source = CompareSource::uncommitted_all();
+        let bounded = read_file_after_bounded(root, &source, &raw, byte_limit);
+        assert!(bounded.is_oversized());
+        let bounded_hash = bounded.content_hash();
+
+        let loaded = FileSideData::Loaded(data);
+        let canonical_hash = canonical_after_hash(root, &source, &raw, &loaded, byte_limit);
+        assert_eq!(bounded_hash, canonical_hash);
+
+        let storage = Storage::new(tmp.path().join("storage")).unwrap();
+        let mut session = ReviewSession::default();
+        session.reviewed_files.insert(
+            "big.bin".into(),
+            ReviewedFileRecord {
+                content_hash: bounded_hash,
+                reviewed_at: 10,
+                auto_accepted: false,
+            },
+        );
+        let (_, can_show, used) = resolve_before_for_review_sides(
+            &storage,
+            &session,
+            "big.bin",
+            FileSideData::Loaded(Vec::new()),
+            &canonical_hash,
+            true,
+        );
+        assert!(!can_show);
+        assert!(!used);
     }
 }

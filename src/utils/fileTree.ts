@@ -30,6 +30,9 @@ export interface VisibleTreeRow {
   name: string;
   fullPath: string;
   depth: number;
+  setSize: number;
+  posInSet: number;
+  parentId: string | null;
   isExpanded?: boolean;
   fileCount?: number;
   reviewedCount?: number;
@@ -222,8 +225,10 @@ export function flattenVisibleTree(
 ): VisibleTreeRow[] {
   const rows: VisibleTreeRow[] = [];
 
-  const visit = (list: TreeNode[]) => {
-    for (const node of list) {
+  const visit = (list: TreeNode[], parentId: string | null) => {
+    const setSize = list.length;
+    list.forEach((node, index) => {
+      const posInSet = index + 1;
       if (node.kind === "dir") {
         const isExpanded = !collapsedDirIds.has(node.id);
         rows.push({
@@ -232,6 +237,9 @@ export function flattenVisibleTree(
           name: node.name,
           fullPath: node.fullPath,
           depth: node.depth,
+          setSize,
+          posInSet,
+          parentId,
           isExpanded,
           fileCount: node.fileCount,
           reviewedCount: node.reviewedCount,
@@ -239,7 +247,7 @@ export function flattenVisibleTree(
           descendantPaths: node.descendantPaths,
         });
         if (isExpanded) {
-          visit(node.children);
+          visit(node.children, node.id);
         }
       } else {
         rows.push({
@@ -248,13 +256,16 @@ export function flattenVisibleTree(
           name: node.name,
           fullPath: node.fullPath,
           depth: node.depth,
+          setSize,
+          posInSet,
+          parentId,
           entry: node.entry,
         });
       }
-    }
+    });
   };
 
-  visit(nodes);
+  visit(nodes, null);
   return rows;
 }
 

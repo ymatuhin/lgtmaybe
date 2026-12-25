@@ -4,7 +4,10 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::git::FileSideData;
 use crate::models::{ImageDiffDetail, ImageSideInfo};
+
+pub const MAX_INLINE_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 pub fn is_image_path(path: &str) -> bool {
     let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
@@ -127,6 +130,17 @@ fn build_side(path: &str, bytes: &[u8]) -> Option<ImageSideInfo> {
             .unwrap_or((None, None))
     };
 
+    if bytes.len() > MAX_INLINE_IMAGE_BYTES {
+        return Some(ImageSideInfo {
+            data_url: String::new(),
+            format,
+            width,
+            height,
+            size_bytes: bytes.len(),
+            is_too_large: true,
+        });
+    }
+
     let data_url = format!("data:{mime};base64,{}", BASE64.encode(bytes));
     Some(ImageSideInfo {
         data_url,
@@ -134,7 +148,28 @@ fn build_side(path: &str, bytes: &[u8]) -> Option<ImageSideInfo> {
         width,
         height,
         size_bytes: bytes.len(),
+        is_too_large: false,
     })
+}
+
+fn build_side_from_data(path: &str, data: &FileSideData) -> Option<ImageSideInfo> {
+    match data {
+        FileSideData::Loaded(bytes) => build_side(path, bytes),
+        FileSideData::Oversized { size_bytes, .. } => {
+            if *size_bytes == 0 {
+                return None;
+            }
+            let (_, format) = mime_and_format(path);
+            Some(ImageSideInfo {
+                data_url: String::new(),
+                format,
+                width: None,
+                height: None,
+                size_bytes: *size_bytes,
+                is_too_large: true,
+            })
+        }
+    }
 }
 
 pub fn build_image_diff(
@@ -147,6 +182,26 @@ pub fn build_image_diff(
     let before_info = build_side(path, before);
     let after_info = build_side(path, after);
     let size_delta_bytes = after.len() as i64 - before.len() as i64;
+    ImageDiffDetail {
+        path: path.to_string(),
+        before: before_info,
+        after: after_info,
+        size_delta_bytes,
+        can_show_since_last_review,
+        is_showing_since_last_review,
+    }
+}
+
+pub fn build_image_diff_from_sides(
+    path: &str,
+    before: &FileSideData,
+    after: &FileSideData,
+    can_show_since_last_review: bool,
+    is_showing_since_last_review: bool,
+) -> ImageDiffDetail {
+    let before_info = build_side_from_data(path, before);
+    let after_info = build_side_from_data(path, after);
+    let size_delta_bytes = after.size_bytes() as i64 - before.size_bytes() as i64;
     ImageDiffDetail {
         path: path.to_string(),
         before: before_info,
@@ -205,5 +260,28 @@ mod tests {
         let inf_after = inf_diff.after.unwrap();
         assert_eq!(inf_after.width, None);
         assert_eq!(inf_after.height, Some(24));
+    }
+
+    #[test]
+    fn caps_oversized_images_without_inline_base64() {
+        let oversized = FileSideData::Oversized {
+            size_bytes: MAX_INLINE_IMAGE_BYTES + 1024,
+            stamp: "blob:abc:123".into(),
+        };
+        let empty = FileSideData::Loaded(Vec::new());
+        let diff = build_image_diff_from_sides("hero.png", &empty, &oversized, false, false);
+        assert!(diff.before.is_none());
+        let after = diff.after.unwrap();
+        assert!(after.is_too_large);
+        assert!(after.data_url.is_empty());
+        assert_eq!(after.format, "PNG");
+        assert_eq!(after.size_bytes, MAX_INLINE_IMAGE_BYTES + 1024);
+
+        let loaded_too_big = vec![0u8; MAX_INLINE_IMAGE_BYTES + 1];
+        let diff2 = build_image_diff("huge.webp", b"", &loaded_too_big, false, false);
+        let after2 = diff2.after.unwrap();
+        assert!(after2.is_too_large);
+        assert!(after2.data_url.is_empty());
+        assert_eq!(after2.format, "WebP");
     }
 }
