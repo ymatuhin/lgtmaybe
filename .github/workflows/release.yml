@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -56,6 +58,16 @@ jobs:
           pnpm test
           cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Generate release notes
+        id: release_notes
+        run: |
+          DELIMITER="RELEASE_NOTES_$(openssl rand -hex 8)"
+          {
+            echo "body<<${DELIMITER}"
+            node scripts/changelog.mjs --release-notes "${GITHUB_REF_NAME}"
+            echo "${DELIMITER}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and publish macOS release
         uses: tauri-apps/tauri-action@v1
         env:
@@ -64,17 +76,19 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "lgtmaybe ${{ github.ref_name }}"
           releaseBody: |
-            ## Установка на macOS
+            ${{ steps.release_notes.outputs.body }}
 
-            Универсальный образ `.dmg` подходит для Apple Silicon и Intel.
+            ## Installation (macOS)
 
-            1. Скачайте `.dmg` из раздела **Assets** ниже, откройте его и перетащите `lgtmaybe.app` в **Applications**.
-            2. Сборка пока не подписана сертификатом Apple Developer, поэтому при первом запуске macOS может заблокировать приложение. Снимите карантин командой в терминале:
+            Universal `.dmg` for Apple Silicon and Intel.
+
+            1. Download the `.dmg` from **Assets** below, open it, and drag `lgtmaybe.app` into **Applications**.
+            2. Builds are not yet signed with an Apple Developer certificate, so macOS Gatekeeper may block the app on first launch. Remove the quarantine attribute in the terminal:
                ```bash
                xattr -cr /Applications/lgtmaybe.app
                ```
-            3. Откройте `lgtmaybe` как обычно.
+            3. Open `lgtmaybe` as usual.
           releaseDraft: false
           prerelease: false
-          generateReleaseNotes: true
+          generateReleaseNotes: false
           args: --target universal-apple-darwin

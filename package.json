@@ -5,11 +5,16 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
     "dev": "vite",
     "build": "vite build",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "changelog": "node scripts/changelog.mjs",
+    "changelog:release": "node scripts/changelog.mjs --next-version",
+    "changelog:notes": "node scripts/changelog.mjs --release-notes",
+    "check:commit-msg": "node scripts/check-commit-msg.mjs"
   },
   "dependencies": {
     "@tanstack/vue-virtual": "^3.13.9",

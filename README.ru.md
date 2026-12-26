@@ -1,6 +1,6 @@
 # lgtmaybe
 
-[English](README.md) | **Русский**
+[English](README.md) | **Русский** | [Changelog](CHANGELOG.md)
 
 Локальное десктопное приложение для код-ревью изменений в Git — в первую очередь после работы ИИ-агентов. Убирает визуальный шум, показывает изменения на уровне синтаксиса, сохраняет прогресс ревью между итерациями, позволяет работать с несколькими проектами во вкладках и отображает резюме и этапы, переданные из агента.
 
@@ -133,10 +133,15 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ### Выпуск релиза
 
+Коммиты оформляются по [Conventional Commits](https://www.conventionalcommits.org/) (проверяется хуком `.githooks/commit-msg`, подробнее в [AGENTS.md](AGENTS.md)).
+
 1. Обновите версию в `package.json`, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml` (и обновите `src-tauri/Cargo.lock` через `cargo check --manifest-path src-tauri/Cargo.toml`).
-2. Закоммитьте изменения, создайте тег `vX.Y.Z` и запушьте его в репозиторий — workflow [.github/workflows/release.yml](.github/workflows/release.yml) соберёт универсальный `.dmg` для macOS и опубликует релиз на GitHub.
+2. Запустите `pnpm changelog:release`, чтобы обновить [CHANGELOG.md](CHANGELOG.md) под новую версию.
+3. Закоммитьте изменения как `chore(release): vX.Y.Z`, создайте тег `vX.Y.Z` и запушьте его в репозиторий — workflow [.github/workflows/release.yml](.github/workflows/release.yml) соберёт универсальный `.dmg` для macOS и опубликует релиз на GitHub с автоматически сгенерированным списком изменений.
 
 ## Документация и лицензия
 
+- История изменений: [CHANGELOG.md](CHANGELOG.md)
+- Правила коммитов и работы агентов: [AGENTS.md](AGENTS.md)
 - Функциональные требования v1: [docs/requirements.md](docs/requirements.md)
 - Лицензия: [AGPL-3.0-only](LICENSE)

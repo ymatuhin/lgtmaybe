@@ -1,6 +1,6 @@
 # lgtmaybe
 
-**English** | [Русский](README.ru.md)
+**English** | [Русский](README.ru.md) | [Changelog](CHANGELOG.md)
 
 A local desktop app for reviewing Git changes — built primarily for reviewing AI agent output. Cuts visual noise, highlights syntax-level changes, preserves review progress across iterations, supports multiple projects in tabs, and displays review summary and stages passed from your coding agent.
 
@@ -133,10 +133,15 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ### Releasing
 
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (enforced by `.githooks/commit-msg`; see [AGENTS.md](AGENTS.md)).
+
 1. Bump the version in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (and update `src-tauri/Cargo.lock` via `cargo check --manifest-path src-tauri/Cargo.toml`).
-2. Commit the changes, create a `vX.Y.Z` tag, and push it — the [.github/workflows/release.yml](.github/workflows/release.yml) workflow will build a universal macOS `.dmg` and publish the release on GitHub.
+2. Run `pnpm changelog:release` to update [CHANGELOG.md](CHANGELOG.md) for the new version.
+3. Commit the changes as `chore(release): vX.Y.Z`, create a `vX.Y.Z` tag, and push — the [.github/workflows/release.yml](.github/workflows/release.yml) workflow will build a universal macOS `.dmg` and publish the GitHub Release with auto-generated release notes.
 
 ## Documentation and license
 
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- Agent and commit guidelines: [AGENTS.md](AGENTS.md)
 - Functional requirements v1 (in Russian): [docs/requirements.md](docs/requirements.md)
 - License: [AGPL-3.0-only](LICENSE)
