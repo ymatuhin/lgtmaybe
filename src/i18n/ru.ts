@@ -90,10 +90,19 @@ export const ruMessages = {
     compareWith: "Сравнить с",
     headTooltip: "HEAD — текущая ветка",
     swapRefs: "Поменять местами",
-    rangeModeAria: "Тип сравнения веток",
-    rangeDirectTitle: "Прямое сравнение (base..head)",
-    rangeMergeBaseTitle:
-      "Через merge-base (base...head) — изменения ветки с момента ответвления",
+    rangeMergeBaseCheckbox: "От ветвления (...)",
+    rangeMergeBaseTitle: (base: string, head: string) =>
+      `От точки ответвления (${base}...${head}) — изменения ${head} с общего предка (как в PR)`,
+    rangeModeHelpAria: "Пояснение к режиму «От ветвления (...)»",
+    rangeModeHelpTitle: "От ветвления (...)",
+    rangeHelpOnBefore:
+      "Показывает только изменения правой ветки с момента ответвления от «Базы» (как в Pull Request, ",
+    rangeHelpOnAfter:
+      "). Новые коммиты, которые позже появились в «Базе», в дифф не попадают.",
+    rangeHelpOffBefore:
+      "Когда галочка снята, снимки сравниваются напрямую (",
+    rangeHelpOffAfter:
+      "). Если правая ветка или тег старше «Базы», при включённой галочке изменений будет 0 — поменяйте их местами кнопкой ⇄.",
     uncommittedScopeAria: "Область незакоммиченных изменений",
     uncommittedAll: "Всё",
     uncommittedStaged: "Индекс",
@@ -243,7 +252,9 @@ export const ruMessages = {
     markdownViewModeAria: "Режим просмотра Markdown",
     preview: "Превью",
     copyPath: "Копировать путь к файлу",
+    copyPathLabel: "Копировать путь",
     openInEditor: "Открыть файл в редакторе",
+    openInEditorLabel: "В редакторе",
     reviewedAutoTitle: "Принято автоматически · клавиша v",
     reviewedAutoWithRuleTitle: (ruleName: string) =>
       `Принято автоматически: ${ruleName} · клавиша v`,
@@ -251,10 +262,15 @@ export const ruMessages = {
     reviewed: "Просмотрено",
   },
   summaryCard: {
-    pureFileRenameBadge: "перенос",
-    pureFileRenameDesc:
-      "Файл перенесён или переименован без изменений содержимого.",
-    mechanicalBadge: "механическая правка",
+    pureFileRenameNoContent: "без изменений содержимого",
+    symbolRenamePrefix: (kindLabel: string) => `Переименование (${kindLabel})`,
+    identifierReplacePrefix: "Замена идентификатора",
+    occurrencesCount: (count: number) =>
+      `${count} ${pluralRu(count, "вхождение", "вхождения", "вхождений")}`,
+    importsUpdated: "Обновлены импорты",
+    lineEndingsChanged: "Переводы строк",
+    moreChangedLines: (count: number) =>
+      `Ещё ${count} ${pluralRu(count, "изменённая строка", "изменённые строки", "изменённых строк")}`,
     showFullDiff: "Показать полный дифф",
     minifiedFileBadge: "минифицированный файл",
     largeFileBadge: "большой файл",

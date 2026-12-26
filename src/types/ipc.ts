@@ -342,6 +342,7 @@ export interface AppSettings {
   viewMode: ViewMode;
   ignoreWhitespace: boolean;
   collapseImports: boolean;
+  rangeMergeBase: boolean;
   wordWrap: boolean;
   leftPanelOpen: boolean;
   leftPanelWidthPx: number;

@@ -642,6 +642,8 @@ pub struct AppSettings {
     pub ignore_whitespace: bool,
     #[serde(default)]
     pub collapse_imports: bool,
+    #[serde(default)]
+    pub range_merge_base: bool,
     #[serde(default = "default_word_wrap")]
     pub word_wrap: bool,
     #[serde(default = "default_true")]
@@ -699,6 +701,7 @@ impl Default for AppSettings {
             view_mode: ViewMode::Unified,
             ignore_whitespace: false,
             collapse_imports: false,
+            range_merge_base: false,
             word_wrap: true,
             left_panel_open: true,
             left_panel_width_px: DEFAULT_LEFT_PANEL_WIDTH_PX,

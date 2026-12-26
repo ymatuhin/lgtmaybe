@@ -44,6 +44,7 @@ import type {
   DiffFileEntry,
   DiffSearchMatch,
   DiffSide,
+  MechanicalSummary,
   OpenTabPayload,
 } from "./types/ipc";
 import { groupReplacements } from "./utils/changeBadges";
@@ -332,11 +333,36 @@ function hasMarkdownBothSides(entry: DiffFileEntry): boolean {
   );
 }
 
+const MECHANICAL_RENAME_SUMMARY_MIN_OCCURRENCES = 6;
+
+function shouldCollapseMechanicalSummary(
+  mechanical: MechanicalSummary | null,
+): boolean {
+  if (!mechanical) return false;
+  if (mechanical.category === "formattingOnly") return true;
+  if (
+    mechanical.category === "symbolRename" ||
+    mechanical.category === "identifierReplace"
+  ) {
+    return (
+      (mechanical.occurrences ?? 0) >=
+      MECHANICAL_RENAME_SUMMARY_MIN_OCCURRENCES
+    );
+  }
+  return false;
+}
+
 function estimateSectionBodyHeight(entry: DiffFileEntry): number {
   if (entry.isImage) {
     return 340;
   }
-  if (entry.isBinary || entry.isLarge || entry.isMinified || entry.mechanical) {
+  if (
+    entry.isBinary ||
+    entry.isLarge ||
+    entry.isMinified ||
+    entry.mechanical?.category === "pureFileRename" ||
+    shouldCollapseMechanicalSummary(entry.mechanical)
+  ) {
     return 140;
   }
   return Math.min(1400, Math.max(76, (entry.additions + entry.deletions + 12) * 21));
@@ -366,7 +392,7 @@ function summaryCardModeFor(
     return "large";
   }
   if (
-    detail.mechanical &&
+    shouldCollapseMechanicalSummary(detail.mechanical) &&
     !workspace.expandedMechanicalPaths.value.has(detail.path) &&
     !detail.isShowingSinceLastReview
   ) {
@@ -1709,10 +1735,14 @@ onUnmounted(() => {
       :loading-label="workspace.loadingContextLabel.value"
       :left-panel-open="effectiveLeftPanelOpen"
       :right-panel-open="effectiveRightPanelOpen"
+      :default-range-merge-base="workspace.settings.value.rangeMergeBase"
       @open-repo="workspace.openRepo($event)"
       @switch-branch="workspace.switchBranch($event.branch, $event.isRemote)"
       @browse-repo="workspace.browseAndOpenRepo()"
       @change-source="workspace.setCompareSource($event)"
+      @update-range-merge-base-preference="
+        workspace.setRangeMergeBasePreference($event)
+      "
       @toggle-left-panel="handleToggleLeftPanel()"
       @toggle-right-panel="handleToggleRightPanel()"
       @refresh="workspace.refreshRepo()"
@@ -1931,13 +1961,32 @@ onUnmounted(() => {
                     type="button"
                     class="symbol-pill mono"
                     :class="`symbol-${def.changeKind}`"
-                    :title="`${def.changeKind} ${def.kind} ${def.qualifiedName}${def.line ? ` (L${def.line})` : ''}`"
+                    :title="
+                      def.changeKind === 'renamed' &&
+                      def.beforeName &&
+                      def.beforeName !== def.name
+                        ? `${def.changeKind} ${def.kind} ${def.beforeName} → ${def.qualifiedName}${def.line ? ` (L${def.line})` : ''}`
+                        : `${def.changeKind} ${def.kind} ${def.qualifiedName}${def.line ? ` (L${def.line})` : ''}`
+                    "
                     @click="handleJumpToDefinition(entry.path, def)"
                   >
-                    <span class="symbol-prefix">{{
-                      definitionChangePrefix(def.changeKind)
-                    }}</span>
-                    <span>{{ def.name }}</span>
+                    <template
+                      v-if="
+                        def.changeKind === 'renamed' &&
+                        def.beforeName &&
+                        def.beforeName !== def.name
+                      "
+                    >
+                      <span class="symbol-old">{{ def.beforeName }}</span>
+                      <span class="symbol-prefix">→</span>
+                      <span>{{ def.name }}</span>
+                    </template>
+                    <template v-else>
+                      <span class="symbol-prefix">{{
+                        definitionChangePrefix(def.changeKind)
+                      }}</span>
+                      <span>{{ def.name }}</span>
+                    </template>
                   </button>
                 </div>
 
@@ -2394,6 +2443,11 @@ onUnmounted(() => {
 
 .symbol-prefix {
   font-weight: 600;
+}
+
+.symbol-old {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }
 
 .symbol-added .symbol-prefix {

@@ -169,6 +169,15 @@ function onHeaderClick(event: MouseEvent) {
     </div>
 
     <div class="file-header-right">
+      <span v-if="!entry.isBinary" class="file-line-stats mono">
+        <span class="stat-add">+{{ entry.additions }}</span>
+        <span class="stat-del">-{{ entry.deletions }}</span>
+      </span>
+      <span v-else class="file-line-stats mono muted">
+        {{ formatBytes(entry.beforeSizeBytes, locale) }} →
+        {{ formatBytes(entry.afterSizeBytes, locale) }}
+      </span>
+
       <div
         v-if="isSvg"
         role="group"
@@ -223,34 +232,25 @@ function onHeaderClick(event: MouseEvent) {
         </button>
       </div>
 
-      <span v-if="!entry.isBinary" class="file-line-stats mono">
-        <span class="stat-add">+{{ entry.additions }}</span>
-        <span class="stat-del">-{{ entry.deletions }}</span>
-      </span>
-      <span v-else class="file-line-stats mono muted">
-        {{ formatBytes(entry.beforeSizeBytes, locale) }} →
-        {{ formatBytes(entry.afterSizeBytes, locale) }}
-      </span>
-
       <span class="header-actions">
         <button
           type="button"
-          class="header-icon-btn"
-          :aria-label="m.fileHeader.copyPath"
+          class="btn-subtle header-action-btn"
           :title="m.fileHeader.copyPath"
           @click.stop="emit('copyPath')"
         >
-          <AppIcon name="copy" />
+          <AppIcon name="copy" small />
+          <span>{{ m.fileHeader.copyPathLabel }}</span>
         </button>
 
         <button
           type="button"
-          class="header-icon-btn"
-          :aria-label="m.fileHeader.openInEditor"
+          class="btn-subtle header-action-btn"
           :title="m.fileHeader.openInEditor"
           @click.stop="emit('openInEditor')"
         >
-          <AppIcon name="external" />
+          <AppIcon name="external" small />
+          <span>{{ m.fileHeader.openInEditorLabel }}</span>
         </button>
       </span>
 
@@ -362,7 +362,7 @@ function onHeaderClick(event: MouseEvent) {
 
 .file-header-right {
   margin-inline-start: auto;
-  gap: 4px;
+  gap: 6px;
 }
 
 .reviewed-toggle::before {
@@ -405,7 +405,7 @@ function onHeaderClick(event: MouseEvent) {
 .header-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .file-path {
@@ -450,7 +450,7 @@ function onHeaderClick(event: MouseEvent) {
 }
 
 .file-line-stats {
-  margin-inline-end: 6px;
+  margin-inline-end: 4px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -468,11 +468,11 @@ function onHeaderClick(event: MouseEvent) {
   padding: 0 6px;
 }
 
-.header-icon-btn {
+.header-action-btn {
   min-block-size: 24px;
-  width: 24px;
-  padding: 0;
-  justify-content: center;
-  color: var(--text-secondary);
+  padding: 2px 8px;
+  font-size: 12px;
+  gap: 4px;
+  white-space: nowrap;
 }
 </style>

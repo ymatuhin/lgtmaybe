@@ -1837,4 +1837,123 @@ describe("App semantic tab scroll restoration", () => {
       unmount();
     }
   });
+
+  it("shows code diff directly for typesOnly and small symbolRename, and collapses formattingOnly and large symbolRename into summary strip", async () => {
+    const mechanicalByPath = {
+      "src/types.ts": {
+        category: "typesOnly" as const,
+        headline: "Types only (2 changes)",
+        details: null,
+        occurrences: 2,
+        oldSymbol: null,
+        newSymbol: null,
+        importsAdded: null,
+        importsRemoved: null,
+      },
+      "src/small-rename.ts": {
+        category: "symbolRename" as const,
+        headline: "Renamed function `foo` → `bar`, 5 occurrences",
+        details: null,
+        occurrences: 5,
+        oldSymbol: "foo",
+        newSymbol: "bar",
+        symbolKind: "function",
+        importsAdded: null,
+        importsRemoved: null,
+      },
+      "src/large-rename.ts": {
+        category: "symbolRename" as const,
+        headline: "Renamed function `oldFn` → `newFn`, 6 occurrences",
+        details: null,
+        occurrences: 6,
+        oldSymbol: "oldFn",
+        newSymbol: "newFn",
+        symbolKind: "function",
+        importsAdded: null,
+        importsRemoved: null,
+      },
+      "src/format.ts": {
+        category: "formattingOnly" as const,
+        headline: "Formatting only (12 lines)",
+        details: null,
+        occurrences: 12,
+        oldSymbol: null,
+        newSymbol: null,
+        importsAdded: null,
+        importsRemoved: null,
+      },
+    };
+
+    const entries = Object.entries(mechanicalByPath).map(([path, mechanical]) => ({
+      ...makeEntry(path),
+      mechanical,
+    }));
+
+    apiMocks.loadFileDiff.mockImplementation(
+      async (params: { path: string }) => ({
+        ...makeFileDiff(params.path),
+        mechanical:
+          mechanicalByPath[params.path as keyof typeof mechanicalByPath] ?? null,
+      }),
+    );
+
+    const { container, unmount } = await mountAppWithFiles(entries);
+
+    try {
+      for (const path of Object.keys(mechanicalByPath)) {
+        sectionFor(container, path)
+          ?.querySelector<HTMLButtonElement>(".diff-file-placeholder button")
+          ?.click();
+      }
+
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/types.ts")?.querySelector(
+            ".file-summary-strip",
+          ),
+        ).toBeNull();
+        expect(
+          sectionFor(container, "src/types.ts")?.querySelector(
+            ".diff-file-placeholder",
+          ),
+        ).toBeNull();
+
+        expect(
+          sectionFor(container, "src/small-rename.ts")?.querySelector(
+            ".file-summary-strip",
+          ),
+        ).toBeNull();
+        expect(
+          sectionFor(container, "src/small-rename.ts")?.querySelector(
+            ".diff-file-placeholder",
+          ),
+        ).toBeNull();
+
+        expect(
+          sectionFor(container, "src/large-rename.ts")?.querySelector(
+            ".file-summary-strip",
+          ),
+        ).not.toBeNull();
+        expect(
+          sectionFor(container, "src/format.ts")?.querySelector(
+            ".file-summary-strip",
+          ),
+        ).not.toBeNull();
+      });
+
+      // Clicking "Show full diff" on collapsed mechanical strip reveals CodeDiffView
+      sectionFor(container, "src/large-rename.ts")
+        ?.querySelector<HTMLButtonElement>(".summary-action-btn")
+        ?.click();
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/large-rename.ts")?.querySelector(
+            ".file-summary-strip",
+          ),
+        ).toBeNull();
+      });
+    } finally {
+      unmount();
+    }
+  });
 });

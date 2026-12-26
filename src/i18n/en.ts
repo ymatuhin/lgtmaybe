@@ -86,10 +86,19 @@ export const enMessages: Messages = {
     compareWith: "Compare with",
     headTooltip: "HEAD — current branch",
     swapRefs: "Swap refs",
-    rangeModeAria: "Branch comparison mode",
-    rangeDirectTitle: "Direct comparison (base..head)",
-    rangeMergeBaseTitle:
-      "Via merge-base (base...head) — changes since branching from base",
+    rangeMergeBaseCheckbox: "Branch point (...)",
+    rangeMergeBaseTitle: (base: string, head: string) =>
+      `From branch point (${base}...${head}) — changes in ${head} since common ancestor (PR-style)`,
+    rangeModeHelpAria: "Help for Branch point (...)",
+    rangeModeHelpTitle: "Branch point (...)",
+    rangeHelpOnBefore:
+      "Shows only changes made on the right branch since it diverged from Base (like a Pull Request, ",
+    rangeHelpOnAfter:
+      "). Newer commits added to Base are ignored.",
+    rangeHelpOffBefore:
+      "When unchecked, the two snapshots are compared directly (",
+    rangeHelpOffAfter:
+      "). If the right ref is older than Base, checking this shows 0 changes — click ⇄ to swap them.",
     uncommittedScopeAria: "Uncommitted changes scope",
     uncommittedAll: "All",
     uncommittedStaged: "Staged",
@@ -237,7 +246,9 @@ export const enMessages: Messages = {
     markdownViewModeAria: "Markdown view mode",
     preview: "Preview",
     copyPath: "Copy file path",
+    copyPathLabel: "Copy path",
     openInEditor: "Open file in editor",
+    openInEditorLabel: "Open in editor",
     reviewedAutoTitle: "Auto-accepted · key v",
     reviewedAutoWithRuleTitle: (ruleName: string) =>
       `Auto-accepted: ${ruleName} · key v`,
@@ -245,9 +256,15 @@ export const enMessages: Messages = {
     reviewed: "Reviewed",
   },
   summaryCard: {
-    pureFileRenameBadge: "move",
-    pureFileRenameDesc: "File moved or renamed without content changes.",
-    mechanicalBadge: "mechanical edit",
+    pureFileRenameNoContent: "no content changes",
+    symbolRenamePrefix: (kindLabel: string) => `Renamed ${kindLabel}`,
+    identifierReplacePrefix: "Replaced identifier",
+    occurrencesCount: (count: number) =>
+      `${count} ${pluralEn(count, "occurrence", "occurrences")}`,
+    importsUpdated: "Imports updated",
+    lineEndingsChanged: "Line endings",
+    moreChangedLines: (count: number) =>
+      `+${count} more changed ${pluralEn(count, "line", "lines")}`,
     showFullDiff: "Show full diff",
     minifiedFileBadge: "minified file",
     largeFileBadge: "large file",

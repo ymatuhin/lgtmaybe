@@ -26,9 +26,11 @@ function mountHeader(options: {
   commits?: CommitEntry[];
   refs?: GitRefEntry[];
   loadingLabel?: string | null;
+  defaultRangeMergeBase?: boolean;
   onOpenRepo?: (path: string) => void;
   onSwitchBranch?: (payload: { branch: string; isRemote: boolean }) => void;
   onChangeSource?: (source: CompareSource) => void;
+  onUpdateRangeMergeBasePreference?: (enabled: boolean) => void;
   onOpenSettings?: () => void;
   onToggleLeftPanel?: () => void;
   onToggleRightPanel?: () => void;
@@ -46,9 +48,12 @@ function mountHeader(options: {
         loadingLabel: options.loadingLabel ?? null,
         leftPanelOpen: true,
         rightPanelOpen: false,
+        defaultRangeMergeBase: options.defaultRangeMergeBase,
         onOpenRepo: options.onOpenRepo,
         onSwitchBranch: options.onSwitchBranch,
         onChangeSource: options.onChangeSource,
+        onUpdateRangeMergeBasePreference:
+          options.onUpdateRangeMergeBasePreference,
         onOpenSettings: options.onOpenSettings,
         onToggleLeftPanel: options.onToggleLeftPanel,
         onToggleRightPanel: options.onToggleRightPanel,
@@ -307,14 +312,13 @@ describe("AppHeader", () => {
         head: "origin/dev",
       });
 
-      // Toggle merge-base (...) and swap refs
-      const rangeModeBtns = view.container.querySelectorAll<HTMLButtonElement>(
-        '.range-mode-toggle button',
-      );
-      expect(rangeModeBtns).toHaveLength(2);
-      expect(rangeModeBtns[0].getAttribute("aria-pressed")).toBe("true");
-      expect(rangeModeBtns[1].getAttribute("aria-pressed")).toBe("false");
-      rangeModeBtns[1].click();
+      // Toggle merge-base checkbox (...) and swap refs
+      const mergeBaseCheckbox = view.container.querySelector<HTMLInputElement>(
+        '.range-check-toggle input[type="checkbox"]',
+      )!;
+      expect(mergeBaseCheckbox.checked).toBe(false);
+      mergeBaseCheckbox.checked = true;
+      mergeBaseCheckbox.dispatchEvent(new Event("change"));
       await nextTick();
       expect(onChangeSource).toHaveBeenLastCalledWith({
         kind: "range",
@@ -335,6 +339,89 @@ describe("AppHeader", () => {
       });
     } finally {
       view.unmount();
+    }
+  });
+
+  it("renders merge-base checkbox with help popover, persists preference on toggle, and restores default when entering range mode", async () => {
+    const onUpdatePref = vi.fn();
+    const view = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "range", base: "main", head: "v0.0.10" },
+      onUpdateRangeMergeBasePreference: onUpdatePref,
+    });
+
+    try {
+      const toggleLabel = view.container.querySelector<HTMLLabelElement>(
+        ".range-check-toggle",
+      )!;
+      expect(toggleLabel.textContent?.trim()).toBe("От ветвления (...)");
+      expect(toggleLabel.getAttribute("title")).toContain("main...v0.0.10");
+
+      const checkbox = toggleLabel.querySelector<HTMLInputElement>(
+        'input[type="checkbox"]',
+      )!;
+      expect(checkbox.checked).toBe(false);
+
+      const helpBtn =
+        view.container.querySelector<HTMLButtonElement>(".filter-help-btn")!;
+      const popoverId = helpBtn.getAttribute("popovertarget")!;
+      expect(popoverId).toBeTruthy();
+      expect(helpBtn.getAttribute("aria-expanded")).toBe("false");
+
+      const popover = view.container.querySelector<HTMLElement>(
+        `#${CSS.escape(popoverId)}`,
+      )!;
+      expect(popover.getAttribute("popover")).toBe("auto");
+      expect(popover.querySelector(".range-help-title")?.textContent?.trim()).toBe(
+        "От ветвления (...)",
+      );
+      expect(popover.querySelectorAll(".range-help-item")).toHaveLength(0);
+      expect(popover.querySelectorAll(".range-help-body")).toHaveLength(2);
+      expect(popover.textContent).toContain("main..v0.0.10");
+      expect(popover.textContent).toContain("main...v0.0.10");
+      expect(popover.textContent).toContain("⇄");
+
+      // Checking merge-base emits preference update
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new Event("change"));
+      await nextTick();
+      expect(onUpdatePref).toHaveBeenCalledWith(true);
+
+      // Toggle events update aria-expanded on the ? button
+      popover.dispatchEvent(Object.assign(new Event("toggle"), { newState: "open" }));
+      await nextTick();
+      expect(helpBtn.getAttribute("aria-expanded")).toBe("true");
+
+      popover.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" }));
+      await nextTick();
+      expect(helpBtn.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      view.unmount();
+    }
+
+    // Switching to range mode respects saved defaultRangeMergeBase: true
+    const onChangeSource = vi.fn();
+    const viewSaved = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "uncommitted" },
+      refs: [{ name: "main", kind: "branch", sha: "abc1234" }],
+      defaultRangeMergeBase: true,
+      onChangeSource,
+    });
+    try {
+      const rangeBtn = Array.from(
+        viewSaved.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.trim() === "Сравнение")!;
+      rangeBtn.click();
+      await nextTick();
+      expect(onChangeSource).toHaveBeenCalledWith({
+        kind: "range",
+        base: "main",
+        head: "HEAD",
+        mergeBase: true,
+      });
+    } finally {
+      viewSaved.unmount();
     }
   });
 

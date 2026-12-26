@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppIcon from "./AppIcon.vue";
-import { computed, ref, watch } from "vue";
+import { computed, ref, useId, watch } from "vue";
 
 import HeaderPicker from "./HeaderPicker.vue";
 import { useI18n } from "../i18n";
@@ -23,6 +23,7 @@ const props = defineProps<{
   loadingLabel: string | null;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
+  defaultRangeMergeBase?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   switchBranch: [payload: { branch: string; isRemote: boolean }];
   browseRepo: [];
   changeSource: [source: CompareSource];
+  updateRangeMergeBasePreference: [enabled: boolean];
   toggleLeftPanel: [];
   toggleRightPanel: [];
   refresh: [];
@@ -140,12 +142,8 @@ function switchMode(kind: CompareSource["kind"]) {
   if (kind === "range") {
     selectedBaseRef.value = pickDefaultBaseRef(props.refs);
     selectedHeadRef.value = "HEAD";
-    useMergeBase.value = false;
-    emit("changeSource", {
-      kind: "range",
-      base: selectedBaseRef.value,
-      head: selectedHeadRef.value,
-    });
+    useMergeBase.value = Boolean(props.defaultRangeMergeBase);
+    applyRange();
   }
 }
 
@@ -206,7 +204,18 @@ function swapRangeRefs() {
 function setRangeMergeBase(enabled: boolean) {
   if (useMergeBase.value === enabled) return;
   useMergeBase.value = enabled;
+  emit("updateRangeMergeBasePreference", enabled);
   applyRange();
+}
+
+const rangeHelpBaseId = useId();
+const rangeHelpPopoverId = `range-mode-help-${rangeHelpBaseId}`;
+const rangeHelpTitleId = `range-mode-help-title-${rangeHelpBaseId}`;
+const rangeHelpOpen = ref(false);
+
+function onRangeHelpToggle(event: Event) {
+  const toggleEvent = event as ToggleEvent;
+  rangeHelpOpen.value = toggleEvent.newState === "open";
 }
 
 function makeRangeRefItems(current: string, onSelect: (name: string) => void) {
@@ -494,31 +503,61 @@ const branchItems = computed(() => {
             <AppIcon name="branch" small />
           </HeaderPicker>
         </span>
-        <div
-          role="group"
-          :aria-label="m.header.rangeModeAria"
-          class="segmented range-mode-toggle"
-        >
+        <div class="range-merge-base-control">
+          <label
+            class="range-check-toggle"
+            :class="{ 'is-disabled': Boolean(loadingLabel) }"
+            :title="m.header.rangeMergeBaseTitle(selectedBaseRef, selectedHeadRef)"
+          >
+            <input
+              type="checkbox"
+              :checked="useMergeBase"
+              :disabled="Boolean(loadingLabel)"
+              @change="
+                setRangeMergeBase(($event.target as HTMLInputElement).checked)
+              "
+            />
+            <span>{{ m.header.rangeMergeBaseCheckbox }}</span>
+          </label>
           <button
             type="button"
-            class="mono"
-            :aria-pressed="!useMergeBase"
-            :title="m.header.rangeDirectTitle"
-            :disabled="Boolean(loadingLabel)"
-            @click="setRangeMergeBase(false)"
+            class="filter-help-btn"
+            :popovertarget="rangeHelpPopoverId"
+            :aria-expanded="rangeHelpOpen"
+            :aria-controls="rangeHelpPopoverId"
+            :aria-label="m.header.rangeModeHelpAria"
+            :title="m.header.rangeModeHelpAria"
           >
-            ..
+            ?
           </button>
-          <button
-            type="button"
-            class="mono"
-            :aria-pressed="useMergeBase"
-            :title="m.header.rangeMergeBaseTitle"
-            :disabled="Boolean(loadingLabel)"
-            @click="setRangeMergeBase(true)"
+          <div
+            :id="rangeHelpPopoverId"
+            popover="auto"
+            class="range-help-popover"
+            :aria-labelledby="rangeHelpTitleId"
+            @toggle="onRangeHelpToggle"
           >
-            ...
-          </button>
+            <div class="range-help-header">
+              <span :id="rangeHelpTitleId" class="range-help-title">
+                {{ m.header.rangeModeHelpTitle }}
+              </span>
+              <button
+                type="button"
+                class="range-help-close"
+                :popovertarget="rangeHelpPopoverId"
+                popovertargetaction="hide"
+                :aria-label="m.diffBar.closeHelpAria"
+              >
+                <AppIcon name="close" />
+              </button>
+            </div>
+            <p class="range-help-body">
+              {{ m.header.rangeHelpOnBefore }}<code>{{ selectedBaseRef }}...{{ selectedHeadRef }}</code>{{ m.header.rangeHelpOnAfter }}
+            </p>
+            <p class="range-help-body">
+              {{ m.header.rangeHelpOffBefore }}<code>{{ selectedBaseRef }}..{{ selectedHeadRef }}</code>{{ m.header.rangeHelpOffAfter }}
+            </p>
+          </div>
         </div>
       </div>
     </div>
@@ -644,8 +683,129 @@ const branchItems = computed(() => {
   justify-content: center;
 }
 
-.range-mode-toggle button {
-  padding-inline: 6px;
+.range-merge-base-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+}
+
+.range-check-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.range-check-toggle:hover:not(.is-disabled) {
+  color: var(--text-primary);
+}
+
+.range-check-toggle.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.range-check-toggle input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
+}
+
+.filter-help-btn {
+  width: 20px;
+  height: 20px;
+  min-block-size: 20px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.filter-help-btn:hover,
+.filter-help-btn[aria-expanded="true"] {
+  color: var(--text-primary);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.range-help-popover {
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  text-align: left;
+  white-space: normal;
+  user-select: text;
+}
+
+@supports (position-area: block-end) {
+  .range-help-popover {
+    inset: auto;
+    margin-block: 6px;
+    margin-inline: 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+}
+
+.range-help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.range-help-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.range-help-close {
+  width: 22px;
+  height: 22px;
+  min-block-size: 22px;
+  padding: 0;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.range-help-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.range-help-body + .range-help-body {
+  margin-top: 8px;
+}
+
+.range-help-body code {
+  font-family: var(--font-code);
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
 }
 
 .commit-nav {

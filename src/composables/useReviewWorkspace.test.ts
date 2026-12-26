@@ -1937,4 +1937,18 @@ describe("useReviewWorkspace HEAD-scoped sessions and background auto-accept enr
 
     ws.dispose();
   });
+
+  it("persists rangeMergeBase preference via saveSettings", async () => {
+    apiMocks.saveSettings.mockClear();
+    const ws = useReviewWorkspace();
+    expect(ws.settings.value.rangeMergeBase).toBe(false);
+
+    ws.setRangeMergeBasePreference(true);
+    expect(ws.settings.value.rangeMergeBase).toBe(true);
+    expect(apiMocks.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ rangeMergeBase: true }),
+    );
+
+    ws.dispose();
+  });
 });

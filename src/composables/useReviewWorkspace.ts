@@ -125,6 +125,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   viewMode: "unified",
   ignoreWhitespace: false,
   collapseImports: false,
+  rangeMergeBase: false,
   wordWrap: true,
   leftPanelOpen: true,
   leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
@@ -227,6 +228,7 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     ...DEFAULT_SETTINGS,
     ...raw,
     language: raw.language ?? DEFAULT_SETTINGS.language,
+    rangeMergeBase: raw.rangeMergeBase ?? DEFAULT_SETTINGS.rangeMergeBase,
     wordWrap: raw.wordWrap ?? DEFAULT_SETTINGS.wordWrap,
     leftPanelWidthPx: clampPanelWidthPx("left", raw.leftPanelWidthPx),
     rightPanelWidthPx: clampPanelWidthPx("right", raw.rightPanelWidthPx),
@@ -1752,6 +1754,11 @@ export function useReviewWorkspace() {
     patchSettings({ wordWrap: !settings.value.wordWrap });
   }
 
+  function setRangeMergeBasePreference(enabled: boolean) {
+    if (settings.value.rangeMergeBase === enabled) return;
+    patchSettings({ rangeMergeBase: enabled });
+  }
+
   function isFileInPreview(path: string): boolean {
     const fileType = getPreviewFileType(path);
     if (!fileType || temporaryCodeViewPaths.value.has(path)) return false;
@@ -1994,6 +2001,7 @@ export function useReviewWorkspace() {
     toggleIgnoreWhitespace,
     toggleCollapseImports,
     toggleWordWrap,
+    setRangeMergeBasePreference,
     isFileInPreview,
     toggleFilePreview,
     showFileCodeTemporarily,

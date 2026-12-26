@@ -423,6 +423,7 @@ mod tests {
         settings.ui_zoom_percent = 125;
         settings.ignore_whitespace = true;
         settings.collapse_imports = true;
+        settings.range_merge_base = true;
         settings.left_panel_open = false;
         settings.left_panel_width_px = 360;
         settings.right_panel_width_px = 420;
@@ -438,6 +439,7 @@ mod tests {
         assert_eq!(reloaded.ui_zoom_percent, 125);
         assert!(reloaded.ignore_whitespace);
         assert!(reloaded.collapse_imports);
+        assert!(reloaded.range_merge_base);
         assert!(!reloaded.left_panel_open);
         assert_eq!(reloaded.left_panel_width_px, 360);
         assert_eq!(reloaded.right_panel_width_px, 420);
@@ -501,6 +503,7 @@ mod tests {
         assert_eq!(loaded.ui_zoom_percent, 100);
         assert!(!loaded.ignore_whitespace);
         assert!(!loaded.collapse_imports);
+        assert!(!loaded.range_merge_base);
         assert!(loaded.word_wrap);
         assert!(loaded.left_panel_open);
         assert_eq!(
