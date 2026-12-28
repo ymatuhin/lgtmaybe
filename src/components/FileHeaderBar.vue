@@ -72,6 +72,27 @@ const pathParts = computed(() => {
   };
 });
 
+const fileStatusBadge = computed(() => {
+  if (props.entry.status === "deleted") {
+    return {
+      label: m.value.fileHeader.statusBadge.deleted,
+      className: "badge-deleted",
+      title: undefined,
+    };
+  }
+  if (props.entry.status === "added" || props.entry.status === "untracked") {
+    return {
+      label: m.value.fileHeader.statusBadge.added,
+      className: "badge-added",
+      title:
+        props.entry.status === "untracked"
+          ? m.value.sidebar.fileStatus.untracked
+          : undefined,
+    };
+  }
+  return null;
+});
+
 function categoryLabel(cat: MechanicalCategory): string {
   return m.value.fileHeader.mechanicalBadge[cat];
 }
@@ -120,6 +141,15 @@ function onHeaderClick(event: MouseEvent) {
         </template>
         <span class="file-name">{{ pathParts.name }}</span>
         <span v-if="pathParts.dir" class="file-dir">{{ pathParts.dir }}</span>
+      </span>
+
+      <span
+        v-if="fileStatusBadge"
+        class="badge"
+        :class="fileStatusBadge.className"
+        :title="fileStatusBadge.title"
+      >
+        {{ fileStatusBadge.label }}
       </span>
 
       <span v-for="badge in changeBadges(entry)" :key="badge" class="badge">

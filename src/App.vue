@@ -2026,6 +2026,7 @@ onUnmounted(() => {
                     workspace.isFileInPreview(entry.path)
                   "
                   :detail="workspace.fileDiffsByPath.value[entry.path]"
+                  :status="entry.status"
                   :preview-mode="workspace.markdownPreviewMode.value"
                   :shiki-theme="workspace.activeScheme.value.shikiTheme"
                 />

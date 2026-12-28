@@ -1589,12 +1589,28 @@ describe("App responsive sidebar auto-collapse and merged Markdown controls", ()
       beforeSizeBytes: 0,
       afterSizeBytes: 50,
     };
+    const deletedMd: DiffFileEntry = {
+      ...makeEntry("OLD.md"),
+      status: "deleted",
+      beforeSizeBytes: 50,
+      afterSizeBytes: 0,
+    };
 
     const { container, unmount } = await mountAppWithFiles([
       modifiedMd,
       addedMd,
+      deletedMd,
     ]);
     try {
+      expect(
+        sectionFor(container, "README.md")!.querySelector(".badge-added, .badge-deleted"),
+      ).toBeNull();
+      expect(
+        sectionFor(container, "NOTES.md")!.querySelector(".badge-added")?.textContent?.trim(),
+      ).toBe("Новый");
+      expect(
+        sectionFor(container, "OLD.md")!.querySelector(".badge-deleted")?.textContent?.trim(),
+      ).toBe("Удалён");
       const modifiedButtons = Array.from(
         sectionFor(container, "README.md")!.querySelectorAll<HTMLButtonElement>(
           ".header-mode-group button",

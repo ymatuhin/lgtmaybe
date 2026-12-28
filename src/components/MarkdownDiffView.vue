@@ -3,7 +3,11 @@ import { computed, ref, watch } from "vue";
 
 import { loadFileLines } from "../api/tauri";
 import { useI18n } from "../i18n";
-import type { FileDiffDetail, MarkdownPreviewMode } from "../types/ipc";
+import type {
+  FileDiffDetail,
+  FileStatus,
+  MarkdownPreviewMode,
+} from "../types/ipc";
 import {
   safeRenderMarkdownDiff,
   type MarkdownDiffRenderResult,
@@ -15,6 +19,7 @@ import {
 
 const props = defineProps<{
   detail: FileDiffDetail;
+  status?: FileStatus;
   previewMode: MarkdownPreviewMode;
   shikiTheme?: string;
 }>();
@@ -28,13 +33,27 @@ const afterEl = ref<HTMLElement | null>(null);
 const renderVersion = ref(0);
 let diffRenderResult: MarkdownDiffRenderResult | null = null;
 
+const hasBeforeText = computed(() => (beforeText.value?.length ?? 0) > 0);
+const hasAfterText = computed(() => (afterText.value?.length ?? 0) > 0);
 const hasBothSides = computed(
-  () =>
-    (beforeText.value?.length ?? 0) > 0 && (afterText.value?.length ?? 0) > 0,
+  () => hasBeforeText.value && hasAfterText.value,
 );
 const effectivePreviewMode = computed<MarkdownPreviewMode>(() =>
   hasBothSides.value ? props.previewMode : "after",
 );
+
+const wholeDocumentTone = computed<"added" | "deleted" | null>(() => {
+  if (isLoading.value || hasBothSides.value) return null;
+  if (!props.detail.isShowingSinceLastReview) {
+    if (props.status === "deleted") return "deleted";
+    if (props.status === "added" || props.status === "untracked") {
+      return "added";
+    }
+  }
+  if (hasBeforeText.value && !hasAfterText.value) return "deleted";
+  if (!hasBeforeText.value && hasAfterText.value) return "added";
+  return null;
+});
 
 watch(
   () => [props.detail.beforeHash, props.detail.afterHash],
@@ -175,7 +194,13 @@ watch(
 </script>
 
 <template>
-  <div class="md-preview">
+  <div
+    class="md-preview"
+    :class="{
+      'is-whole-added': wholeDocumentTone === 'added',
+      'is-whole-deleted': wholeDocumentTone === 'deleted',
+    }"
+  >
     <div v-if="isLoading" class="md-status">
       <span class="spinner spinner-sm" aria-hidden="true" />
       <span>{{ m.markdownDiff.preparingPreview }}</span>
@@ -208,8 +233,45 @@ watch(
 
 <style scoped>
 .md-preview {
+  position: relative;
   display: flex;
   flex-direction: column;
+}
+
+.md-preview.is-whole-added {
+  --md-whole-accent: var(--diff-add-text);
+  background: color-mix(in srgb, var(--diff-add-bg) 62%, transparent);
+}
+
+.md-preview.is-whole-deleted {
+  --md-whole-accent: var(--diff-del-text);
+  background: color-mix(in srgb, var(--diff-del-bg) 72%, transparent);
+}
+
+.md-preview:is(.is-whole-added, .is-whole-deleted)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 3px;
+  background: var(--md-whole-accent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.md-preview.is-whole-deleted .md-single .md-prose {
+  opacity: 0.78;
+}
+
+.md-preview:is(.is-whole-added, .is-whole-deleted)
+  .md-single
+  .md-prose
+  :deep(h1) {
+  border-block-end-color: color-mix(
+    in srgb,
+    var(--md-whole-accent) 26%,
+    var(--border-subtle)
+  );
 }
 
 .md-status {

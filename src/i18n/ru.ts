@@ -220,6 +220,10 @@ export const ruMessages = {
     expandFile: "Развернуть файл",
     collapseFile: "Свернуть файл",
     acceptReplacement: (count: number) => `Принять в ${count} файлах`,
+    statusBadge: {
+      added: "Новый",
+      deleted: "Удалён",
+    },
     changeBadges: {
       stylesOnly: "только стили",
       templateOnly: "только шаблон",

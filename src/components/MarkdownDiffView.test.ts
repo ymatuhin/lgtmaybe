@@ -3,7 +3,12 @@ import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguagePreference } from "../i18n";
-import type { DiffHunk, FileDiffDetail, MarkdownPreviewMode } from "../types/ipc";
+import type {
+  DiffHunk,
+  FileDiffDetail,
+  FileStatus,
+  MarkdownPreviewMode,
+} from "../types/ipc";
 
 const loadFileLinesMock = vi.fn<(hash: string) => Promise<string[]>>();
 const highlightLinesMock = vi.fn();
@@ -127,6 +132,8 @@ describe("MarkdownDiffView", () => {
       await vi.waitFor(() => {
         expect(container.querySelector(".md-single p.md-diff-added")).not.toBeNull();
       });
+      expect(container.querySelector(".md-preview.is-whole-added")).toBeNull();
+      expect(container.querySelector(".md-preview.is-whole-deleted")).toBeNull();
       expect(
         container.querySelector(".md-single mark.md-diff-span-add")?.textContent,
       ).toBe("Новый улучшенный");
@@ -213,6 +220,7 @@ describe("MarkdownDiffView", () => {
       await vi.waitFor(() => {
         expect(container.querySelector(".md-single h1")?.textContent).toBe("Новый файл");
       });
+      expect(container.querySelector(".md-preview.is-whole-added")).not.toBeNull();
       expect(container.querySelector(".md-diff-added")).toBeNull();
       expect(container.querySelector(".md-diff-span-add")).toBeNull();
     } finally {
@@ -221,7 +229,7 @@ describe("MarkdownDiffView", () => {
     }
   });
 
-  it("renders deleted markdown files in single pane without resetting split preview mode", async () => {
+  it("renders deleted markdown files in single pane with deleted styling", async () => {
     loadFileLinesMock.mockResolvedValue(["# Удалённый файл", "", "Старое содержимое."]);
 
     const detail = makeDetail({
@@ -238,6 +246,7 @@ describe("MarkdownDiffView", () => {
       render() {
         return h(MarkdownDiffView, {
           detail,
+          status: "deleted",
           previewMode: "split",
           shikiTheme: "one-dark-pro",
         });
@@ -250,6 +259,89 @@ describe("MarkdownDiffView", () => {
         expect(container.querySelector(".md-single h1")?.textContent).toBe("Удалённый файл");
       });
       expect(container.querySelectorAll(".md-pane")).toHaveLength(0);
+      expect(container.querySelector(".md-preview.is-whole-deleted")).not.toBeNull();
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
+
+  it("distinguishes cleared, filled, empty deleted, and sinceLastReview added markdown files", async () => {
+    loadFileLinesMock.mockImplementation(async (hash) => {
+      if (hash === "before-hash") return ["# Было"];
+      if (hash === "after-hash") return ["# Стало"];
+      return [];
+    });
+
+    const detail = ref(
+      makeDetail({
+        beforeHash: "before-hash",
+        beforeLineCount: 1,
+        afterHash: "",
+        afterLineCount: 0,
+      }),
+    );
+    const status = ref<FileStatus>("modified");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(MarkdownDiffView, {
+          detail: detail.value,
+          status: status.value,
+          previewMode: "after",
+          shikiTheme: "one-dark-pro",
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      // Modified file whose entire content was removed
+      await vi.waitFor(() => {
+        expect(container.querySelector(".md-preview.is-whole-deleted")).not.toBeNull();
+      });
+
+      // Previously empty modified file with new content
+      detail.value = makeDetail({
+        beforeHash: "",
+        beforeLineCount: 0,
+        afterHash: "after-hash",
+        afterLineCount: 1,
+      });
+      await nextTick();
+      await vi.waitFor(() => {
+        expect(container.querySelector(".md-preview.is-whole-added")).not.toBeNull();
+      });
+
+      // Empty deleted file
+      status.value = "deleted";
+      detail.value = makeDetail({
+        beforeHash: "",
+        beforeLineCount: 0,
+        afterHash: "",
+        afterLineCount: 0,
+      });
+      await nextTick();
+      await vi.waitFor(() => {
+        expect(container.querySelector(".md-preview.is-whole-deleted")).not.toBeNull();
+      });
+
+      // Added file reviewed and showing diff since last review (both sides exist)
+      status.value = "added";
+      detail.value = makeDetail({
+        beforeHash: "before-hash",
+        beforeLineCount: 1,
+        afterHash: "after-hash",
+        afterLineCount: 1,
+        isShowingSinceLastReview: true,
+        hunks: [makeReplaceHunk(1)],
+      });
+      await nextTick();
+      await vi.waitFor(() => {
+        expect(container.querySelector(".md-single h1.md-diff-added")).not.toBeNull();
+      });
+      expect(container.querySelector(".md-preview.is-whole-added")).toBeNull();
     } finally {
       app.unmount();
       container.remove();

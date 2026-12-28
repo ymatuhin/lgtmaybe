@@ -214,6 +214,10 @@ export const enMessages: Messages = {
     expandFile: "Expand file",
     collapseFile: "Collapse file",
     acceptReplacement: (count: number) => `Accept in ${count} files`,
+    statusBadge: {
+      added: "New",
+      deleted: "Deleted",
+    },
     changeBadges: {
       stylesOnly: "styles only",
       templateOnly: "template only",

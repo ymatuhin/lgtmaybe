@@ -331,6 +331,18 @@ dialog::backdrop {
   color: var(--text-secondary);
 }
 
+.badge-added {
+  color: var(--diff-add-text);
+  border-color: color-mix(in srgb, var(--diff-add-text) 38%, transparent);
+  background: var(--diff-add-bg);
+}
+
+.badge-deleted {
+  color: var(--diff-del-text);
+  border-color: color-mix(in srgb, var(--diff-del-text) 40%, transparent);
+  background: var(--diff-del-bg);
+}
+
 .badge-updated {
   color: var(--diff-upd-text);
   border-color: color-mix(in srgb, var(--diff-upd-text) 40%, transparent);
