@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 This changelog is automatically generated from [Conventional Commits](https://www.conventionalcommits.org/) via `pnpm changelog`.
 
+## [0.0.12] - 2026-12-28
+
+### Features
+
+- Distinguish added and deleted files in headers and markdown preview ([a444698](https://github.com/ymatuhin/lgtmaybe/commit/a4446983a9a39e3a6f0e70cf870b524d8aefd251))
+  - Show New and Deleted status badges in sticky file headers
+  - Highlight added and deleted Markdown documents in preview with a tinted background, accent edge, and dimmed deleted prose
+- Add automated changelog generation, release notes, and commit rules ([81e3522](https://github.com/ymatuhin/lgtmaybe/commit/81e35225f6c0192a463afbd85679887186d0406c))
+  - Auto-generate CHANGELOG.md and GitHub Release notes from Conventional Commits
+  - Enforce Conventional Commits via .githooks/commit-msg and document agent guidelines in AGENTS.md
+  - Link CHANGELOG.md and AGENTS.md from README.md and README.ru.md
+
 ## [0.0.11] - 2026-12-26
 
 ### Features
@@ -110,6 +122,7 @@ This changelog is automatically generated from [Conventional Commits](https://ww
 
 - Add v1 functional requirements ([aaaac3b](https://github.com/ymatuhin/lgtmaybe/commit/aaaac3b2793608bfb761e133fe7c7130d9bafe1a))
 
+[0.0.12]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.11...v0.0.12
 [0.0.11]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.10...v0.0.11
 [0.0.10]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.8...v0.0.9
