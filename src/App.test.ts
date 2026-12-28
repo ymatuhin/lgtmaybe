@@ -1115,7 +1115,7 @@ describe("App stages switcher and stage advancement", () => {
 
       lineButtons[0].click();
       await nextTick();
-      menuButtons()[0].click();
+      menuButtons()[1].click();
       await vi.waitFor(() => {
         expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
           "src/old.ts:4 (old)",
@@ -1124,7 +1124,7 @@ describe("App stages switcher and stage advancement", () => {
 
       lineButtons[1].click();
       await nextTick();
-      menuButtons()[0].click();
+      menuButtons()[1].click();
       await vi.waitFor(() => {
         expect(apiMocks.copyTextToClipboard).toHaveBeenLastCalledWith(
           "src/new.ts:7",

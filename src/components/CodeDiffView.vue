@@ -1669,21 +1669,21 @@ defineExpose({ copySelectedLocation, scrollToLine });
         <span class="selection-loc tabular">{{ selectionLocationLabel }}</span>
         <button
           type="button"
-          class="btn-subtle selection-btn"
-          :title="m.codeDiff.copyReferenceTitle"
-          @click="copySelectedReference"
-        >
-          <AppIcon name="copy" small />
-          <span>{{ m.codeDiff.copyReference }}</span>
-        </button>
-        <button
-          type="button"
           class="btn-primary selection-btn"
           :title="m.codeDiff.copySnippetTitle"
           @click="copySelectedSnippet"
         >
           <AppIcon name="copy" small />
           <span>{{ m.codeDiff.copySnippet }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn-subtle selection-btn"
+          :title="m.codeDiff.copyReferenceTitle"
+          @click="copySelectedReference"
+        >
+          <AppIcon name="copy" small />
+          <span>{{ m.codeDiff.copyReference }}</span>
         </button>
         <button
           type="button"

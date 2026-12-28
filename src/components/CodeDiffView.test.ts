@@ -157,7 +157,7 @@ it.each(["unified", "split"] as const)("copies line references, snippets, and op
     expect(actionButtons()).toHaveLength(3);
 
     if (viewMode === "unified") {
-      actionButtons()[0].click();
+      actionButtons()[1].click();
       expect(onCopyLineReference).toHaveBeenCalledWith({
         startLine: 2,
         endLine: 2,
@@ -165,7 +165,7 @@ it.each(["unified", "split"] as const)("copies line references, snippets, and op
       });
       expect(onCopyCodeSnippet).not.toHaveBeenCalled();
     } else {
-      actionButtons()[1].click();
+      actionButtons()[0].click();
       expect(onCopyCodeSnippet).toHaveBeenCalledWith({
         startLine: 2,
         endLine: 2,
@@ -176,7 +176,7 @@ it.each(["unified", "split"] as const)("copies line references, snippets, and op
     }
     expect(menu.hidePopover).toHaveBeenCalledTimes(1);
 
-    // Clicking the line number opens the line action menu with copy ref, snippet, and open in editor
+    // Clicking the line number opens the line action menu with snippet, copy ref, and open in editor
     container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
     await nextTick();
     expect(menu.showPopover).toHaveBeenCalledTimes(2);
@@ -190,7 +190,7 @@ it.each(["unified", "split"] as const)("copies line references, snippets, and op
     // Opening line menu and clicking copy ref copies the single-line reference
     container.querySelector<HTMLButtonElement>("button.diff-lineno")!.click();
     await nextTick();
-    actionButtons()[0].click();
+    actionButtons()[1].click();
     expect(onCopyLineReference).toHaveBeenLastCalledWith({
       startLine: 2,
       endLine: 2,
@@ -242,7 +242,7 @@ it("strips move arrows, handles triple-click boundaries, and skips collapsed sel
     const menu = container.querySelector<HTMLElement>("[popover]")!;
     menu.showPopover = vi.fn();
     menu.hidePopover = vi.fn();
-    const snippetBtn = () => menu.querySelectorAll<HTMLButtonElement>(".selection-btn")[1];
+    const snippetBtn = () => menu.querySelectorAll<HTMLButtonElement>(".selection-btn")[0];
     const rows = container.querySelectorAll(".diff-row-unified");
     const firstCode = rows[0].querySelector(".diff-code")!;
     const nextGutter = rows[1].querySelector(".diff-lineno")!;
