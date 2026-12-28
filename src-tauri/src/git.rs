@@ -244,7 +244,7 @@ pub fn get_repo_context(repo_root: &Path, recent_repos: &[RecentRepo]) -> Result
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| canonical.to_string_lossy().to_string());
 
-    let head_sha = run_git_text(&canonical, &["rev-parse", "HEAD"])
+    let head_sha = run_git_text(&canonical, &["rev-parse", "--verify", "HEAD"])
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -258,7 +258,7 @@ pub fn get_repo_context(repo_root: &Path, recent_repos: &[RecentRepo]) -> Result
                 .to_string()
         })
         .or_else(|_| {
-            run_git_text(&canonical, &["rev-parse", "--short", "HEAD"])
+            run_git_text(&canonical, &["rev-parse", "--verify", "--short", "HEAD"])
                 .map(|s| s.trim().to_string())
         })
         .unwrap_or_else(|_| "HEAD (empty)".to_string());
@@ -650,7 +650,7 @@ pub fn list_changed_files(
             let mut files = if has_head_commit(repo_root) {
                 let raw = run_git(
                     repo_root,
-                    &["diff", "-M", "--no-abbrev", "--raw", "-z", "HEAD"],
+                    &["diff", "-M", "--no-abbrev", "--raw", "-z", "HEAD", "--"],
                 )?;
                 parse_raw_z_output(&raw)
             } else {
@@ -681,7 +681,16 @@ pub fn list_changed_files(
             let raw = if has_head_commit(repo_root) {
                 run_git(
                     repo_root,
-                    &["diff", "--cached", "-M", "--no-abbrev", "--raw", "-z", "HEAD"],
+                    &[
+                        "diff",
+                        "--cached",
+                        "-M",
+                        "--no-abbrev",
+                        "--raw",
+                        "-z",
+                        "HEAD",
+                        "--",
+                    ],
                 )?
             } else {
                 run_git(
@@ -1074,7 +1083,7 @@ fn synthesize_submodule_after(
             .map(|oid| format!("Subproject commit {oid}\n").into_bytes())
             .unwrap_or_default();
     }
-    let sha = run_git_text(&sub_path, &["rev-parse", "HEAD"])
+    let sha = run_git_text(&sub_path, &["rev-parse", "--verify", "HEAD"])
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -2254,5 +2263,66 @@ mod tests {
             format!("Subproject commit {sub_c1}\n")
         );
         assert_eq!(String::from_utf8_lossy(&tc_after), "regular content\n");
+    }
+
+    #[test]
+    fn disambiguates_head_when_file_named_head_exists() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_cmd(root, &["init", "-b", "main"]);
+
+        std::fs::write(root.join("HEAD"), "v1\n").unwrap();
+        git_cmd(root, &["add", "HEAD"]);
+        git_cmd(root, &["commit", "-m", "initial with HEAD file"]);
+
+        let all_src = CompareSource::uncommitted_all();
+        let staged_src = CompareSource::Uncommitted {
+            scope: UncommittedScope::Staged,
+        };
+        let worktree_src = CompareSource::Uncommitted {
+            scope: UncommittedScope::Worktree,
+        };
+
+        // Clean branch with a file named HEAD must not fail with ambiguous argument
+        assert!(list_changed_files(root, &all_src).unwrap().is_empty());
+        assert!(list_changed_files(root, &staged_src).unwrap().is_empty());
+        assert!(list_changed_files(root, &worktree_src).unwrap().is_empty());
+
+        // Modified in worktree
+        std::fs::write(root.join("HEAD"), "v2\n").unwrap();
+        let all_files = list_changed_files(root, &all_src).unwrap();
+        assert_eq!(all_files.len(), 1);
+        assert_eq!(all_files[0].path, "HEAD");
+        assert_eq!(all_files[0].status, FileStatus::Modified);
+        let (before, after) = read_file_sides(root, &all_src, &all_files[0]);
+        assert_eq!(before, b"v1\n");
+        assert_eq!(after, b"v2\n");
+
+        // Staged modification
+        git_cmd(root, &["add", "HEAD"]);
+        let staged_files = list_changed_files(root, &staged_src).unwrap();
+        assert_eq!(staged_files.len(), 1);
+        assert_eq!(staged_files[0].path, "HEAD");
+        assert_eq!(staged_files[0].status, FileStatus::Modified);
+        let (s_before, s_after) = read_file_sides(root, &staged_src, &staged_files[0]);
+        assert_eq!(s_before, b"v1\n");
+        assert_eq!(s_after, b"v2\n");
+
+        // Empty orphan branch with HEAD file still on disk
+        git_cmd(root, &["checkout", "--orphan", "empty-branch"]);
+        git_cmd(root, &["rm", "-rf", "--cached", "."]);
+        assert!(!has_head_commit(root));
+        let ctx = get_repo_context(root, &[]).unwrap();
+        assert_eq!(ctx.head_sha, None);
+
+        let orphan_all = list_changed_files(root, &all_src).unwrap();
+        assert_eq!(orphan_all.len(), 1);
+        assert_eq!(orphan_all[0].path, "HEAD");
+        assert_eq!(orphan_all[0].status, FileStatus::Untracked);
+        assert!(list_changed_files(root, &staged_src).unwrap().is_empty());
+        let orphan_wt = list_changed_files(root, &worktree_src).unwrap();
+        assert_eq!(orphan_wt.len(), 1);
+        assert_eq!(orphan_wt[0].path, "HEAD");
+        assert_eq!(orphan_wt[0].status, FileStatus::Untracked);
     }
 }
