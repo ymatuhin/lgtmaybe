@@ -1682,6 +1682,7 @@ defineExpose({ copySelectedLocation, scrollToLine });
           :title="m.codeDiff.copySnippetTitle"
           @click="copySelectedSnippet"
         >
+          <AppIcon name="copy" small />
           <span>{{ m.codeDiff.copySnippet }}</span>
         </button>
         <button
