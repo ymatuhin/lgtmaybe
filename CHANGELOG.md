@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 This changelog is automatically generated from [Conventional Commits](https://www.conventionalcommits.org/) via `pnpm changelog`.
 
+## [0.0.13] - 2026-12-28
+
+### Bug Fixes
+
+- Disambiguate HEAD ref when a file or folder named HEAD exists ([e212936](https://github.com/ymatuhin/lgtmaybe/commit/e2129363b9b353a1d34c0fd8afdb5d206b896c28))
+- Place selection copy button before ref-only button ([fe34485](https://github.com/ymatuhin/lgtmaybe/commit/fe34485b06f8e65afae522ab09561f9c17c83c63))
+- Add copy icon and clarify selection copy button label ([457a872](https://github.com/ymatuhin/lgtmaybe/commit/457a872d907fcf61a989b38b2c343bc0abef2b8b))
+
 ## [0.0.12] - 2026-12-28
 
 ### Features
@@ -122,6 +130,7 @@ This changelog is automatically generated from [Conventional Commits](https://ww
 
 - Add v1 functional requirements ([aaaac3b](https://github.com/ymatuhin/lgtmaybe/commit/aaaac3b2793608bfb761e133fe7c7130d9bafe1a))
 
+[0.0.13]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.12...v0.0.13
 [0.0.12]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.11...v0.0.12
 [0.0.11]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.10...v0.0.11
 [0.0.10]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.9...v0.0.10
