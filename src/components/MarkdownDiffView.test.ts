@@ -51,7 +51,10 @@ function makeDetail(overrides: Partial<FileDiffDetail> = {}): FileDiffDetail {
   };
 }
 
-function makeReplaceHunk(lineNumber: number): DiffHunk {
+function makeReplaceHunk(
+  lineNumber: number,
+  overrides: Partial<DiffHunk> = {},
+): DiffHunk {
   return {
     id: "h1",
     header: `@@ -${lineNumber},1 +${lineNumber},1 @@`,
@@ -79,6 +82,7 @@ function makeReplaceHunk(lineNumber: number): DiffHunk {
         moveArrow: null,
       },
     ],
+    ...overrides,
   };
 }
 
@@ -138,29 +142,48 @@ describe("MarkdownDiffView", () => {
         container.querySelector(".md-single mark.md-diff-span-add")?.textContent,
       ).toBe("Новый улучшенный");
       expect(container.querySelector(".md-diff-deleted")).toBeNull();
+      // Unchanged heading above line 3 is collapsed into a gap bar
+      expect(container.querySelector(".md-diff-gap-row")).not.toBeNull();
 
       // Switch to Before / After mode
       previewMode.value = "split";
       await nextTick();
 
       await vi.waitFor(() => {
-        expect(container.querySelectorAll(".md-pane")).toHaveLength(2);
-        expect(container.querySelector(".md-pane p.md-diff-deleted")).not.toBeNull();
-        expect(container.querySelector(".md-pane p.md-diff-added")).not.toBeNull();
+        expect(
+          container.querySelector('[data-side="before"] p.md-diff-deleted'),
+        ).not.toBeNull();
+        expect(
+          container.querySelector('[data-side="after"] p.md-diff-added'),
+        ).not.toBeNull();
       });
 
-      const panes = container.querySelectorAll(".md-pane");
-      expect(panes[0].querySelector("mark.md-diff-span-del")?.textContent).toBe("Старый");
-      expect(panes[1].querySelector("mark.md-diff-span-add")?.textContent).toBe(
-        "Новый улучшенный",
-      );
+      expect(
+        container.querySelector('[data-side="before"] mark.md-diff-span-del')
+          ?.textContent,
+      ).toBe("Старый");
+      expect(
+        container.querySelector('[data-side="after"] mark.md-diff-span-add')
+          ?.textContent,
+      ).toBe("Новый улучшенный");
 
-      // Clearing hunks (e.g., ignore whitespace hiding all diffs) clears highlights
+      // Clearing hunks (e.g., ignore whitespace hiding all diffs) shows noVisibleDiff with Show document button
       detail.value = makeDetail({ hunks: [] });
       await nextTick();
       await vi.waitFor(() => {
+        expect(container.querySelector(".md-no-diff")).not.toBeNull();
         expect(container.querySelector(".md-diff-added")).toBeNull();
         expect(container.querySelector(".md-diff-deleted")).toBeNull();
+      });
+
+      // Clicking "Показать документ" reveals the full document without diff highlights
+      container
+        .querySelector<HTMLButtonElement>(".md-no-diff button")!
+        .click();
+      await nextTick();
+      await vi.waitFor(() => {
+        expect(container.querySelectorAll(".md-pane")).toHaveLength(2);
+        expect(container.querySelector(".md-diff-added")).toBeNull();
       });
 
       // Switch back to After mode
@@ -169,6 +192,219 @@ describe("MarkdownDiffView", () => {
       await vi.waitFor(() => {
         expect(container.querySelector(".md-single")).not.toBeNull();
         expect(container.querySelectorAll(".md-pane")).toHaveLength(0);
+      });
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
+
+  it("collapses unchanged blocks, supports step and full gap expansion, and highlights newly revealed code blocks", async () => {
+    const beforeLines = [
+      "# Введение",
+      "",
+      "```ts",
+      "const hidden = 1;",
+      "```",
+      "",
+      "Абзац 1",
+      "",
+      "Абзац 2",
+      "",
+      "Абзац 3",
+      "",
+      "Абзац 4",
+      "",
+      "Абзац 5",
+      "",
+      "Абзац 6",
+      "",
+      "## Раздел",
+      "",
+      "Старый текст.",
+      "",
+      "Хвостовой абзац.",
+    ];
+    const afterLines = beforeLines.map((line) =>
+      line === "Старый текст." ? "Новый текст." : line,
+    );
+
+    loadFileLinesMock.mockImplementation(async (hash) =>
+      hash === "before-hash" ? beforeLines : afterLines,
+    );
+
+    highlightLinesMock.mockResolvedValue([
+      [
+        { content: "const ", color: "#c678dd" },
+        { content: "hidden = 1;", color: "#abb2bf" },
+      ],
+      [],
+    ]);
+
+    const detail = makeDetail({
+      beforeLineCount: beforeLines.length,
+      afterLineCount: afterLines.length,
+      hunks: [makeReplaceHunk(21, { contextHeader: "## Раздел" })],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(MarkdownDiffView, {
+          detail,
+          previewMode: "after",
+          shikiTheme: "one-dark-pro",
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      await vi.waitFor(() => {
+        expect(container.querySelector("p.md-diff-added")?.textContent).toBe(
+          "Новый текст.",
+        );
+      });
+
+      // Top and bottom gaps are collapsed; hidden code block is not mounted yet
+      const gaps = container.querySelectorAll(".md-diff-gap-row");
+      expect(gaps).toHaveLength(2);
+      expect(gaps[0].querySelector(".hunk-context")?.textContent?.trim()).toBe(
+        "## Раздел",
+      );
+      expect(container.querySelector("pre code")).toBeNull();
+      expect(highlightLinesMock).not.toHaveBeenCalled();
+
+      // Step-expand upward from top gap (shows last 5 blocks: Абзац 3..6 and ## Раздел)
+      const stepUpBtn = gaps[0].querySelector<HTMLButtonElement>(".gap-step");
+      expect(stepUpBtn).not.toBeNull();
+      stepUpBtn!.click();
+      await nextTick();
+
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain("Абзац 6");
+        expect(container.textContent).not.toContain("const hidden = 1;");
+      });
+
+      // Expand all remaining blocks in top gap -> reveals fenced code block and highlights it with Shiki
+      const expandAllBtn = container.querySelector<HTMLButtonElement>(
+        ".md-diff-gap-row .gap-controls button",
+      );
+      expandAllBtn!.click();
+      await nextTick();
+
+      await vi.waitFor(() => {
+        expect(container.querySelector("pre code span[style]")).not.toBeNull();
+        expect(container.textContent).toContain("const hidden = 1;");
+      });
+      expect(highlightLinesMock).toHaveBeenCalledTimes(1);
+    } finally {
+      app.unmount();
+      container.remove();
+    }
+  });
+
+  it("renders hatched empty placeholder on before side for pure additions in split mode and deleted blocks in after mode", async () => {
+    const beforeLines = ["Контекст до.", "", "Контекст после."];
+    const afterLines = [
+      "Контекст до.",
+      "",
+      "Добавленный абзац.",
+      "",
+      "Контекст после.",
+    ];
+
+    loadFileLinesMock.mockImplementation(async (hash) =>
+      hash === "before-hash" ? beforeLines : afterLines,
+    );
+
+    const detail = ref(
+      makeDetail({
+        beforeLineCount: beforeLines.length,
+        afterLineCount: afterLines.length,
+        hunks: [
+          {
+            id: "h1",
+            header: "@@ -1,3 +1,5 @@",
+            oldStart: 1,
+            oldCount: 3,
+            newStart: 1,
+            newCount: 5,
+            isImportBlock: false,
+            gapBefore: null,
+            lines: [
+              { kind: "context", oldLineNumber: 1, newLineNumber: 1, text: "", spans: [], moveArrow: null },
+              { kind: "context", oldLineNumber: 2, newLineNumber: 2, text: "", spans: [], moveArrow: null },
+              { kind: "added", oldLineNumber: null, newLineNumber: 3, text: "", spans: [], moveArrow: null },
+              { kind: "added", oldLineNumber: null, newLineNumber: 4, text: "", spans: [], moveArrow: null },
+              { kind: "context", oldLineNumber: 3, newLineNumber: 5, text: "", spans: [], moveArrow: null },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const previewMode = ref<MarkdownPreviewMode>("split");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp({
+      render() {
+        return h(MarkdownDiffView, {
+          detail: detail.value,
+          previewMode: previewMode.value,
+          shikiTheme: "one-dark-pro",
+        });
+      },
+    });
+    app.mount(container);
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector('.md-split-cell.diff-split-empty[data-side="before"]'),
+        ).not.toBeNull();
+        expect(
+          container.querySelector('[data-side="after"] p.md-diff-added')?.textContent,
+        ).toBe("Добавленный абзац.");
+      });
+
+      // Pure deletion in Preview (after) mode renders the deleted block with md-diff-deleted
+      loadFileLinesMock.mockImplementation(async (hash) =>
+        hash === "del-before" ? afterLines : beforeLines,
+      );
+      previewMode.value = "after";
+      detail.value = makeDetail({
+        beforeHash: "del-before",
+        afterHash: "del-after",
+        beforeLineCount: afterLines.length,
+        afterLineCount: beforeLines.length,
+        hunks: [
+          {
+            id: "h1",
+            header: "@@ -1,5 +1,3 @@",
+            oldStart: 1,
+            oldCount: 5,
+            newStart: 1,
+            newCount: 3,
+            isImportBlock: false,
+            gapBefore: null,
+            lines: [
+              { kind: "context", oldLineNumber: 1, newLineNumber: 1, text: "", spans: [], moveArrow: null },
+              { kind: "context", oldLineNumber: 2, newLineNumber: 2, text: "", spans: [], moveArrow: null },
+              { kind: "deleted", oldLineNumber: 3, newLineNumber: null, text: "", spans: [], moveArrow: null },
+              { kind: "deleted", oldLineNumber: 4, newLineNumber: null, text: "", spans: [], moveArrow: null },
+              { kind: "context", oldLineNumber: 5, newLineNumber: 3, text: "", spans: [], moveArrow: null },
+            ],
+          },
+        ],
+      });
+      await nextTick();
+
+      await vi.waitFor(() => {
+        expect(
+          container.querySelector(".md-single p.md-diff-deleted")?.textContent,
+        ).toBe("Добавленный абзац.");
       });
     } finally {
       app.unmount();
@@ -223,6 +459,7 @@ describe("MarkdownDiffView", () => {
       expect(container.querySelector(".md-preview.is-whole-added")).not.toBeNull();
       expect(container.querySelector(".md-diff-added")).toBeNull();
       expect(container.querySelector(".md-diff-span-add")).toBeNull();
+      expect(container.querySelector(".md-diff-gap-row")).toBeNull();
     } finally {
       app.unmount();
       container.remove();
@@ -260,6 +497,7 @@ describe("MarkdownDiffView", () => {
       });
       expect(container.querySelectorAll(".md-pane")).toHaveLength(0);
       expect(container.querySelector(".md-preview.is-whole-deleted")).not.toBeNull();
+      expect(container.querySelector(".md-diff-gap-row")).toBeNull();
     } finally {
       app.unmount();
       container.remove();

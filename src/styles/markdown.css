@@ -763,3 +763,50 @@
 .md-prose pre mark.md-diff-span-del {
   background: color-mix(in srgb, var(--diff-del-span) 68%, transparent);
 }
+
+/* Inline collapsed rows/items inside visible tables and nested lists */
+.md-prose .md-collapsed-item {
+  display: none;
+}
+
+.md-prose tr.md-inline-gap-row > td {
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--bg-surface) 75%, var(--bg-canvas));
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.md-prose li.md-inline-gap-item {
+  list-style: none;
+  margin-inline-start: calc(-1 * var(--md-list-indent));
+}
+
+.md-prose .md-inline-gap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 22px;
+  padding: 1px 8px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-surface) 70%, var(--bg-canvas));
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  font-family: var(--font-ui);
+  color: var(--text-secondary);
+}
+
+.md-prose tr.md-inline-gap-row .md-inline-gap-btn {
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 4px;
+}
+
+@media (hover: hover) {
+  .md-prose .md-inline-gap-btn:hover {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--border-subtle));
+  }
+
+  .md-prose tr.md-inline-gap-row .md-inline-gap-btn:hover {
+    border-color: transparent;
+  }
+}

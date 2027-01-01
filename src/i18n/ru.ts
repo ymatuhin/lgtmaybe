@@ -381,6 +381,19 @@ export const ruMessages = {
     alertImportant: "Важно",
     alertWarning: "Предупреждение",
     alertCaution: "Осторожно",
+    expandMoreUp: (count: number) =>
+      `+${count} ${pluralRu(count, "блок", "блока", "блоков")} вверх`,
+    expandMoreDown: (count: number) =>
+      `+${count} ${pluralRu(count, "блок", "блока", "блоков")} вниз`,
+    hiddenTableRows: (count: number) =>
+      `${count} ${pluralRu(count, "строка", "строки", "строк")}`,
+    expandTableRows: (count: number) =>
+      `Раскрыть ${count} ${pluralRu(count, "строку", "строки", "строк")} таблицы`,
+    hiddenListItems: (count: number) =>
+      `${count} ${pluralRu(count, "пункт", "пункта", "пунктов")}`,
+    expandListItems: (count: number) =>
+      `Раскрыть ${count} ${pluralRu(count, "пункт", "пункта", "пунктов")} списка`,
+    showFullDocument: "Показать документ",
   },
   diffSearch: {
     sectionAria: "Поиск по тексту диффа",

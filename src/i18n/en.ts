@@ -375,6 +375,19 @@ export const enMessages: Messages = {
     alertImportant: "Important",
     alertWarning: "Warning",
     alertCaution: "Caution",
+    expandMoreUp: (count: number) =>
+      `+${count} ${pluralEn(count, "block", "blocks")} up`,
+    expandMoreDown: (count: number) =>
+      `+${count} ${pluralEn(count, "block", "blocks")} down`,
+    hiddenTableRows: (count: number) =>
+      `${count} ${pluralEn(count, "row", "rows")}`,
+    expandTableRows: (count: number) =>
+      `Expand ${count} table ${pluralEn(count, "row", "rows")}`,
+    hiddenListItems: (count: number) =>
+      `${count} ${pluralEn(count, "item", "items")}`,
+    expandListItems: (count: number) =>
+      `Expand ${count} list ${pluralEn(count, "item", "items")}`,
+    showFullDocument: "Show document",
   },
   diffSearch: {
     sectionAria: "Search diff text",

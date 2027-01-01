@@ -435,12 +435,16 @@ function extractRawCodeLanguage(codeEl: HTMLElement): string | null {
 
 function enhanceCodeBlocks(container: HTMLElement) {
   const md = getMessages().markdownDiff;
+  let codeBlockIndex = 0;
   for (const pre of container.querySelectorAll("pre")) {
     if (pre.parentElement?.classList.contains("md-code-block")) continue;
     const codeEl =
       pre.firstElementChild?.tagName === "CODE"
         ? (pre.firstElementChild as HTMLElement)
         : null;
+    if (codeEl) {
+      codeEl.dataset.codeBlockId = String(codeBlockIndex++);
+    }
     const rawLang = codeEl ? extractRawCodeLanguage(codeEl) : null;
 
     const wrapper = document.createElement("div");
@@ -597,6 +601,7 @@ export async function highlightRenderedCodeBlocks(
 
   await Promise.all(
     codeEls.map(async (codeEl, index) => {
+      if (codeEl.dataset.shikiTheme === shikiTheme) return;
       const rawLang = extractRawCodeLanguage(codeEl);
       if (!rawLang) return;
       const language = normalizeCodeLanguage(rawLang);
@@ -609,8 +614,9 @@ export async function highlightRenderedCodeBlocks(
       if (lines.length > MAX_HIGHLIGHT_LINES) return;
 
       const markRanges = collectCodeDiffMarkRanges(codeEl);
+      const blockKey = codeEl.dataset.codeBlockId ?? String(index);
       const tokensByLine = await highlightLines(
-        `md:${cacheKeyPrefix}:${index}`,
+        `md:${cacheKeyPrefix}:${blockKey}`,
         lines,
         language,
         shikiTheme,
@@ -680,6 +686,7 @@ export async function highlightRenderedCodeBlocks(
         }
       }
       codeEl.replaceChildren(frag);
+      codeEl.dataset.shikiTheme = shikiTheme;
     }),
   );
 }
