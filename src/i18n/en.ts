@@ -146,6 +146,7 @@ export const enMessages: Messages = {
     collapseImportsHelpAfterCodes:
       ", etc.). Each collapsed block can be expanded by clicking its “Imports” button.",
     wordWrap: "Word wrap",
+    compactSplit: "Hide empty rows",
     search: "Search",
     searchTitle: "Search diff text (⌘F)",
     expandAllFilesTitle: "Expand all files in feed",

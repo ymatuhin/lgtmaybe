@@ -620,3 +620,477 @@ it("closes line-actions popover on second click even after light-dismiss beforet
     container.remove();
   }
 });
+
+it("renders split connector column, merged empty spans, block outlines, and anchor hairlines only in split mode", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    { kind: "context", oldLineNumber: 1, newLineNumber: 1, text: "same", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 2, text: "added 1", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 3, text: "added 2", spans: [], moveArrow: null },
+    { kind: "context", oldLineNumber: 2, newLineNumber: 4, text: "mid", spans: [], moveArrow: null },
+    { kind: "deleted", oldLineNumber: 3, newLineNumber: null, text: "deleted 1", spans: [], moveArrow: null },
+  ];
+
+  const viewMode = ref<"unified" | "split">("unified");
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: viewMode.value,
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    expect(container.querySelector(".diff-split-connector")).toBeNull();
+
+    viewMode.value = "split";
+    await nextTick();
+
+    expect(container.querySelector(".diff-split-connector")).not.toBeNull();
+    const [beforeCol, afterCol] = container.querySelectorAll<HTMLElement>(".diff-split-column");
+
+    // Two consecutive empty rows on the before side merge into one spanning grid item
+    const beforeEmpty = beforeCol.querySelectorAll<HTMLElement>(".diff-split-empty");
+    expect(beforeEmpty).toHaveLength(1);
+    expect(beforeEmpty[0].style.gridRow).toBe("3 / span 2");
+    expect(beforeEmpty[0].classList.contains("diff-split-anchor-top-add")).toBe(true);
+
+    // Matching top & bottom outlines on the right added block
+    const addedCells = afterCol.querySelectorAll<HTMLElement>(".diff-line-added");
+    expect(addedCells).toHaveLength(2);
+    expect(addedCells[0].classList.contains("diff-split-edge-top-add")).toBe(true);
+    expect(addedCells[0].classList.contains("diff-split-edge-bottom-add")).toBe(false);
+    expect(addedCells[1].classList.contains("diff-split-edge-bottom-add")).toBe(true);
+
+    const afterEmpty = afterCol.querySelectorAll<HTMLElement>(".diff-split-empty");
+    expect(afterEmpty).toHaveLength(1);
+    expect(afterEmpty[0].classList.contains("diff-split-anchor-top-del")).toBe(true);
+
+    const deletedCells = beforeCol.querySelectorAll<HTMLElement>(".diff-line-deleted");
+    expect(deletedCells).toHaveLength(1);
+    expect(deletedCells[0].classList.contains("diff-split-edge-top-del")).toBe(true);
+    expect(deletedCells[0].classList.contains("diff-split-edge-bottom-del")).toBe(true);
+  } finally {
+    app.unmount();
+  }
+});
+
+it("measures split cells to render SVG bezier connector bands, rail masks, and cross-tone gradients", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    { kind: "deleted", oldLineNumber: 1, newLineNumber: null, text: "old 1", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 1, text: "new 1", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 2, text: "new 2", spans: [], moveArrow: null },
+    { kind: "context", oldLineNumber: 2, newLineNumber: 3, text: "ctx", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 4, text: "pure add", spans: [], moveArrow: null },
+  ];
+
+  const wordWrap = ref(true);
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: "split",
+      wordWrap: wordWrap.value,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    const connector = container.querySelector<HTMLElement>(".diff-split-connector")!;
+    const beforeCells = container.querySelectorAll<HTMLElement>(
+      '.diff-split-column[data-side="before"] .diff-split-cell',
+    );
+    const afterCells = container.querySelectorAll<HTMLElement>(
+      '.diff-split-column[data-side="after"] .diff-split-cell',
+    );
+    expect(beforeCells).toHaveLength(4);
+    expect(afterCells).toHaveLength(4);
+
+    const makeRect = (top: number, height: number, width = 24): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    connector.getBoundingClientRect = () => makeRect(100, 80, 24);
+    beforeCells.forEach((cell, idx) => {
+      cell.getBoundingClientRect = () => makeRect(100 + idx * 20, 20, 300);
+    });
+    afterCells.forEach((cell, idx) => {
+      cell.getBoundingClientRect = () => makeRect(100 + idx * 20, 20, 300);
+    });
+
+    // Trigger post-flush measurement via wordWrap toggle
+    wordWrap.value = false;
+    await nextTick();
+
+    const svg = container.querySelector<SVGSVGElement>(".diff-connector-svg");
+    expect(svg).not.toBeNull();
+    expect(svg!.getAttribute("viewBox")).toBe("0 0 24 80");
+
+    const bands = svg!.querySelectorAll(".diff-connector-band");
+    expect(bands).toHaveLength(2);
+    expect(bands[0].getAttribute("data-left-tone")).toBe("del");
+    expect(bands[0].getAttribute("data-right-tone")).toBe("add");
+    expect(bands[0].querySelector(".diff-connector-mask")?.getAttribute("fill")).toBe("var(--bg-canvas)");
+    expect(bands[0].querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 0 L 24 0 L 24 40 C 10.56 40 13.44 20 0 20 Z",
+    );
+    expect(bands[0].querySelector(".diff-connector-edges")?.getAttribute("opacity")).toBe("0.18");
+    const [topEdge0, botEdge0] = bands[0].querySelectorAll(".diff-connector-edge");
+    expect(topEdge0.getAttribute("fill")).toContain("stroke-del-add");
+    expect(topEdge0.getAttribute("stroke")).toBe("none");
+    expect(botEdge0.getAttribute("fill")).toBe("none");
+    expect(botEdge0.getAttribute("stroke")).toContain("stroke-del-add");
+
+    expect(bands[1].getAttribute("data-left-tone")).toBe("add");
+    expect(bands[1].getAttribute("data-right-tone")).toBe("add");
+    expect(bands[1].querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 60 L 24 60 L 24 80 C 10.56 80 13.44 62 0 62 Z",
+    );
+
+    const gradients = svg!.querySelectorAll("linearGradient");
+    expect(gradients).toHaveLength(2);
+    for (const grad of gradients) {
+      expect(grad.getAttribute("gradientUnits")).toBe("userSpaceOnUse");
+    }
+  } finally {
+    app.unmount();
+  }
+});
+
+it("renders compact split mode without empty filler rows and connects shifted blocks with curved top/bottom ribbons", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    { kind: "context", oldLineNumber: 1, newLineNumber: 1, text: "ctx 1", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 2, text: "added 1", spans: [], moveArrow: null },
+    { kind: "context", oldLineNumber: 2, newLineNumber: 3, text: "ctx 2", spans: [], moveArrow: null },
+    { kind: "deleted", oldLineNumber: 3, newLineNumber: null, text: "old 3", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 4, text: "new 4", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 5, text: "new 5", spans: [], moveArrow: null },
+    { kind: "context", oldLineNumber: 4, newLineNumber: 6, text: "ctx 3", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 7, text: "tail add", spans: [], moveArrow: null },
+  ];
+
+  const wordWrap = ref(true);
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: "split",
+      compactSplit: true,
+      wordWrap: wordWrap.value,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    expect(container.querySelectorAll(".diff-split-empty")).toHaveLength(0);
+
+    const beforeSegs = container.querySelectorAll<HTMLElement>(
+      '.diff-split-column[data-side="before"] .diff-split-segment',
+    );
+    const afterSegs = container.querySelectorAll<HTMLElement>(
+      '.diff-split-column[data-side="after"] .diff-split-segment',
+    );
+    expect(beforeSegs).toHaveLength(1);
+    expect(afterSegs).toHaveLength(1);
+
+    const beforeCells = beforeSegs[0].querySelectorAll<HTMLElement>(".diff-split-cell");
+    const afterCells = afterSegs[0].querySelectorAll<HTMLElement>(".diff-split-cell");
+    // Before: ctx1, ctx2, old3, ctx3 (4 cells). After: ctx1, added1, ctx2, new4, new5, ctx3, tail add (7 cells).
+    expect(beforeCells).toHaveLength(4);
+    expect(afterCells).toHaveLength(7);
+
+    // Anchor before ctx2 (top of beforeCells[1]) and after ctx3 (bottom of beforeCells[3])
+    expect(beforeCells[1].classList.contains("diff-split-anchor-top-add")).toBe(true);
+    expect(beforeCells[3].classList.contains("diff-split-anchor-bottom-add")).toBe(true);
+
+    const makeRect = (top: number, height: number, width = 24): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const connector = container.querySelector<HTMLElement>(".diff-split-connector")!;
+    connector.getBoundingClientRect = () => makeRect(100, 140, 24);
+    beforeCells.forEach((cell, idx) => {
+      cell.getBoundingClientRect = () => makeRect(100 + idx * 20, 20, 300);
+    });
+    afterCells.forEach((cell, idx) => {
+      cell.getBoundingClientRect = () => makeRect(100 + idx * 20, 20, 300);
+    });
+
+    wordWrap.value = false;
+    await nextTick();
+
+    const bands = container.querySelectorAll(".diff-connector-band");
+    expect(bands).toHaveLength(3);
+
+    // 1) Pure add at slot 1 (y=20..22 on left -> y=20..40 on right)
+    expect(bands[0].querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 20 L 24 20 L 24 40 C 10.56 40 13.44 22 0 22 Z",
+    );
+    // 2) Shifted 1 -> 2 replacement (left y=40..60 -> right y=60..100)
+    expect(bands[1].querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 40 C 13.44 40 10.56 60 24 60 L 24 100 C 10.56 100 13.44 60 0 60 Z",
+    );
+    // 3) Trailing pure add after last before cell (left y=78..80 -> right y=120..140; bottom absDy=60 uses tall elbow)
+    expect(bands[2].querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 78 C 13.44 78 10.56 120 24 120 L 24 140 Q 18.4 140 13.92 119 L 10.08 101 Q 5.6 80 0 80 Z",
+    );
+  } finally {
+    app.unmount();
+  }
+});
+
+it("anchors pure-added compact segments when the opposite side has zero cells", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    { kind: "added", oldLineNumber: null, newLineNumber: 1, text: "line 1", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 2, text: "line 2", spans: [], moveArrow: null },
+  ];
+
+  const wordWrap = ref(true);
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: "split",
+      compactSplit: true,
+      wordWrap: wordWrap.value,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    const beforeSeg = container.querySelector<HTMLElement>(
+      '.diff-split-column[data-side="before"] .diff-split-segment',
+    )!;
+    const afterCells = container.querySelectorAll<HTMLElement>(
+      '.diff-split-column[data-side="after"] .diff-split-cell',
+    );
+    expect(beforeSeg.children).toHaveLength(0);
+    expect(beforeSeg.classList.contains("diff-split-anchor-top-add")).toBe(true);
+    expect(afterCells).toHaveLength(2);
+
+    const makeRect = (top: number, height: number, width = 24): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const connector = container.querySelector<HTMLElement>(".diff-split-connector")!;
+    connector.getBoundingClientRect = () => makeRect(50, 40, 24);
+    beforeSeg.getBoundingClientRect = () => makeRect(50, 40, 300);
+    afterCells.forEach((cell, idx) => {
+      cell.getBoundingClientRect = () => makeRect(50 + idx * 20, 20, 300);
+    });
+
+    wordWrap.value = false;
+    await nextTick();
+
+    const bands = container.querySelectorAll(".diff-connector-band");
+    expect(bands).toHaveLength(1);
+    expect(bands[0].querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 0 L 24 0 L 24 40 C 10.56 40 13.44 2 0 2 Z",
+    );
+  } finally {
+    app.unmount();
+  }
+});
+
+it("snaps split connector coordinates and renders filled flat edges at fractional devicePixelRatio", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    { kind: "deleted", oldLineNumber: 1, newLineNumber: null, text: "old", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 1, text: "new", spans: [], moveArrow: null },
+  ];
+
+  const prevDpr = window.devicePixelRatio;
+  Object.defineProperty(window, "devicePixelRatio", {
+    configurable: true,
+    value: 2.4,
+  });
+
+  const wordWrap = ref(true);
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: "split",
+      wordWrap: wordWrap.value,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    const connector = container.querySelector<HTMLElement>(".diff-split-connector")!;
+    const beforeCell = container.querySelector<HTMLElement>(
+      '.diff-split-column[data-side="before"] .diff-split-cell',
+    )!;
+    const afterCell = container.querySelector<HTMLElement>(
+      '.diff-split-column[data-side="after"] .diff-split-cell',
+    )!;
+
+    // dpr = 2.4 (120% zoom on 2x Retina) -> connectorRect.top=146.49996/2.4 snaps up to 147/2.4
+    // (matching WebKit's half-pixel rounding despite float32 drift),
+    // cell top=200.45/2.4 snaps to 200/2.4 (delta = 53/2.4 = 22.0833),
+    // cell bottom=248.49996/2.4 snaps up to 249/2.4 (delta = 102/2.4 = 42.5).
+    const makeRect = (top: number, bottom: number, width = 24): DOMRect =>
+      ({
+        top,
+        bottom,
+        left: 0,
+        right: width,
+        width,
+        height: bottom - top,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    connector.getBoundingClientRect = () => makeRect(146.49996 / 2.4, 248.49996 / 2.4, 24);
+    beforeCell.getBoundingClientRect = () => makeRect(200.45 / 2.4, 248.49996 / 2.4, 300);
+    afterCell.getBoundingClientRect = () => makeRect(200.45 / 2.4, 248.49996 / 2.4, 300);
+
+    wordWrap.value = false;
+    await nextTick();
+
+    const rowsFlow = container.querySelector<HTMLElement>(".diff-rows-flow")!;
+    expect(rowsFlow.style.getPropertyValue("--diff-edge-width")).toBe(`${2 / 2.4}px`);
+    expect(rowsFlow.style.getPropertyValue("--diff-anchor-width")).toBe(`${4 / 2.4}px`);
+
+    const svg = container.querySelector<SVGSVGElement>(".diff-connector-svg")!;
+    expect(svg.getAttribute("preserveAspectRatio")).toBeNull();
+    expect(svg.getAttribute("height")).toBe("42.5");
+    expect(svg.getAttribute("viewBox")).toBe("0 0 24 42.5");
+
+    expect(svg.querySelector(".diff-connector-fill")?.getAttribute("d")).toBe(
+      "M 0 22.0833 L 24 22.0833 L 24 42.5 L 0 42.5 Z",
+    );
+    const [topEdge, bottomEdge] = svg.querySelectorAll(".diff-connector-edge");
+    expect(topEdge.getAttribute("stroke")).toBe("none");
+    expect(topEdge.getAttribute("fill")).toContain("stroke-del-add");
+    expect(topEdge.getAttribute("d")).toBe(
+      "M 0 22.0833 L 24 22.0833 L 24 22.9167 L 0 22.9167 Z",
+    );
+    expect(bottomEdge.getAttribute("stroke")).toBe("none");
+    expect(bottomEdge.getAttribute("d")).toBe(
+      "M 0 41.6667 L 24 41.6667 L 24 42.5 L 0 42.5 Z",
+    );
+  } finally {
+    app.unmount();
+    Object.defineProperty(window, "devicePixelRatio", {
+      configurable: true,
+      value: prevDpr,
+    });
+  }
+});
+
+it("blends mixed-tone blocks smoothly and omits +/-/~ marker glyphs in split and unified views", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    { kind: "modified", oldLineNumber: 1, newLineNumber: null, text: "old 1", spans: [], moveArrow: null },
+    { kind: "modified", oldLineNumber: null, newLineNumber: 1, text: "new 1", spans: [], moveArrow: null },
+    { kind: "added", oldLineNumber: null, newLineNumber: 2, text: "added 2", spans: [], moveArrow: null },
+  ];
+
+  const viewMode = ref<"unified" | "split">("unified");
+  const wordWrap = ref(true);
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: viewMode.value,
+      wordWrap: wordWrap.value,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    expect(container.querySelectorAll(".diff-marker")).toHaveLength(0);
+
+    viewMode.value = "split";
+    await nextTick();
+    expect(container.querySelectorAll(".diff-marker")).toHaveLength(0);
+
+    const afterCells = container.querySelectorAll<HTMLElement>(
+      '.diff-split-column[data-side="after"] .diff-split-cell',
+    );
+    expect(afterCells).toHaveLength(2);
+    expect(afterCells[0].classList.contains("diff-split-edge-top-upd")).toBe(true);
+    expect(afterCells[1].classList.contains("diff-split-edge-bottom-add")).toBe(true);
+
+    const makeRect = (top: number, height: number, width = 24): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const connector = container.querySelector<HTMLElement>(".diff-split-connector")!;
+    const beforeCell = container.querySelector<HTMLElement>(
+      '.diff-split-column[data-side="before"] .diff-split-cell[data-row-id]',
+    )!;
+    connector.getBoundingClientRect = () => makeRect(0, 40, 24);
+    beforeCell.getBoundingClientRect = () => makeRect(0, 20, 300);
+    afterCells.forEach((cell, idx) => {
+      cell.getBoundingClientRect = () => makeRect(idx * 20, 20, 300);
+    });
+
+    wordWrap.value = false;
+    await nextTick();
+
+    const band = container.querySelector(".diff-connector-band")!;
+    expect(band.querySelector(".diff-connector-blend")).not.toBeNull();
+    expect(container.querySelector("mask rect")).not.toBeNull();
+    const [topEdge, bottomEdge] = band.querySelectorAll(".diff-connector-edge");
+    expect(topEdge.getAttribute("fill")).toBe("var(--diff-upd-text)");
+    expect(bottomEdge.getAttribute("stroke")).toContain("stroke-upd-add");
+  } finally {
+    app.unmount();
+  }
+});

@@ -10,6 +10,7 @@ defineProps<{
   ignoreWhitespace: boolean;
   collapseImports: boolean;
   wordWrap: boolean;
+  compactSplit?: boolean;
   allFilesCollapsed: boolean;
 }>();
 
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   toggleIgnoreWhitespace: [];
   toggleCollapseImports: [];
   toggleWordWrap: [];
+  toggleCompactSplit: [];
   toggleCollapseAll: [];
   openDiffSearch: [];
   resetSession: [];
@@ -187,6 +189,17 @@ function onHelpToggle(key: FilterHelpKey, event: Event) {
               @change="emit('toggleWordWrap')"
             />
             <span>{{ m.diffBar.wordWrap }}</span>
+          </label>
+        </div>
+
+        <div v-if="viewMode === 'split'" class="filter-item">
+          <label class="check-toggle">
+            <input
+              type="checkbox"
+              :checked="Boolean(compactSplit)"
+              @change="emit('toggleCompactSplit')"
+            />
+            <span>{{ m.diffBar.compactSplit }}</span>
           </label>
         </div>
       </div>

@@ -127,6 +127,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   collapseImports: false,
   rangeMergeBase: false,
   wordWrap: true,
+  compactSplit: false,
   leftPanelOpen: true,
   leftPanelWidthPx: PANEL_WIDTH_BOUNDS.left.default,
   rightPanelWidthPx: PANEL_WIDTH_BOUNDS.right.default,
@@ -230,6 +231,7 @@ function normalizeSettings(raw: AppSettings): AppSettings {
     language: raw.language ?? DEFAULT_SETTINGS.language,
     rangeMergeBase: raw.rangeMergeBase ?? DEFAULT_SETTINGS.rangeMergeBase,
     wordWrap: raw.wordWrap ?? DEFAULT_SETTINGS.wordWrap,
+    compactSplit: raw.compactSplit ?? DEFAULT_SETTINGS.compactSplit,
     leftPanelWidthPx: clampPanelWidthPx("left", raw.leftPanelWidthPx),
     rightPanelWidthPx: clampPanelWidthPx("right", raw.rightPanelWidthPx),
     previewByFileType: { ...(raw.previewByFileType ?? {}) },
@@ -1754,6 +1756,10 @@ export function useReviewWorkspace() {
     patchSettings({ wordWrap: !settings.value.wordWrap });
   }
 
+  function toggleCompactSplit() {
+    patchSettings({ compactSplit: !settings.value.compactSplit });
+  }
+
   function setRangeMergeBasePreference(enabled: boolean) {
     if (settings.value.rangeMergeBase === enabled) return;
     patchSettings({ rangeMergeBase: enabled });
@@ -2001,6 +2007,7 @@ export function useReviewWorkspace() {
     toggleIgnoreWhitespace,
     toggleCollapseImports,
     toggleWordWrap,
+    toggleCompactSplit,
     setRangeMergeBasePreference,
     isFileInPreview,
     toggleFilePreview,

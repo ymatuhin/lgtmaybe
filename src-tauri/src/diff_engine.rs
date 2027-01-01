@@ -1375,6 +1375,11 @@ pub fn compute_file_diff(
                         } else {
                             DiffLineKind::Deleted
                         };
+                        let spans = if kind == DiffLineKind::Moved {
+                            spans
+                        } else {
+                            Vec::new()
+                        };
                         hunk_lines.push(DiffLine {
                             kind,
                             old_line_number: Some(old_i + 1),
@@ -1418,6 +1423,11 @@ pub fn compute_file_diff(
                             DiffLineKind::Moved
                         } else {
                             DiffLineKind::Added
+                        };
+                        let spans = if kind == DiffLineKind::Moved {
+                            spans
+                        } else {
+                            Vec::new()
                         };
                         hunk_lines.push(DiffLine {
                             kind,
@@ -2549,6 +2559,61 @@ mod tests {
             .lines
             .iter()
             .any(|l| !l.spans.is_empty()));
+    }
+
+    #[test]
+    fn omits_inline_spans_for_pure_insertions_and_deletions_in_vue_script() {
+        let cache = DiffCache::default();
+        let before = concat!(
+            "<script setup lang=\"ts\">\n",
+            "const a = 1;\n",
+            "const removed = 2;\n",
+            "const b = 3;\n",
+            "</script>\n",
+        );
+        let after = concat!(
+            "<script setup lang=\"ts\">\n",
+            "const a = 1;\n",
+            "const b = 3;\n",
+            "const addedOne = computed(() =>\n",
+            "  a + b,\n",
+            ");\n",
+            "</script>\n",
+        );
+
+        let detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "src/Component.vue",
+            None,
+            None,
+            before.as_bytes(),
+            after.as_bytes(),
+            DiffEngineMode::Structural,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        let lines: Vec<&DiffLine> = detail.hunks.iter().flat_map(|h| h.lines.iter()).collect();
+        let added: Vec<&DiffLine> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.kind == DiffLineKind::Added)
+            .collect();
+        let deleted: Vec<&DiffLine> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.kind == DiffLineKind::Deleted)
+            .collect();
+
+        assert_eq!(added.len(), 3);
+        assert!(added.iter().all(|l| l.spans.is_empty()));
+        assert_eq!(deleted.len(), 1);
+        assert!(deleted.iter().all(|l| l.spans.is_empty()));
     }
 
     #[test]

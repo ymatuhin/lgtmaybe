@@ -161,12 +161,29 @@ describe("mergeSyntaxAndDiffSpans", () => {
 });
 
 describe("filterRedundantWholeLineSpans", () => {
-  it("drops redundant whole-line insert/delete spans on added/deleted lines", () => {
+  it("drops redundant whole-line insert/delete/update spans on added/deleted/modified lines", () => {
     expect(
       filterRedundantWholeLineSpans({
         kind: "added",
         text: "  const x = 1;  ",
         spans: [{ operation: "insert", startCol: 2, endCol: 14 }],
+      }),
+    ).toEqual([]);
+
+    // Whole-line update spans (e.g. enclosing Vue <script> updates) also collapse to []
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "added",
+        text: "  const x = 1;",
+        spans: [{ operation: "update", startCol: 2, endCol: 14 }],
+      }),
+    ).toEqual([]);
+
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "modified",
+        text: "  return rows.map(fn);",
+        spans: [{ operation: "update", startCol: 2, endCol: 22 }],
       }),
     ).toEqual([]);
 
@@ -182,7 +199,7 @@ describe("filterRedundantWholeLineSpans", () => {
       }),
     ).toEqual([]);
 
-    // Whitespace-only lines with matching spans drop them
+    // Whitespace-only lines with non-move spans drop them
     expect(
       filterRedundantWholeLineSpans({
         kind: "added",
@@ -192,29 +209,37 @@ describe("filterRedundantWholeLineSpans", () => {
     ).toEqual([]);
   });
 
-  it("preserves partial word-diff spans and update/move spans", () => {
-    const partialSpans = [{ operation: "insert" as const, startCol: 8, endCol: 11 }];
+  it("preserves partial word-diff spans and move spans", () => {
+    const partialInsert = [{ operation: "insert" as const, startCol: 8, endCol: 11 }];
     expect(
       filterRedundantWholeLineSpans({
         kind: "added",
         text: "  const foo = 1;",
-        spans: partialSpans,
+        spans: partialInsert,
       }),
-    ).toBe(partialSpans);
+    ).toBe(partialInsert);
 
-    const updateSpans = [{ operation: "update" as const, startCol: 0, endCol: 10 }];
+    const partialUpdate = [{ operation: "update" as const, startCol: 12, endCol: 13 }];
     expect(
       filterRedundantWholeLineSpans({
-        kind: "added",
-        text: "const x=1;",
-        spans: updateSpans,
+        kind: "modified",
+        text: "  const x = 2;",
+        spans: partialUpdate,
       }),
-    ).toBe(updateSpans);
+    ).toBe(partialUpdate);
 
     const moveSpans = [{ operation: "move" as const, startCol: 0, endCol: 10 }];
     expect(
       filterRedundantWholeLineSpans({
         kind: "moved",
+        text: "const x=1;",
+        spans: moveSpans,
+      }),
+    ).toBe(moveSpans);
+
+    expect(
+      filterRedundantWholeLineSpans({
+        kind: "modified",
         text: "const x=1;",
         spans: moveSpans,
       }),

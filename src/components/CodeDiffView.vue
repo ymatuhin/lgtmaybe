@@ -6,6 +6,7 @@ import {
   onUnmounted,
   ref,
   shallowRef,
+  useId,
   watch,
 } from "vue";
 import type { ThemedToken } from "shiki";
@@ -32,7 +33,17 @@ import type {
   SplitRow,
   ViewMode,
 } from "../types/ipc";
-import { buildSplitRows } from "../utils/splitRows";
+import {
+  ANCHOR_HAIRLINE_PX,
+  SPLIT_CONNECTOR_WIDTH,
+  buildSideGradientStops,
+  buildSplitConnectorShape,
+  buildSplitRows,
+  extractSplitChangeBlocks,
+  type DiffTone,
+  type SplitConnectorShape,
+  type SplitToneRun,
+} from "../utils/splitRows";
 
 const props = defineProps<{
   detail: FileDiffDetail;
@@ -40,6 +51,7 @@ const props = defineProps<{
   shikiTheme: string;
   collapseImports: boolean;
   wordWrap: boolean;
+  compactSplit?: boolean;
   searchHighlight?: {
     side: DiffSide;
     line: number;
@@ -177,9 +189,11 @@ const CONTEXT_STEP = 20;
 const POPOVER_CLEARANCE = 64;
 
 const { m } = useI18n();
+const connectorIdPrefix = useId();
 const containerRef = ref<HTMLElement | null>(null);
 const surfaceRef = ref<HTMLElement | null>(null);
 const rowsFlowRef = ref<HTMLElement | null>(null);
+const connectorRef = ref<HTMLElement | null>(null);
 
 // Even a small horizontal delta can make the browser scroll the code
 // instead of passing a mostly vertical trackpad gesture to the feed.
@@ -221,7 +235,7 @@ function syncSplitScroll(event: Event) {
   if (props.viewMode !== "split") return;
   const surface = event.currentTarget as HTMLElement;
   const offset = -surface.scrollLeft;
-  const width = surface.scrollWidth - surface.clientWidth / 2;
+  const width = surface.scrollWidth - (surface.clientWidth + SPLIT_CONNECTOR_WIDTH) / 2;
   const widthChanged = width !== lastSplitWidth;
   if (widthChanged) {
     lastSplitWidth = width;
@@ -315,6 +329,7 @@ function resetSelectionState() {
 }
 
 let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+let connectorMeasureFrame: number | null = null;
 let jumpSeq = 0;
 
 function clearPulseTimer() {
@@ -324,9 +339,17 @@ function clearPulseTimer() {
   }
 }
 
+function clearConnectorMeasureFrame() {
+  if (connectorMeasureFrame != null) {
+    cancelAnimationFrame(connectorMeasureFrame);
+    connectorMeasureFrame = null;
+  }
+}
+
 onUnmounted(() => {
   clearSelectionTimer();
   clearPulseTimer();
+  clearConnectorMeasureFrame();
   endCodeDrag();
   setScrollDismiss(false);
 });
@@ -358,7 +381,7 @@ watch(fileIdentity, () => {
 });
 
 watch(
-  [() => props.viewMode, () => props.wordWrap],
+  [() => props.viewMode, () => props.wordWrap, () => props.compactSplit],
   () => {
     clearSelectionLock();
     resetSplitScrollStyles();
@@ -530,9 +553,133 @@ const renderedRows = computed(() =>
   displayRows.value.slice(0, visibleRowLimit.value),
 );
 
+const isCompactSplit = computed(
+  () => props.viewMode === "split" && Boolean(props.compactSplit),
+);
+
+interface SplitLineCell {
+  kind: "line";
+  id: string;
+  gridRow: number;
+  line: DiffLine;
+  lineNumber: number | null;
+  segmentKey: string;
+}
+
+interface SplitEmptyCell {
+  kind: "empty";
+  id: string;
+  startGridRow: number;
+  span: number;
+}
+
+type AlignedSplitCell = SplitLineCell | SplitEmptyCell;
+
+interface CompactSplitCell {
+  id: string;
+  line: DiffLine;
+  lineNumber: number | null;
+  segmentKey: string;
+}
+
+interface CompactSplitSegment {
+  id: string;
+  segmentIndex: number;
+  gridRow: number;
+  beforeCells: CompactSplitCell[];
+  afterCells: CompactSplitCell[];
+}
+
+const compactSplitLayout = computed(() => {
+  if (!isCompactSplit.value) {
+    return {
+      fullWidthRows: [] as Array<{
+        row: DisplayRow;
+        gridRow: number;
+        followsGap: boolean;
+      }>,
+      segments: [] as CompactSplitSegment[],
+      totalGridRows: 0,
+    };
+  }
+
+  const fullRows: Array<{
+    row: DisplayRow;
+    gridRow: number;
+    followsGap: boolean;
+  }> = [];
+  const segments: CompactSplitSegment[] = [];
+  let nextGridRow = 1;
+  let i = 0;
+
+  while (i < renderedRows.value.length) {
+    const row = renderedRows.value[i];
+    if (row.kind !== "split-row") {
+      fullRows.push({
+        row,
+        gridRow: nextGridRow,
+        followsGap:
+          isGapLikeRow(row) && isGapLikeRow(renderedRows.value[i - 1]),
+      });
+      nextGridRow += 1;
+      i += 1;
+      continue;
+    }
+
+    const beforeCells: CompactSplitCell[] = [];
+    const afterCells: CompactSplitCell[] = [];
+    const firstId = row.id;
+    while (i < renderedRows.value.length) {
+      const current = renderedRows.value[i];
+      if (current.kind !== "split-row") break;
+      if (current.row.left) {
+        beforeCells.push({
+          id: current.id,
+          line: current.row.left,
+          lineNumber: rowLineNumber(current, "before"),
+          segmentKey: `${current.id}:L`,
+        });
+      }
+      if (current.row.right) {
+        afterCells.push({
+          id: current.id,
+          line: current.row.right,
+          lineNumber: rowLineNumber(current, "after"),
+          segmentKey: `${current.id}:R`,
+        });
+      }
+      i += 1;
+    }
+
+    segments.push({
+      id: firstId,
+      segmentIndex: segments.length,
+      gridRow: nextGridRow,
+      beforeCells,
+      afterCells,
+    });
+    nextGridRow += 1;
+  }
+
+  return {
+    fullWidthRows: fullRows,
+    segments,
+    totalGridRows: Math.max(0, nextGridRow - 1),
+  };
+});
+
+const totalSplitGridRows = computed(() =>
+  isCompactSplit.value
+    ? compactSplitLayout.value.totalGridRows
+    : renderedRows.value.length,
+);
+
 // Keep the same grid row on both sides, including collapsed gaps.
-const fullWidthRows = computed(() =>
-  renderedRows.value.flatMap((row, index) =>
+const fullWidthRows = computed(() => {
+  if (isCompactSplit.value) {
+    return compactSplitLayout.value.fullWidthRows;
+  }
+  return renderedRows.value.flatMap((row, index) =>
     row.kind === "split-row"
       ? []
       : [
@@ -543,29 +690,546 @@ const fullWidthRows = computed(() =>
               isGapLikeRow(row) && isGapLikeRow(renderedRows.value[index - 1]),
           },
         ],
-  ),
-);
+  );
+});
 
-const splitColumns = computed(() => {
-  if (props.viewMode !== "split") return [];
+const alignedSplitColumns = computed(() => {
+  if (props.viewMode !== "split" || isCompactSplit.value) return [];
+  return (["before", "after"] as const).map((side) => {
+    const cells: AlignedSplitCell[] = [];
+    for (let index = 0; index < renderedRows.value.length; index += 1) {
+      const row = renderedRows.value[index];
+      if (row.kind !== "split-row") continue;
+      const gridRow = index + 1;
+      const line = side === "before" ? row.row.left : row.row.right;
+      if (line) {
+        cells.push({
+          kind: "line",
+          id: row.id,
+          gridRow,
+          line,
+          lineNumber: rowLineNumber(row, side),
+          segmentKey: `${row.id}:${side === "before" ? "L" : "R"}`,
+        });
+      } else {
+        const prev = cells[cells.length - 1];
+        if (prev?.kind === "empty" && prev.startGridRow + prev.span === gridRow) {
+          prev.span += 1;
+        } else {
+          cells.push({
+            kind: "empty",
+            id: row.id,
+            startGridRow: gridRow,
+            span: 1,
+          });
+        }
+      }
+    }
+    return { side, cells };
+  });
+});
+
+const compactSplitColumns = computed(() => {
+  if (!isCompactSplit.value) return [];
   return (["before", "after"] as const).map((side) => ({
     side,
-    cells: renderedRows.value.flatMap((row, index) => {
-      if (row.kind !== "split-row") return [];
-      return [{
-        id: row.id,
-        gridRow: index + 1,
-        line: side === "before" ? row.row.left : row.row.right,
-        lineNumber: rowLineNumber(row, side),
-        segmentKey: `${row.id}:${side === "before" ? "L" : "R"}`,
-      }];
-    }),
+    segments: compactSplitLayout.value.segments.map((segment) => ({
+      id: segment.id,
+      segmentIndex: segment.segmentIndex,
+      gridRow: segment.gridRow,
+      cells: side === "before" ? segment.beforeCells : segment.afterCells,
+    })),
   }));
 });
 
 const remainingRowCount = computed(() =>
   Math.max(0, displayRows.value.length - visibleRowLimit.value),
 );
+
+const connectorWidth = ref(SPLIT_CONNECTOR_WIDTH);
+const connectorHeight = ref(0);
+const connectorEdgeStrokeWidth = ref(1);
+const connectorShapes = shallowRef<SplitConnectorShape[]>([]);
+
+const splitChangeBlocks = computed(() => {
+  if (props.viewMode !== "split") return [];
+  return extractSplitChangeBlocks(
+    renderedRows.value.map((row) => ({
+      id: row.id,
+      splitRow: row.kind === "split-row" ? row.row : null,
+    })),
+  );
+});
+
+const splitEdgeMaps = computed(() => {
+  const cellTop = new Map<string, string>();
+  const cellBottom = new Map<string, string>();
+  const alignedEmptyAnchor = new Map<string, string>();
+  const compactSegmentAnchor = new Map<string, string>();
+
+  for (const block of splitChangeBlocks.value) {
+    if (block.leftStartRowId) {
+      cellTop.set(
+        `before:${block.leftStartRowId}`,
+        `diff-split-edge-top diff-split-edge-top-${block.leftTopTone}`,
+      );
+    }
+    if (block.leftEndRowId) {
+      cellBottom.set(
+        `before:${block.leftEndRowId}`,
+        `diff-split-edge-bottom diff-split-edge-bottom-${block.leftBottomTone}`,
+      );
+    }
+    if (block.rightStartRowId) {
+      cellTop.set(
+        `after:${block.rightStartRowId}`,
+        `diff-split-edge-top diff-split-edge-top-${block.rightTopTone}`,
+      );
+    }
+    if (block.rightEndRowId) {
+      cellBottom.set(
+        `after:${block.rightEndRowId}`,
+        `diff-split-edge-bottom diff-split-edge-bottom-${block.rightBottomTone}`,
+      );
+    }
+  }
+
+  for (const block of splitChangeBlocks.value) {
+    if (!block.anchorSide) continue;
+    const side = block.anchorSide;
+    const tone = side === "before" ? block.leftTone : block.rightTone;
+    if (!isCompactSplit.value) {
+      alignedEmptyAnchor.set(
+        `${side}:${block.startGridRow}`,
+        `diff-split-edge-top diff-split-anchor-top-${tone}`,
+      );
+      continue;
+    }
+
+    const segment = compactSplitLayout.value.segments[block.segmentIndex];
+    if (!segment) continue;
+    const cells = side === "before" ? segment.beforeCells : segment.afterCells;
+    const slot = side === "before" ? block.leftSlotIndex : block.rightSlotIndex;
+    if (slot < cells.length) {
+      const key = `${side}:${cells[slot].id}`;
+      if (!cellTop.has(key)) {
+        cellTop.set(key, `diff-split-edge-top diff-split-anchor-top-${tone}`);
+      }
+    } else if (cells.length > 0) {
+      const key = `${side}:${cells[cells.length - 1].id}`;
+      if (!cellBottom.has(key)) {
+        cellBottom.set(
+          key,
+          `diff-split-edge-bottom diff-split-anchor-bottom-${tone}`,
+        );
+      }
+    } else {
+      compactSegmentAnchor.set(
+        `${side}:${block.segmentIndex}`,
+        `diff-split-edge-top diff-split-anchor-top-${tone}`,
+      );
+    }
+  }
+
+  return {
+    cellTop,
+    cellBottom,
+    alignedEmptyAnchor,
+    compactSegmentAnchor,
+  };
+});
+
+const connectorGradients = computed(() => {
+  const seen = new Set<string>();
+  const grads: Array<{ key: string; leftTone: DiffTone; rightTone: DiffTone }> = [];
+  const pushPair = (leftTone: DiffTone, rightTone: DiffTone) => {
+    if (leftTone === rightTone) return;
+    const key = `${leftTone}-${rightTone}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    grads.push({ key, leftTone, rightTone });
+  };
+  for (const shape of connectorShapes.value) {
+    if (!shape.leftGradientStops && !shape.rightGradientStops) {
+      pushPair(shape.leftTone, shape.rightTone);
+    }
+    pushPair(shape.leftTopTone, shape.rightTopTone);
+    pushPair(shape.leftBottomTone, shape.rightBottomTone);
+  }
+  return grads;
+});
+
+const hasMixedConnectorShape = computed(() =>
+  connectorShapes.value.some(
+    (shape) => shape.leftGradientStops != null || shape.rightGradientStops != null,
+  ),
+);
+
+function splitLineClass(
+  kind: DiffLineKind,
+  side: DiffSide,
+  lineNum: number | null,
+  rowId: string,
+): string {
+  const parts: string[] = [];
+  const base = lineClass(kind, side, lineNum);
+  if (base) parts.push(base);
+  const top = splitEdgeMaps.value.cellTop.get(`${side}:${rowId}`);
+  if (top) parts.push(top);
+  const bottom = splitEdgeMaps.value.cellBottom.get(`${side}:${rowId}`);
+  if (bottom) parts.push(bottom);
+  return parts.join(" ");
+}
+
+function emptyCellClass(side: DiffSide, startGridRow: number): string {
+  const anchor = splitEdgeMaps.value.alignedEmptyAnchor.get(
+    `${side}:${startGridRow}`,
+  );
+  return anchor ? `diff-split-empty ${anchor}` : "diff-split-empty";
+}
+
+function compactSegmentClass(side: DiffSide, segmentIndex: number): string {
+  return (
+    splitEdgeMaps.value.compactSegmentAnchor.get(`${side}:${segmentIndex}`) ??
+    ""
+  );
+}
+
+function connectorFill(shape: SplitConnectorShape): string {
+  if (shape.leftTone === shape.rightTone) {
+    return `var(--diff-${shape.leftTone}-bg)`;
+  }
+  return `url(#${connectorIdPrefix}-fill-${shape.leftTone}-${shape.rightTone})`;
+}
+
+function connectorSideFill(
+  shape: SplitConnectorShape,
+  side: DiffSide,
+  index: number,
+): string {
+  if (side === "before") {
+    return shape.leftGradientStops
+      ? `url(#${connectorIdPrefix}-vleft-${index})`
+      : `var(--diff-${shape.leftTone}-bg)`;
+  }
+  return shape.rightGradientStops
+    ? `url(#${connectorIdPrefix}-vright-${index})`
+    : `var(--diff-${shape.rightTone}-bg)`;
+}
+
+function connectorEdgePaint(leftTone: DiffTone, rightTone: DiffTone): string {
+  if (leftTone === rightTone) {
+    return `var(--diff-${leftTone}-text)`;
+  }
+  return `url(#${connectorIdPrefix}-stroke-${leftTone}-${rightTone})`;
+}
+
+function clearConnectors() {
+  if (connectorShapes.value.length > 0) {
+    connectorShapes.value = [];
+  }
+  if (connectorHeight.value !== 0) {
+    connectorHeight.value = 0;
+  }
+}
+
+function getConnectorBackingScale(): number {
+  if (typeof window === "undefined") return 1;
+  return Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : 1;
+}
+
+function snapToDevicePixel(value: number, scale: number): number {
+  return Math.floor(value * scale + 0.5 + 1e-4) / scale;
+}
+
+function resolveCompactAnchorSpan(
+  segmentEl: HTMLElement | undefined,
+  slotIndex: number,
+  originTop: number,
+  fallbackTop: number,
+  backingScale: number,
+  hairlinePx: number,
+): [number, number] {
+  if (!segmentEl) {
+    return [fallbackTop, fallbackTop + hairlinePx];
+  }
+  const children = segmentEl.children;
+  if (slotIndex < children.length) {
+    const y =
+      snapToDevicePixel(
+        (children[slotIndex] as HTMLElement).getBoundingClientRect().top,
+        backingScale,
+      ) - originTop;
+    return [y, y + hairlinePx];
+  }
+  if (children.length > 0) {
+    const y =
+      snapToDevicePixel(
+        (children[children.length - 1] as HTMLElement).getBoundingClientRect().bottom,
+        backingScale,
+      ) - originTop;
+    return [y - hairlinePx, y];
+  }
+  const y =
+    snapToDevicePixel(segmentEl.getBoundingClientRect().top, backingScale) -
+    originTop;
+  return [y, y + hairlinePx];
+}
+
+function measureSplitConnectors() {
+  if (
+    props.viewMode !== "split" ||
+    !connectorRef.value ||
+    !rowsFlowRef.value ||
+    splitChangeBlocks.value.length === 0
+  ) {
+    clearConnectors();
+    return;
+  }
+
+  const connectorRect = connectorRef.value.getBoundingClientRect();
+  if (connectorRect.height <= 0) {
+    clearConnectors();
+    return;
+  }
+
+  const beforeContent = rowsFlowRef.value.querySelector<HTMLElement>(
+    '.diff-split-column[data-side="before"] > .diff-split-content',
+  );
+  const afterContent = rowsFlowRef.value.querySelector<HTMLElement>(
+    '.diff-split-column[data-side="after"] > .diff-split-content',
+  );
+  if (!beforeContent || !afterContent) {
+    clearConnectors();
+    return;
+  }
+
+  const beforeById = new Map<string, HTMLElement>();
+  for (const el of beforeContent.querySelectorAll<HTMLElement>(
+    ".diff-split-cell[data-row-id]",
+  )) {
+    if (el.dataset.rowId) beforeById.set(el.dataset.rowId, el);
+  }
+  const afterById = new Map<string, HTMLElement>();
+  for (const el of afterContent.querySelectorAll<HTMLElement>(
+    ".diff-split-cell[data-row-id]",
+  )) {
+    if (el.dataset.rowId) afterById.set(el.dataset.rowId, el);
+  }
+
+  const beforeSegments = new Map<number, HTMLElement>();
+  const afterSegments = new Map<number, HTMLElement>();
+  if (isCompactSplit.value) {
+    for (const el of beforeContent.querySelectorAll<HTMLElement>(
+      ".diff-split-segment[data-segment-index]",
+    )) {
+      beforeSegments.set(Number(el.dataset.segmentIndex), el);
+    }
+    for (const el of afterContent.querySelectorAll<HTMLElement>(
+      ".diff-split-segment[data-segment-index]",
+    )) {
+      afterSegments.set(Number(el.dataset.segmentIndex), el);
+    }
+  }
+
+  const backingScale = getConnectorBackingScale();
+  const edgeStrokeWidth = Math.max(1, Math.round(backingScale)) / backingScale;
+  const anchorHeight = edgeStrokeWidth * ANCHOR_HAIRLINE_PX;
+  const originTop = snapToDevicePixel(connectorRect.top, backingScale);
+  const snappedHeight = Math.max(
+    0,
+    snapToDevicePixel(connectorRect.bottom, backingScale) - originTop,
+  );
+  if (snappedHeight <= 0) {
+    clearConnectors();
+    return;
+  }
+
+  const width =
+    connectorRect.width > 0 ? connectorRect.width : SPLIT_CONNECTOR_WIDTH;
+  const shapes: SplitConnectorShape[] = [];
+
+  const measureToneRuns = (
+    runs: ReadonlyArray<SplitToneRun>,
+    byId: Map<string, HTMLElement>,
+    minY: number,
+    maxY: number,
+  ) => {
+    if (runs.length <= 1) return null;
+    const measured: Array<{ top: number; bottom: number; tone: DiffTone }> = [];
+    for (const run of runs) {
+      const startEl = byId.get(run.startRowId);
+      const endEl = byId.get(run.endRowId);
+      if (!startEl || !endEl) continue;
+      const startRect = startEl.getBoundingClientRect();
+      const top = snapToDevicePixel(startRect.top, backingScale) - originTop;
+      const bottom =
+        snapToDevicePixel(
+          endEl === startEl
+            ? startRect.bottom
+            : endEl.getBoundingClientRect().bottom,
+          backingScale,
+        ) - originTop;
+      measured.push({ top, bottom, tone: run.tone });
+    }
+    return buildSideGradientStops(measured, minY, maxY);
+  };
+
+  for (const block of splitChangeBlocks.value) {
+    let leftTop = 0;
+    let leftBottom = 0;
+    let rightTop = 0;
+    let rightBottom = 0;
+
+    if (block.leftCount > 0) {
+      const firstEl = block.leftStartRowId
+        ? beforeById.get(block.leftStartRowId)
+        : undefined;
+      const lastEl = block.leftEndRowId
+        ? beforeById.get(block.leftEndRowId)
+        : undefined;
+      if (!firstEl || !lastEl) continue;
+      const firstRect = firstEl.getBoundingClientRect();
+      leftTop = snapToDevicePixel(firstRect.top, backingScale) - originTop;
+      leftBottom =
+        snapToDevicePixel(
+          lastEl === firstEl
+            ? firstRect.bottom
+            : lastEl.getBoundingClientRect().bottom,
+          backingScale,
+        ) - originTop;
+    }
+
+    if (block.rightCount > 0) {
+      const firstEl = block.rightStartRowId
+        ? afterById.get(block.rightStartRowId)
+        : undefined;
+      const lastEl = block.rightEndRowId
+        ? afterById.get(block.rightEndRowId)
+        : undefined;
+      if (!firstEl || !lastEl) continue;
+      const firstRect = firstEl.getBoundingClientRect();
+      rightTop = snapToDevicePixel(firstRect.top, backingScale) - originTop;
+      rightBottom =
+        snapToDevicePixel(
+          lastEl === firstEl
+            ? firstRect.bottom
+            : lastEl.getBoundingClientRect().bottom,
+          backingScale,
+        ) - originTop;
+    }
+
+    if (block.leftCount === 0) {
+      if (isCompactSplit.value) {
+        [leftTop, leftBottom] = resolveCompactAnchorSpan(
+          beforeSegments.get(block.segmentIndex),
+          block.leftSlotIndex,
+          originTop,
+          rightTop,
+          backingScale,
+          anchorHeight,
+        );
+      } else {
+        leftTop = rightTop;
+        leftBottom = Math.min(rightTop + anchorHeight, rightBottom);
+      }
+    } else if (block.rightCount === 0) {
+      if (isCompactSplit.value) {
+        [rightTop, rightBottom] = resolveCompactAnchorSpan(
+          afterSegments.get(block.segmentIndex),
+          block.rightSlotIndex,
+          originTop,
+          leftTop,
+          backingScale,
+          anchorHeight,
+        );
+      } else {
+        rightTop = leftTop;
+        rightBottom = Math.min(leftTop + anchorHeight, leftBottom);
+      }
+    }
+
+    const minY = Math.min(leftTop, rightTop);
+    const maxY = Math.max(leftBottom, rightBottom);
+    const leftStops =
+      block.leftCount > 0
+        ? measureToneRuns(block.leftToneRuns, beforeById, minY, maxY)
+        : null;
+    const rightStops =
+      block.rightCount > 0
+        ? measureToneRuns(block.rightToneRuns, afterById, minY, maxY)
+        : null;
+
+    const shape = buildSplitConnectorShape(block, {
+      leftTop,
+      leftBottom,
+      rightTop,
+      rightBottom,
+      width,
+      edgeStrokeWidth,
+      leftStops,
+      rightStops,
+    });
+    if (shape) {
+      shapes.push(shape);
+    }
+  }
+
+  connectorEdgeStrokeWidth.value = edgeStrokeWidth;
+  connectorWidth.value = width;
+  connectorHeight.value = snappedHeight;
+  connectorShapes.value = shapes;
+}
+
+function scheduleConnectorMeasure() {
+  clearConnectorMeasureFrame();
+  if (typeof requestAnimationFrame === "undefined") {
+    measureSplitConnectors();
+    return;
+  }
+  connectorMeasureFrame = requestAnimationFrame(() => {
+    connectorMeasureFrame = null;
+    measureSplitConnectors();
+  });
+}
+
+watch(
+  [
+    splitChangeBlocks,
+    () => props.viewMode,
+    () => props.wordWrap,
+    () => props.compactSplit,
+  ],
+  () => {
+    measureSplitConnectors();
+  },
+  { flush: "post", immediate: true },
+);
+
+watch([rowsFlowRef, () => props.viewMode], ([flowEl, viewMode], _prev, onCleanup) => {
+  if (!flowEl || viewMode !== "split") {
+    return;
+  }
+  const observer =
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          scheduleConnectorMeasure();
+        })
+      : null;
+  observer?.observe(flowEl);
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", scheduleConnectorMeasure);
+  }
+  onCleanup(() => {
+    clearConnectorMeasureFrame();
+    observer?.disconnect();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", scheduleConnectorMeasure);
+    }
+  });
+});
 
 const visibleHighlightLines = computed(() => {
   if (!visibleNeedsFallbackHighlight.value) {
@@ -940,22 +1604,6 @@ function lineClass(
     classes.push("diff-line-pulse");
   }
   return classes.join(" ");
-}
-
-function markerChar(kind: DiffLineKind): string {
-  if (kind === "added") return "+";
-  if (kind === "deleted") return "-";
-  if (kind === "modified") return "~";
-  if (kind === "moved") return "↕";
-  return " ";
-}
-
-function markerClass(kind: DiffLineKind): string {
-  if (kind === "added") return "diff-marker-added";
-  if (kind === "deleted") return "diff-marker-deleted";
-  if (kind === "modified") return "diff-marker-modified";
-  if (kind === "moved") return "diff-marker-moved";
-  return "";
 }
 
 function unifiedLineClass(line: DiffLine): string {
@@ -1383,9 +2031,16 @@ async function scrollToLine(
   }
   void nextTick(() => {
     if (myJumpSeq !== jumpSeq || fileIdentity.value !== identityAtJump) return;
-    const rowEl = containerRef.value?.querySelector<HTMLElement>(
-      `[data-row-id="${CSS.escape(targetRow.id)}"]`,
-    );
+    const escapedRowId = CSS.escape(targetRow.id);
+    const rowEl =
+      (props.viewMode === "split"
+        ? containerRef.value?.querySelector<HTMLElement>(
+            `.diff-split-column[data-side="${effectiveSide}"] [data-row-id="${escapedRowId}"]`,
+          )
+        : null) ??
+      containerRef.value?.querySelector<HTMLElement>(
+        `[data-row-id="${escapedRowId}"]`,
+      );
     rowEl?.scrollIntoView({ block: "center", behavior: "smooth" });
   });
   pulsedAnchor.value = { side: effectiveSide, line: targetLine };
@@ -1432,66 +2087,324 @@ defineExpose({ copySelectedLocation, scrollToLine });
       @scroll="syncSplitScroll"
       @wheel="onDiffWheel"
     >
-      <div ref="rowsFlowRef" class="diff-rows-flow" :class="{ 'is-split': viewMode === 'split' }">
-        <div
-          v-for="{ side, cells } in splitColumns"
-          :key="side"
-          :data-side="side"
-          class="diff-split-column"
-          :style="{ gridRow: `1 / span ${renderedRows.length}` }"
-        >
-          <div ref="splitContents" class="diff-split-content">
-            <div
-              v-for="{ id, gridRow, line, lineNumber, segmentKey } in cells"
-              :key="id"
-              :data-row-id="id"
-              :style="{ gridRow }"
-              class="diff-split-cell"
-              :class="line ? lineClass(line.kind, side, lineNumber) : 'diff-split-empty'"
-            >
-              <button
-                v-if="line && lineNumber != null"
-                type="button"
-                class="diff-lineno tabular"
-                :title="m.codeDiff.lineActionsTitle"
-                :aria-label="m.codeDiff.lineActionsAria(lineNumber)"
-                @pointerdown="onLineButtonPointerDown(line, side)"
-                @click="openLineMenu($event, line, side)"
+      <div
+        ref="rowsFlowRef"
+        class="diff-rows-flow"
+        :class="{ 'is-split': viewMode === 'split' }"
+        :style="
+          viewMode === 'split'
+            ? {
+                '--diff-edge-width': `${connectorEdgeStrokeWidth}px`,
+                '--diff-anchor-width': `${connectorEdgeStrokeWidth * ANCHOR_HAIRLINE_PX}px`,
+              }
+            : undefined
+        "
+      >
+        <template v-if="isCompactSplit">
+          <div
+            v-for="{ side, segments } in compactSplitColumns"
+            :key="side"
+            :data-side="side"
+            class="diff-split-column"
+            :style="{ gridRow: `1 / span ${totalSplitGridRows}` }"
+          >
+            <div ref="splitContents" class="diff-split-content">
+              <div
+                v-for="segment in segments"
+                :key="segment.id"
+                :data-segment-index="segment.segmentIndex"
+                :style="{ gridRow: segment.gridRow }"
+                class="diff-split-segment"
+                :class="compactSegmentClass(side, segment.segmentIndex)"
               >
-                {{ lineNumber }}
-              </button>
-              <span v-else class="diff-lineno tabular" />
-              <span class="diff-marker" :class="line ? markerClass(line.kind) : ''">
-                {{ line ? markerChar(line.kind) : "" }}
-              </span>
-              <span
-                v-if="line"
-                class="diff-code"
-                :data-before="side === 'before' ? lineNumber : null"
-                :data-after="side === 'after' ? lineNumber : null"
-              >
-                <span
-                  v-for="(seg, sIdx) in renderedSegments.get(segmentKey) ?? []"
-                  :key="sIdx"
-                  :style="seg.color ? { color: seg.color } : undefined"
-                  :class="[
-                    seg.operation ? `diff-span-${seg.operation}` : undefined,
-                    seg.searchMatch ? 'diff-search-match' : undefined,
-                  ]"
-                >{{ seg.text }}</span>
-                <button
-                  v-if="line.moveArrow"
-                  type="button"
-                  class="move-arrow-pill"
-                  :title="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
-                  :aria-label="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
-                  @click="jumpToMoveTarget(line.moveArrow.targetLine, side === 'before' ? 'to' : 'from')"
+                <div
+                  v-for="{ id, line, lineNumber, segmentKey } in segment.cells"
+                  :key="id"
+                  :data-row-id="id"
+                  class="diff-split-cell"
+                  :class="splitLineClass(line.kind, side, lineNumber, id)"
                 >
-                  {{ side === "before" ? "→" : "←" }} {{ line.moveArrow.targetLine }}
-                </button>
-              </span>
+                  <button
+                    v-if="lineNumber != null"
+                    type="button"
+                    class="diff-lineno tabular"
+                    :title="m.codeDiff.lineActionsTitle"
+                    :aria-label="m.codeDiff.lineActionsAria(lineNumber)"
+                    @pointerdown="onLineButtonPointerDown(line, side)"
+                    @click="openLineMenu($event, line, side)"
+                  >
+                    {{ lineNumber }}
+                  </button>
+                  <span v-else class="diff-lineno tabular" />
+                  <span
+                    class="diff-code"
+                    :data-before="side === 'before' ? lineNumber : null"
+                    :data-after="side === 'after' ? lineNumber : null"
+                  >
+                    <span
+                      v-for="(seg, sIdx) in renderedSegments.get(segmentKey) ?? []"
+                      :key="sIdx"
+                      :style="seg.color ? { color: seg.color } : undefined"
+                      :class="[
+                        seg.operation ? `diff-span-${seg.operation}` : undefined,
+                        seg.searchMatch ? 'diff-search-match' : undefined,
+                      ]"
+                    >{{ seg.text }}</span>
+                    <button
+                      v-if="line.moveArrow"
+                      type="button"
+                      class="move-arrow-pill"
+                      :title="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
+                      :aria-label="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
+                      @click="jumpToMoveTarget(line.moveArrow.targetLine, side === 'before' ? 'to' : 'from')"
+                    >
+                      {{ side === "before" ? "→" : "←" }} {{ line.moveArrow.targetLine }}
+                    </button>
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
+        </template>
+
+        <template v-else>
+          <div
+            v-for="{ side, cells } in alignedSplitColumns"
+            :key="side"
+            :data-side="side"
+            class="diff-split-column"
+            :style="{ gridRow: `1 / span ${totalSplitGridRows}` }"
+          >
+            <div ref="splitContents" class="diff-split-content">
+              <template v-for="cell in cells" :key="cell.id">
+                <div
+                  v-if="cell.kind === 'line'"
+                  :data-row-id="cell.id"
+                  :style="{ gridRow: cell.gridRow }"
+                  class="diff-split-cell"
+                  :class="splitLineClass(cell.line.kind, side, cell.lineNumber, cell.id)"
+                >
+                  <button
+                    v-if="cell.lineNumber != null"
+                    type="button"
+                    class="diff-lineno tabular"
+                    :title="m.codeDiff.lineActionsTitle"
+                    :aria-label="m.codeDiff.lineActionsAria(cell.lineNumber)"
+                    @pointerdown="onLineButtonPointerDown(cell.line, side)"
+                    @click="openLineMenu($event, cell.line, side)"
+                  >
+                    {{ cell.lineNumber }}
+                  </button>
+                  <span v-else class="diff-lineno tabular" />
+                  <span
+                    class="diff-code"
+                    :data-before="side === 'before' ? cell.lineNumber : null"
+                    :data-after="side === 'after' ? cell.lineNumber : null"
+                  >
+                    <span
+                      v-for="(seg, sIdx) in renderedSegments.get(cell.segmentKey) ?? []"
+                      :key="sIdx"
+                      :style="seg.color ? { color: seg.color } : undefined"
+                      :class="[
+                        seg.operation ? `diff-span-${seg.operation}` : undefined,
+                        seg.searchMatch ? 'diff-search-match' : undefined,
+                      ]"
+                    >{{ seg.text }}</span>
+                    <button
+                      v-if="cell.line.moveArrow"
+                      type="button"
+                      class="move-arrow-pill"
+                      :title="m.codeDiff.jumpToLine(cell.line.moveArrow.targetLine)"
+                      :aria-label="m.codeDiff.jumpToLine(cell.line.moveArrow.targetLine)"
+                      @click="jumpToMoveTarget(cell.line.moveArrow.targetLine, side === 'before' ? 'to' : 'from')"
+                    >
+                      {{ side === "before" ? "→" : "←" }} {{ cell.line.moveArrow.targetLine }}
+                    </button>
+                  </span>
+                </div>
+                <div
+                  v-else
+                  :style="{ gridRow: cell.span > 1 ? `${cell.startGridRow} / span ${cell.span}` : cell.startGridRow }"
+                  class="diff-split-cell"
+                  :class="emptyCellClass(side, cell.startGridRow)"
+                />
+              </template>
+            </div>
+          </div>
+        </template>
+
+        <div
+          v-if="viewMode === 'split'"
+          ref="connectorRef"
+          class="diff-split-connector"
+          :style="{ gridRow: `1 / span ${totalSplitGridRows}` }"
+          aria-hidden="true"
+        >
+          <svg
+            v-if="connectorShapes.length > 0 && connectorHeight > 0"
+            class="diff-connector-svg"
+            :width="connectorWidth"
+            :height="connectorHeight"
+            :style="{ height: `${connectorHeight}px` }"
+            :viewBox="`0 0 ${connectorWidth} ${connectorHeight}`"
+          >
+            <defs v-if="connectorGradients.length > 0 || hasMixedConnectorShape">
+              <template v-for="grad in connectorGradients" :key="grad.key">
+                <linearGradient
+                  :id="`${connectorIdPrefix}-fill-${grad.key}`"
+                  gradientUnits="userSpaceOnUse"
+                  x1="0"
+                  y1="0"
+                  :x2="connectorWidth"
+                  y2="0"
+                >
+                  <stop
+                    offset="0%"
+                    :style="{ stopColor: `var(--diff-${grad.leftTone}-bg)` }"
+                  />
+                  <stop
+                    offset="100%"
+                    :style="{ stopColor: `var(--diff-${grad.rightTone}-bg)` }"
+                  />
+                </linearGradient>
+                <linearGradient
+                  :id="`${connectorIdPrefix}-stroke-${grad.key}`"
+                  gradientUnits="userSpaceOnUse"
+                  x1="0"
+                  y1="0"
+                  :x2="connectorWidth"
+                  y2="0"
+                >
+                  <stop
+                    offset="0%"
+                    :style="{ stopColor: `var(--diff-${grad.leftTone}-text)` }"
+                  />
+                  <stop
+                    offset="100%"
+                    :style="{ stopColor: `var(--diff-${grad.rightTone}-text)` }"
+                  />
+                </linearGradient>
+              </template>
+              <template v-if="hasMixedConnectorShape">
+                <linearGradient
+                  :id="`${connectorIdPrefix}-hmask-grad`"
+                  gradientUnits="userSpaceOnUse"
+                  x1="0"
+                  y1="0"
+                  :x2="connectorWidth"
+                  y2="0"
+                >
+                  <stop offset="0%" stop-color="white" stop-opacity="0" />
+                  <stop offset="100%" stop-color="white" stop-opacity="1" />
+                </linearGradient>
+                <mask
+                  :id="`${connectorIdPrefix}-hmask`"
+                  maskUnits="userSpaceOnUse"
+                  x="0"
+                  y="0"
+                  :width="connectorWidth"
+                  :height="connectorHeight"
+                >
+                  <rect
+                    x="0"
+                    y="0"
+                    :width="connectorWidth"
+                    :height="connectorHeight"
+                    :fill="`url(#${connectorIdPrefix}-hmask-grad)`"
+                  />
+                </mask>
+                <template v-for="(shape, sIdx) in connectorShapes" :key="`vgrad-${shape.id}`">
+                  <linearGradient
+                    v-if="shape.leftGradientStops"
+                    :id="`${connectorIdPrefix}-vleft-${sIdx}`"
+                    gradientUnits="userSpaceOnUse"
+                    x1="0"
+                    :y1="shape.gradientMinY"
+                    x2="0"
+                    :y2="shape.gradientMaxY"
+                  >
+                    <stop
+                      v-for="(stop, stIdx) in shape.leftGradientStops"
+                      :key="stIdx"
+                      :offset="`${stop.offset * 100}%`"
+                      :style="{ stopColor: `var(--diff-${stop.tone}-bg)` }"
+                    />
+                  </linearGradient>
+                  <linearGradient
+                    v-if="shape.rightGradientStops"
+                    :id="`${connectorIdPrefix}-vright-${sIdx}`"
+                    gradientUnits="userSpaceOnUse"
+                    x1="0"
+                    :y1="shape.gradientMinY"
+                    x2="0"
+                    :y2="shape.gradientMaxY"
+                  >
+                    <stop
+                      v-for="(stop, stIdx) in shape.rightGradientStops"
+                      :key="stIdx"
+                      :offset="`${stop.offset * 100}%`"
+                      :style="{ stopColor: `var(--diff-${stop.tone}-bg)` }"
+                    />
+                  </linearGradient>
+                </template>
+              </template>
+            </defs>
+            <g
+              v-for="(shape, sIdx) in connectorShapes"
+              :key="shape.id"
+              class="diff-connector-band"
+              :data-left-tone="shape.leftTone"
+              :data-right-tone="shape.rightTone"
+            >
+              <path
+                class="diff-connector-mask"
+                :d="shape.fillPath"
+                fill="var(--bg-canvas)"
+              />
+              <template v-if="shape.leftGradientStops || shape.rightGradientStops">
+                <path
+                  class="diff-connector-fill"
+                  :d="shape.fillPath"
+                  :fill="connectorSideFill(shape, 'before', sIdx)"
+                />
+                <g
+                  class="diff-connector-blend"
+                  :mask="`url(#${connectorIdPrefix}-hmask)`"
+                >
+                  <path
+                    :d="shape.fillPath"
+                    fill="var(--bg-canvas)"
+                  />
+                  <path
+                    :d="shape.fillPath"
+                    :fill="connectorSideFill(shape, 'after', sIdx)"
+                  />
+                </g>
+              </template>
+              <path
+                v-else
+                class="diff-connector-fill"
+                :d="shape.fillPath"
+                :fill="connectorFill(shape)"
+              />
+              <g class="diff-connector-edges" opacity="0.18">
+                <path
+                  class="diff-connector-edge"
+                  :d="shape.topEdgePath"
+                  :fill="shape.topEdgeIsFlat ? connectorEdgePaint(shape.leftTopTone, shape.rightTopTone) : 'none'"
+                  :stroke="shape.topEdgeIsFlat ? 'none' : connectorEdgePaint(shape.leftTopTone, shape.rightTopTone)"
+                  :stroke-width="shape.topEdgeIsFlat ? undefined : connectorEdgeStrokeWidth"
+                />
+                <path
+                  class="diff-connector-edge"
+                  :d="shape.bottomEdgePath"
+                  :fill="shape.bottomEdgeIsFlat ? connectorEdgePaint(shape.leftBottomTone, shape.rightBottomTone) : 'none'"
+                  :stroke="shape.bottomEdgeIsFlat ? 'none' : connectorEdgePaint(shape.leftBottomTone, shape.rightBottomTone)"
+                  :stroke-width="shape.bottomEdgeIsFlat ? undefined : connectorEdgeStrokeWidth"
+                />
+              </g>
+            </g>
+          </svg>
         </div>
 
         <div
@@ -1609,9 +2522,6 @@ defineExpose({ copySelectedLocation, scrollToLine });
               {{ row.line.newLineNumber }}
             </button>
             <span v-else class="diff-lineno tabular" />
-            <span class="diff-marker" :class="markerClass(row.line.kind)">
-              {{ markerChar(row.line.kind) }}
-            </span>
             <span
               class="diff-code"
               :data-before="row.line.oldLineNumber"
@@ -1714,15 +2624,15 @@ defineExpose({ copySelectedLocation, scrollToLine });
 
 .diff-rows-flow.is-split {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) var(--split-connector-width) minmax(0, 1fr);
 }
 
 /* Both sides size the same track. The second half of the viewport
-   reserves space for the after column. */
+   reserves space for the connector gutter and after column. */
 .is-nowrap .diff-rows-flow.is-split {
   width: max-content;
   min-width: 100%;
-  grid-template-columns: 1fr 50cqw;
+  grid-template-columns: 1fr calc(50cqw + var(--split-connector-width) / 2);
   padding-bottom: 12px;
 }
 

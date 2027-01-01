@@ -6,19 +6,24 @@ import { setLanguagePreference } from "../i18n";
 import GlobalDiffBar from "./GlobalDiffBar.vue";
 
 function mountBar(options: {
+  viewMode?: "unified" | "split";
+  compactSplit?: boolean;
   onResetSession?: () => void;
+  onToggleCompactSplit?: () => void;
 } = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const app = createApp({
     render() {
       return h(GlobalDiffBar, {
-        viewMode: "unified",
+        viewMode: options.viewMode ?? "unified",
         ignoreWhitespace: false,
         collapseImports: false,
         wordWrap: true,
+        compactSplit: options.compactSplit ?? false,
         allFilesCollapsed: false,
         onResetSession: options.onResetSession,
+        onToggleCompactSplit: options.onToggleCompactSplit,
       });
     },
   });
@@ -134,6 +139,34 @@ describe("GlobalDiffBar", () => {
       await nextTick();
       expect(whitespaceBtn.getAttribute("aria-expanded")).toBe("false");
       expect(importsBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("shows the Hide empty rows checkbox only in split mode and emits toggleCompactSplit", () => {
+    const onToggleCompactSplit = vi.fn();
+    const view = mountBar({
+      viewMode: "split",
+      compactSplit: true,
+      onToggleCompactSplit,
+    });
+
+    try {
+      const toggles = Array.from(
+        view.container.querySelectorAll<HTMLLabelElement>(".check-toggle"),
+      );
+      expect(toggles.map((el) => el.textContent?.trim())).toEqual([
+        "Без пробелов",
+        "Свернуть импорты",
+        "Перенос строк",
+        "Без пустых строк",
+      ]);
+
+      const compactInput = toggles[3].querySelector<HTMLInputElement>("input")!;
+      expect(compactInput.checked).toBe(true);
+      compactInput.click();
+      expect(onToggleCompactSplit).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
     }

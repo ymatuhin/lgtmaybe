@@ -646,6 +646,8 @@ pub struct AppSettings {
     pub range_merge_base: bool,
     #[serde(default = "default_word_wrap")]
     pub word_wrap: bool,
+    #[serde(default)]
+    pub compact_split: bool,
     #[serde(default = "default_true")]
     pub left_panel_open: bool,
     #[serde(default = "default_left_panel_width_px")]
@@ -703,6 +705,7 @@ impl Default for AppSettings {
             collapse_imports: false,
             range_merge_base: false,
             word_wrap: true,
+            compact_split: false,
             left_panel_open: true,
             left_panel_width_px: DEFAULT_LEFT_PANEL_WIDTH_PX,
             right_panel_width_px: DEFAULT_RIGHT_PANEL_WIDTH_PX,

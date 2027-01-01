@@ -1,4 +1,13 @@
 .diff-surface {
+  --split-connector-width: 24px;
+  --diff-edge-add: color-mix(in srgb, var(--diff-add-text) 18%, transparent);
+  --diff-edge-del: color-mix(in srgb, var(--diff-del-text) 18%, transparent);
+  --diff-edge-upd: color-mix(in srgb, var(--diff-upd-text) 18%, transparent);
+  --diff-edge-move: color-mix(in srgb, var(--diff-move-text) 18%, transparent);
+  --diff-anchor-add: color-mix(in srgb, var(--diff-add-text) 29%, transparent);
+  --diff-anchor-del: color-mix(in srgb, var(--diff-del-text) 29%, transparent);
+  --diff-anchor-upd: color-mix(in srgb, var(--diff-upd-text) 29%, transparent);
+  --diff-anchor-move: color-mix(in srgb, var(--diff-move-text) 29%, transparent);
   overflow-x: hidden;
   background: transparent;
   font-family: var(--font-code);
@@ -22,12 +31,20 @@
   grid-column: 1;
   grid-template-columns: minmax(max-content, 1fr);
   /* Let both columns contribute their full text width to the scroll range. */
-  width: min(100%, 50cqw);
+  width: min(100%, calc(50cqw - var(--split-connector-width) / 2));
   overflow: clip;
 }
 
-.diff-surface.is-nowrap .diff-split-column:nth-child(2) {
-  translate: 50cqw;
+.diff-surface.is-nowrap .diff-split-connector {
+  position: sticky;
+  left: 0;
+  grid-column: 1;
+  width: var(--split-connector-width);
+  translate: calc(50cqw - var(--split-connector-width) / 2);
+}
+
+.diff-surface.is-nowrap .diff-split-column[data-side="after"] {
+  translate: calc(50cqw + var(--split-connector-width) / 2);
 }
 
 .diff-split-content {
@@ -48,7 +65,7 @@
 
 .diff-gap-row {
   display: grid;
-  grid-template-columns: minmax(114px, max-content) minmax(0, 1fr);
+  grid-template-columns: minmax(100px, max-content) minmax(0, 1fr);
   align-items: center;
   min-height: 24px;
   background: color-mix(in srgb, var(--bg-surface) 70%, var(--bg-canvas));
@@ -109,12 +126,16 @@
 
 .diff-row-unified {
   display: grid;
-  grid-template-columns: 48px 48px 18px minmax(0, 1fr);
+  grid-template-columns: 48px 48px minmax(0, 1fr);
   align-items: start;
   overflow: hidden;
   contain: style;
   min-height: calc(var(--font-code-size) * var(--font-code-line-height));
   padding-right: 12px;
+}
+
+.diff-row-unified .diff-code {
+  padding-left: 4px;
 }
 
 .diff-split-column {
@@ -125,9 +146,19 @@
   min-width: 0;
 }
 
+.diff-split-segment {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.diff-split-segment > .diff-split-cell {
+  flex: none;
+}
+
 .diff-split-cell {
   display: grid;
-  grid-template-columns: 46px 16px minmax(0, 1fr);
+  grid-template-columns: 48px minmax(0, 1fr);
   align-items: start;
   min-width: 0;
   overflow: hidden;
@@ -135,22 +166,42 @@
   padding-right: 8px;
 }
 
-.diff-split-column:first-child {
+.diff-split-cell .diff-lineno {
+  padding-right: 12px;
+}
+
+.diff-split-column[data-side="before"] {
   grid-column: 1;
 }
 
-.diff-split-column:first-child::after {
+.diff-split-connector {
+  position: relative;
+  grid-column: 2;
+  isolation: isolate;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.diff-split-connector::before {
   content: "";
   position: absolute;
-  inset-block: 0;
-  right: 0;
-  width: 1px;
-  background: var(--border-subtle);
+  inset: 0;
+  border-inline: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
   pointer-events: none;
 }
 
-.diff-split-column:nth-child(2) {
-  grid-column: 2;
+.diff-connector-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+}
+
+.diff-split-column[data-side="after"] {
+  grid-column: 3;
 }
 
 .diff-rows-flow[data-selecting-side="before"] .diff-split-column[data-side="after"],
@@ -169,33 +220,132 @@
 }
 
 .diff-split-empty {
-  background-color: var(--bg-canvas);
-  background-image: repeating-linear-gradient(
+  --diff-empty-hatch: repeating-linear-gradient(
     -45deg,
     transparent 0 6px,
     color-mix(in srgb, var(--border-subtle) 38%, transparent) 6px 7px
   );
+  background-color: var(--bg-canvas);
+  background-image: var(--diff-empty-hatch);
+}
+
+.diff-split-edge-top,
+.diff-split-edge-bottom {
+  background-image:
+    linear-gradient(var(--diff-edge-top-color, transparent), var(--diff-edge-top-color, transparent)),
+    linear-gradient(var(--diff-edge-bottom-color, transparent), var(--diff-edge-bottom-color, transparent));
+  background-position: 0 0, 0 100%;
+  background-size:
+    100% var(--diff-edge-top-size, var(--diff-edge-width, 1px)),
+    100% var(--diff-edge-bottom-size, var(--diff-edge-width, 1px));
+  background-repeat: no-repeat, no-repeat;
+}
+
+.diff-split-empty.diff-split-edge-top,
+.diff-split-empty.diff-split-edge-bottom {
+  background-image:
+    linear-gradient(var(--diff-edge-top-color, transparent), var(--diff-edge-top-color, transparent)),
+    linear-gradient(var(--diff-edge-bottom-color, transparent), var(--diff-edge-bottom-color, transparent)),
+    var(--diff-empty-hatch);
+  background-position: 0 0, 0 100%, 0 0;
+  background-size:
+    100% var(--diff-edge-top-size, var(--diff-edge-width, 1px)),
+    100% var(--diff-edge-bottom-size, var(--diff-edge-width, 1px)),
+    auto;
+  background-repeat: no-repeat, no-repeat, repeat;
+}
+
+.diff-split-edge-top-add {
+  --diff-edge-top-color: var(--diff-edge-add);
+}
+
+.diff-split-edge-top-del {
+  --diff-edge-top-color: var(--diff-edge-del);
+}
+
+.diff-split-edge-top-upd {
+  --diff-edge-top-color: var(--diff-edge-upd);
+}
+
+.diff-split-edge-top-move {
+  --diff-edge-top-color: var(--diff-edge-move);
+}
+
+.diff-split-edge-bottom-add {
+  --diff-edge-bottom-color: var(--diff-edge-add);
+}
+
+.diff-split-edge-bottom-del {
+  --diff-edge-bottom-color: var(--diff-edge-del);
+}
+
+.diff-split-edge-bottom-upd {
+  --diff-edge-bottom-color: var(--diff-edge-upd);
+}
+
+.diff-split-edge-bottom-move {
+  --diff-edge-bottom-color: var(--diff-edge-move);
+}
+
+.diff-split-anchor-top-add {
+  --diff-edge-top-color: var(--diff-anchor-add);
+  --diff-edge-top-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-top-del {
+  --diff-edge-top-color: var(--diff-anchor-del);
+  --diff-edge-top-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-top-upd {
+  --diff-edge-top-color: var(--diff-anchor-upd);
+  --diff-edge-top-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-top-move {
+  --diff-edge-top-color: var(--diff-anchor-move);
+  --diff-edge-top-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-bottom-add {
+  --diff-edge-bottom-color: var(--diff-anchor-add);
+  --diff-edge-bottom-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-bottom-del {
+  --diff-edge-bottom-color: var(--diff-anchor-del);
+  --diff-edge-bottom-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-bottom-upd {
+  --diff-edge-bottom-color: var(--diff-anchor-upd);
+  --diff-edge-bottom-size: var(--diff-anchor-width, 2px);
+}
+
+.diff-split-anchor-bottom-move {
+  --diff-edge-bottom-color: var(--diff-anchor-move);
+  --diff-edge-bottom-size: var(--diff-anchor-width, 2px);
 }
 
 .diff-line-added {
-  background: var(--diff-add-bg);
+  background-color: var(--diff-add-bg);
 }
 
 .diff-line-deleted {
-  background: var(--diff-del-bg);
+  background-color: var(--diff-del-bg);
 }
 
 .diff-line-modified {
-  background: var(--diff-upd-bg);
+  background-color: var(--diff-upd-bg);
 }
 
 .diff-line-moved {
-  background: var(--diff-move-bg);
+  background-color: var(--diff-move-bg);
 }
 
 .diff-line-selected {
   position: relative;
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
 }
 
 .diff-line-selected::before {
@@ -232,37 +382,10 @@
 }
 
 @media (hover: hover) {
-  button.diff-lineno:hover {
+  .diff-surface button.diff-lineno:hover:not(:disabled) {
     color: var(--text-primary);
-    background: var(--bg-hover);
+    background: transparent;
   }
-}
-
-.diff-marker {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: calc(var(--font-code-size) * var(--font-code-line-height));
-  text-align: center;
-  -webkit-user-select: none;
-  user-select: none;
-  font-weight: 600;
-}
-
-.diff-marker-added {
-  color: var(--diff-add-text);
-}
-
-.diff-marker-deleted {
-  color: var(--diff-del-text);
-}
-
-.diff-marker-modified {
-  color: var(--diff-upd-text);
-}
-
-.diff-marker-moved {
-  color: var(--diff-move-text);
 }
 
 .diff-code {
@@ -270,7 +393,7 @@
   overflow-wrap: anywhere;
   min-width: 0;
   /* Avoid min-height here: WebKit caches grid row heights across resizes when a grid item sets min-height.
-     Row height is enforced by .diff-lineno/.diff-marker and align-self: stretch. */
+     Row height is enforced by .diff-lineno and align-self: stretch. */
   align-self: stretch;
   cursor: text;
 }

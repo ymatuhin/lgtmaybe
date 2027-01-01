@@ -380,23 +380,22 @@ export async function highlightLines(
 }
 
 /**
- * Drops whole-line insert/delete spans on purely added/deleted lines where the
- * line background already indicates the change, while keeping partial word-diff
- * spans on replaced lines and all update/move spans.
+ * Drops whole-line insert/delete/update spans on added/deleted/modified lines
+ * where the line background already indicates the change, while keeping partial
+ * word-diff spans and all move spans.
  */
 export function filterRedundantWholeLineSpans(
   line: Pick<DiffLine, "kind" | "text" | "spans">,
 ): DiffSpan[] {
-  const expectedOp: DiffSpanOperation | null =
-    line.kind === "added"
-      ? "insert"
-      : line.kind === "deleted"
-        ? "delete"
-        : null;
-  if (!expectedOp || line.spans.length === 0) {
+  if (
+    (line.kind !== "added" &&
+      line.kind !== "deleted" &&
+      line.kind !== "modified") ||
+    line.spans.length === 0
+  ) {
     return line.spans;
   }
-  if (!line.spans.every((span) => span.operation === expectedOp)) {
+  if (line.spans.some((span) => span.operation === "move")) {
     return line.spans;
   }
 

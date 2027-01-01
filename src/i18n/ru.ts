@@ -150,6 +150,7 @@ export const ruMessages = {
     collapseImportsHelpAfterCodes:
       " и др.). Каждый свёрнутый блок можно раскрыть кнопкой «Импорты».",
     wordWrap: "Перенос строк",
+    compactSplit: "Без пустых строк",
     search: "Поиск",
     searchTitle: "Поиск по тексту диффа (⌘F)",
     expandAllFilesTitle: "Развернуть все файлы в ленте",

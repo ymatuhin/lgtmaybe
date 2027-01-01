@@ -344,6 +344,7 @@ export interface AppSettings {
   collapseImports: boolean;
   rangeMergeBase: boolean;
   wordWrap: boolean;
+  compactSplit: boolean;
   leftPanelOpen: boolean;
   leftPanelWidthPx: number;
   rightPanelWidthPx: number;

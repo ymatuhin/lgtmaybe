@@ -1849,6 +1849,7 @@ onUnmounted(() => {
           :ignore-whitespace="workspace.settings.value.ignoreWhitespace"
           :collapse-imports="workspace.settings.value.collapseImports"
           :word-wrap="workspace.settings.value.wordWrap"
+          :compact-split="workspace.settings.value.compactSplit"
           :all-files-collapsed="allFilesCollapsed"
           @change-view-mode="workspace.setViewMode($event)"
           @toggle-ignore-whitespace="
@@ -1857,6 +1858,7 @@ onUnmounted(() => {
           "
           @toggle-collapse-imports="workspace.toggleCollapseImports()"
           @toggle-word-wrap="workspace.toggleWordWrap()"
+          @toggle-compact-split="workspace.toggleCompactSplit()"
           @toggle-collapse-all="toggleCollapseAll()"
           @open-diff-search="diffSearchOpen = true"
           @reset-session="handleResetSession()"
@@ -2053,6 +2055,7 @@ onUnmounted(() => {
                   :shiki-theme="workspace.activeScheme.value.shikiTheme"
                   :collapse-imports="workspace.settings.value.collapseImports"
                   :word-wrap="workspace.settings.value.wordWrap"
+                  :compact-split="workspace.settings.value.compactSplit"
                   :search-highlight="
                     activeSearchMatch?.path === entry.path
                       ? {
