@@ -4,6 +4,25 @@ All notable changes to this project are documented in this file.
 
 This changelog is automatically generated from [Conventional Commits](https://www.conventionalcommits.org/) via `pnpm changelog`.
 
+## [0.1.0] - 2027-01-02
+
+### Features
+
+- Add split-diff connector ribbons and compact split mode ([0bab315](https://github.com/ymatuhin/lgtmaybe/commit/0bab3159e52442d5cad902e5f7825b5010a4f9f1))
+  - Connect matching Before and After blocks in split code diff with smooth curved ribbons and blended mixed-tone transitions
+  - Add a persisted "Hide empty rows" option in split mode to collapse alignment gaps
+  - Add continuous subtle block outlines with a 2px anchor stripe on the empty side across fractional zoom levels
+  - Remove redundant +, ~, and - line markers and noisy whole-line inline highlights inside added or deleted blocks
+- Collapse unchanged sections in markdown diff preview ([5a1d057](https://github.com/ymatuhin/lgtmaybe/commit/5a1d057e73c0d6434218907438fded9f774ce327))
+  - Collapse unchanged Markdown blocks into expandable gaps with step-by-step and full reveal controls
+  - Collapse unchanged table rows and list items inside modified sections with inline expand buttons
+  - Align split-view Markdown diff bands with hatched placeholders for pure additions and deletions
+  - Show a compact no-changes state with a "Show document" toggle when a Markdown file has no visible diff
+
+### Bug Fixes
+
+- Refine tab bar width and new-tab button spacing ([49aae20](https://github.com/ymatuhin/lgtmaybe/commit/49aae20bcb8706ee48f8fdf027254d4b2484e979))
+
 ## [0.0.13] - 2026-12-28
 
 ### Bug Fixes
@@ -130,6 +149,7 @@ This changelog is automatically generated from [Conventional Commits](https://ww
 
 - Add v1 functional requirements ([aaaac3b](https://github.com/ymatuhin/lgtmaybe/commit/aaaac3b2793608bfb761e133fe7c7130d9bafe1a))
 
+[0.1.0]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.13...v0.1.0
 [0.0.13]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.12...v0.0.13
 [0.0.12]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.11...v0.0.12
 [0.0.11]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.10...v0.0.11
