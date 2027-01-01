@@ -170,7 +170,7 @@ function onTabListKeyDown(event: KeyboardEvent) {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex: 1;
+  flex: 0 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -306,7 +306,7 @@ button.tab-close-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   justify-content: center;
   width: 28px;
   height: 28px;
-  margin-left: 2px;
+  margin-left: 4px;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
