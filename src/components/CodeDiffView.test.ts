@@ -1094,3 +1094,67 @@ it("blends mixed-tone blocks smoothly and omits +/-/~ marker glyphs in split and
     app.unmount();
   }
 });
+
+it("uses delete/add line and span classes for modified lines in unified mode while keeping modified/update in split mode", async () => {
+  const detail = exampleDetail();
+  detail.hunks[0].lines = [
+    {
+      kind: "modified",
+      oldLineNumber: 4,
+      newLineNumber: null,
+      text: '  "version": "0.0.13",',
+      spans: [{ startCol: 16, endCol: 20, operation: "update" }],
+      moveArrow: null,
+    },
+    {
+      kind: "modified",
+      oldLineNumber: null,
+      newLineNumber: 4,
+      text: '  "version": "0.1.0",',
+      spans: [{ startCol: 16, endCol: 19, operation: "update" }],
+      moveArrow: null,
+    },
+  ];
+
+  const viewMode = ref<"unified" | "split">("unified");
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: viewMode.value,
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+    }),
+  );
+  app.mount(container);
+  try {
+    const unifiedRows = container.querySelectorAll<HTMLElement>(".diff-row-unified");
+    expect(unifiedRows).toHaveLength(2);
+    expect(unifiedRows[0].classList.contains("diff-line-deleted")).toBe(true);
+    expect(unifiedRows[0].classList.contains("diff-line-modified")).toBe(false);
+    expect(unifiedRows[0].querySelector(".diff-span-delete")?.textContent).toBe("0.13");
+    expect(unifiedRows[0].querySelector(".diff-span-update")).toBeNull();
+
+    expect(unifiedRows[1].classList.contains("diff-line-added")).toBe(true);
+    expect(unifiedRows[1].classList.contains("diff-line-modified")).toBe(false);
+    expect(unifiedRows[1].querySelector(".diff-span-insert")?.textContent).toBe("1.0");
+    expect(unifiedRows[1].querySelector(".diff-span-update")).toBeNull();
+
+    viewMode.value = "split";
+    await nextTick();
+
+    const beforeCell = container.querySelector<HTMLElement>(
+      '.diff-split-column[data-side="before"] .diff-split-cell[data-row-id]',
+    )!;
+    const afterCell = container.querySelector<HTMLElement>(
+      '.diff-split-column[data-side="after"] .diff-split-cell[data-row-id]',
+    )!;
+    expect(beforeCell.classList.contains("diff-line-modified")).toBe(true);
+    expect(beforeCell.querySelector(".diff-span-update")?.textContent).toBe("0.13");
+    expect(afterCell.classList.contains("diff-line-modified")).toBe(true);
+    expect(afterCell.querySelector(".diff-span-update")?.textContent).toBe("1.0");
+  } finally {
+    app.unmount();
+  }
+});

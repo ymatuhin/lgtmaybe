@@ -28,6 +28,7 @@ import type {
   DiffLine,
   DiffLineKind,
   DiffSide,
+  DiffSpanOperation,
   FileDiffDetail,
   MoveDirection,
   SplitRow,
@@ -1610,8 +1611,15 @@ function unifiedLineClass(line: DiffLine): string {
   const classes: string[] = [];
   if (line.kind === "added") classes.push("diff-line-added");
   else if (line.kind === "deleted") classes.push("diff-line-deleted");
-  else if (line.kind === "modified") classes.push("diff-line-modified");
-  else if (line.kind === "moved") classes.push("diff-line-moved");
+  else if (line.kind === "modified") {
+    if (line.oldLineNumber != null && line.newLineNumber == null) {
+      classes.push("diff-line-deleted");
+    } else if (line.newLineNumber != null && line.oldLineNumber == null) {
+      classes.push("diff-line-added");
+    } else {
+      classes.push("diff-line-modified");
+    }
+  } else if (line.kind === "moved") classes.push("diff-line-moved");
 
   const sel = selection.value;
   if (
@@ -1637,6 +1645,21 @@ function unifiedLineClass(line: DiffLine): string {
     classes.push("diff-line-pulse");
   }
   return classes.join(" ");
+}
+
+function unifiedSpanClass(
+  line: DiffLine,
+  operation: DiffSpanOperation,
+): string {
+  if (operation === "update") {
+    if (line.oldLineNumber != null && line.newLineNumber == null) {
+      return "diff-span-delete";
+    }
+    if (line.newLineNumber != null && line.oldLineNumber == null) {
+      return "diff-span-insert";
+    }
+  }
+  return `diff-span-${operation}`;
 }
 
 function nodeElement(node: Node) {
@@ -2532,7 +2555,7 @@ defineExpose({ copySelectedLocation, scrollToLine });
                 :key="sIdx"
                 :style="seg.color ? { color: seg.color } : undefined"
                 :class="[
-                  seg.operation ? `diff-span-${seg.operation}` : undefined,
+                  seg.operation ? unifiedSpanClass(row.line, seg.operation) : undefined,
                   seg.searchMatch ? 'diff-search-match' : undefined,
                 ]"
               >{{ seg.text }}</span>
