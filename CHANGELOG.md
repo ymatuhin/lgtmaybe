@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 This changelog is automatically generated from [Conventional Commits](https://www.conventionalcommits.org/) via `pnpm changelog`.
 
+## [0.1.2] - 2027-01-02
+
+### Features
+
+- Add cross-file move markers and range commit browsing ([389b68d](https://github.com/ymatuhin/lgtmaybe/commit/389b68df676293c4c83576fd69bb0ee4f4a2dd2a))
+  - Detect moved code blocks across files with jumpable markers in code diff
+  - Filter false-positive intra-file move markers on unrelated edits
+  - List commits inside Compare ranges with quick inspection and return to range
+  - Remove branch switching to keep repositories strictly read-only
+  - Configure large file size threshold in megabytes in Settings
+
 ## [0.1.1] - 2027-01-02
 
 ### Bug Fixes
@@ -157,6 +168,7 @@ This changelog is automatically generated from [Conventional Commits](https://ww
 
 - Add v1 functional requirements ([aaaac3b](https://github.com/ymatuhin/lgtmaybe/commit/aaaac3b2793608bfb761e133fe7c7130d9bafe1a))
 
+[0.1.2]: https://github.com/ymatuhin/lgtmaybe/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ymatuhin/lgtmaybe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.13...v0.1.0
 [0.0.13]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.12...v0.0.13
