@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 This changelog is automatically generated from [Conventional Commits](https://www.conventionalcommits.org/) via `pnpm changelog`.
 
+## [0.1.1] - 2027-01-02
+
+### Bug Fixes
+
+- Distinguish removed and added sides of modified lines in unified diff ([8f84dbc](https://github.com/ymatuhin/lgtmaybe/commit/8f84dbc7480e09881e5433d1e3aba2733a6a6a56))
+- Align markdown diff highlight with bullet markers on nested list items ([25aa991](https://github.com/ymatuhin/lgtmaybe/commit/25aa991503b411bf2532034115e04895969b8d8e))
+- Eliminate border artifact above sticky file headers when scrolling ([b13792d](https://github.com/ymatuhin/lgtmaybe/commit/b13792d0fb41a8ee3a3c26cfa119d5d6ef79ecfb))
+
 ## [0.1.0] - 2027-01-02
 
 ### Features
@@ -149,6 +157,7 @@ This changelog is automatically generated from [Conventional Commits](https://ww
 
 - Add v1 functional requirements ([aaaac3b](https://github.com/ymatuhin/lgtmaybe/commit/aaaac3b2793608bfb761e133fe7c7130d9bafe1a))
 
+[0.1.1]: https://github.com/ymatuhin/lgtmaybe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.13...v0.1.0
 [0.0.13]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.12...v0.0.13
 [0.0.12]: https://github.com/ymatuhin/lgtmaybe/compare/v0.0.11...v0.0.12
