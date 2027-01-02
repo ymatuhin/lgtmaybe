@@ -537,3 +537,77 @@ describe("SettingsDialog reset all settings", () => {
     }
   });
 });
+
+describe("SettingsDialog large file threshold in MB", () => {
+  async function findLargeFileMbInput(view: Awaited<ReturnType<typeof mountSettingsDialog>>) {
+    await view.openTab("Файлы и CLI");
+    const label = Array.from(
+      view.container.querySelectorAll<HTMLLabelElement>("label.field"),
+    ).find(
+      (el) =>
+        el.querySelector("span")?.textContent?.trim() ===
+        "Порог большого файла (МБ)",
+    );
+    expect(label).toBeDefined();
+    const input = label?.querySelector<HTMLInputElement>('input[type="number"]');
+    expect(input).not.toBeNull();
+    return input!;
+  }
+
+  it("displays default 1_048_576 bytes as 1 MB and converts 2.5 MB to 2_621_440 bytes on save", async () => {
+    const onSave = vi.fn();
+    const settings = cloneSettings(DEFAULT_SETTINGS);
+    settings.largeFileByteLimit = 1_048_576;
+
+    const view = await mountSettingsDialog({ settings, onSave });
+    try {
+      const input = await findLargeFileMbInput(view);
+      expect(input.value).toBe("1");
+      expect(input.validity.valid).toBe(true);
+
+      input.value = "2.5";
+      input.dispatchEvent(new Event("input"));
+      await nextTick();
+      expect(input.validity.valid).toBe(true);
+
+      view.container
+        .querySelector<HTMLButtonElement>(".dialog-footer .btn-primary")
+        ?.click();
+      await nextTick();
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      const saved = onSave.mock.calls[0][0] as AppSettings;
+      expect(saved.largeFileByteLimit).toBe(2_621_440);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    { enteredMb: "0.01", expectedBytes: Math.round(0.1 * 1024 * 1024) },
+    { enteredMb: "250", expectedBytes: 100 * 1024 * 1024 },
+  ])(
+    "clamps $enteredMb MB to $expectedBytes bytes on save",
+    async ({ enteredMb, expectedBytes }) => {
+      const onSave = vi.fn();
+      const view = await mountSettingsDialog({ onSave });
+      try {
+        const input = await findLargeFileMbInput(view);
+        input.value = enteredMb;
+        input.dispatchEvent(new Event("input"));
+        await nextTick();
+
+        view.container
+          .querySelector<HTMLButtonElement>(".dialog-footer .btn-primary")
+          ?.click();
+        await nextTick();
+
+        expect(onSave).toHaveBeenCalledTimes(1);
+        const saved = onSave.mock.calls[0][0] as AppSettings;
+        expect(saved.largeFileByteLimit).toBe(expectedBytes);
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+});

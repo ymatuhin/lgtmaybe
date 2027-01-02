@@ -28,6 +28,7 @@ const MAX_TEXT_CACHE_ENTRIES: usize = 400;
 const MAX_CHANGED_FILES_CACHE_ENTRIES: usize = 32;
 const MAX_INCREMENTAL_ENTRY_CACHE_ENTRIES: usize = 10_000;
 const MAX_SEARCH_LINES_CACHE_ENTRIES: usize = 500;
+const MAX_CROSS_FILE_MOVES_CACHE_ENTRIES: usize = 32;
 
 type RepoTargetKey = (String, String);
 
@@ -101,11 +102,6 @@ impl<K: Eq + Hash + Clone, V: Clone> BoundedCache<K, V> {
         }
         map.insert(key, (self.next_seq(), value.clone()));
         value
-    }
-
-    fn retain(&self, mut predicate: impl FnMut(&K) -> bool) {
-        let mut map = self.entries.lock().unwrap();
-        map.retain(|k, _| predicate(k));
     }
 }
 
@@ -219,8 +215,14 @@ pub struct DiffCache {
     details: BoundedCache<DetailCacheKey, Arc<FileDiffDetail>>,
     texts: BoundedCache<String, Arc<Vec<String>>>,
     changed_files: BoundedCache<RepoTargetKey, Arc<ChangedFilesByPath>>,
+    changed_files_order: BoundedCache<RepoTargetKey, Arc<Vec<RawChangedFile>>>,
     incremental_entries: BoundedCache<IncrementalEntryKey, CachedIncrementalEntry>,
     search_lines: BoundedCache<SearchLinesCacheKey, Arc<Vec<SearchableDiffLine>>>,
+    cross_file_moves: BoundedCache<
+        crate::cross_file_moves::CrossFileMoveKey,
+        Arc<crate::cross_file_moves::CrossFileMoveIndex>,
+    >,
+    cross_file_moves_lock: Mutex<()>,
 }
 
 impl Default for DiffCache {
@@ -230,8 +232,11 @@ impl Default for DiffCache {
             details: BoundedCache::new(MAX_DETAIL_CACHE_ENTRIES),
             texts: BoundedCache::new(MAX_TEXT_CACHE_ENTRIES),
             changed_files: BoundedCache::new(MAX_CHANGED_FILES_CACHE_ENTRIES),
+            changed_files_order: BoundedCache::new(MAX_CHANGED_FILES_CACHE_ENTRIES),
             incremental_entries: BoundedCache::new(MAX_INCREMENTAL_ENTRY_CACHE_ENTRIES),
             search_lines: BoundedCache::new(MAX_SEARCH_LINES_CACHE_ENTRIES),
+            cross_file_moves: BoundedCache::new(MAX_CROSS_FILE_MOVES_CACHE_ENTRIES),
+            cross_file_moves_lock: Mutex::new(()),
         }
     }
 }
@@ -261,10 +266,19 @@ impl DiffCache {
             .cloned()
             .map(|f| (f.path.clone(), f))
             .collect();
-        self.changed_files.insert(
-            (repo_path.to_string(), target_key.to_string()),
-            Arc::new(lookup),
-        );
+        let key = (repo_path.to_string(), target_key.to_string());
+        self.changed_files.insert(key.clone(), Arc::new(lookup));
+        self.changed_files_order
+            .insert(key, Arc::new(files.to_vec()));
+    }
+
+    pub fn get_all_changed_files(
+        &self,
+        repo_path: &str,
+        target_key: &str,
+    ) -> Option<Arc<Vec<RawChangedFile>>> {
+        let key = (repo_path.to_string(), target_key.to_string());
+        self.changed_files_order.get(&key)
     }
 
     pub fn get_changed_file(
@@ -279,10 +293,18 @@ impl DiffCache {
             .and_then(|files| files.get(path).cloned())
     }
 
-    pub fn invalidate_repo(&self, repo_path: &str) {
-        self.changed_files.retain(|(repo, _)| repo != repo_path);
-        self.incremental_entries
-            .retain(|k| k.repo_path != repo_path);
+    pub fn get_or_compute_cross_file_moves(
+        &self,
+        key: crate::cross_file_moves::CrossFileMoveKey,
+        compute: impl FnOnce() -> crate::cross_file_moves::CrossFileMoveIndex,
+    ) -> Arc<crate::cross_file_moves::CrossFileMoveIndex> {
+        let _guard = self.cross_file_moves_lock.lock().unwrap();
+        if let Some(hit) = self.cross_file_moves.get(&key) {
+            return hit;
+        }
+        let computed = Arc::new(compute());
+        self.cross_file_moves.insert(key, computed.clone());
+        computed
     }
 
     pub fn store_text_lines(&self, hash: &str, text: &str) {
@@ -924,18 +946,107 @@ fn map_op(op: Operation) -> DiffSpanOperation {
     }
 }
 
+const MIN_INTRA_MOVE_MATCHED_CHARS: usize = 8;
+const MIN_INTRA_MOVE_SIMILARITY_PERCENT: usize = 65;
+
+fn extract_meaningful_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        let is_token_char = ch.is_alphanumeric() || ch == '_';
+        match (start, is_token_char) {
+            (None, true) => start = Some(idx),
+            (Some(s), false) => {
+                tokens.push(&text[s..idx]);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        tokens.push(&text[s..]);
+    }
+    tokens
+}
+
+fn is_plausible_intra_file_move(src_text: &str, other_text: &str) -> bool {
+    let src_tokens = extract_meaningful_tokens(src_text);
+    let other_tokens = extract_meaningful_tokens(other_text);
+    let src_chars: usize = src_tokens.iter().map(|t| t.chars().count()).sum();
+    let other_chars: usize = other_tokens.iter().map(|t| t.chars().count()).sum();
+    if src_chars == 0 || other_chars == 0 {
+        return false;
+    }
+
+    let (first, second) = if src_tokens <= other_tokens {
+        (&src_tokens, &other_tokens)
+    } else {
+        (&other_tokens, &src_tokens)
+    };
+    let diff = TextDiff::from_slices(first, second);
+    let matched_chars: usize = diff
+        .iter_all_changes()
+        .filter(|c| c.tag() == ChangeTag::Equal)
+        .map(|c| c.value().chars().count())
+        .sum();
+    let total_chars = src_chars + other_chars;
+
+    matched_chars >= MIN_INTRA_MOVE_MATCHED_CHARS
+        && matched_chars.saturating_mul(200)
+            >= total_chars.saturating_mul(MIN_INTRA_MOVE_SIMILARITY_PERCENT)
+}
+
+fn effective_end_row(span: &omnidiff::Span) -> usize {
+    if span.end.column == 0 && span.end.row > span.start.row {
+        span.end.row - 1
+    } else {
+        span.end.row
+    }
+}
+
+fn join_span_rows(lines: &[&str], span: &omnidiff::Span) -> String {
+    let start = span.start.row;
+    if start >= lines.len() {
+        return String::new();
+    }
+    let clamped_end = effective_end_row(span).min(lines.len() - 1);
+    lines
+        .get(start..=clamped_end)
+        .map(|slice| slice.join("\n"))
+        .unwrap_or_default()
+}
+
 fn build_omnidiff_line_maps(
     diff: &Diff,
     side: Side,
     preset: Preset,
     lines: &[&str],
+    other_lines: &[&str],
 ) -> (HashMap<usize, Vec<DiffSpan>>, HashMap<usize, MoveArrow>) {
     let mut spans_by_row: HashMap<usize, Vec<DiffSpan>> = HashMap::new();
     let mut arrows_by_row: HashMap<usize, MoveArrow> = HashMap::new();
     let mut next_move_id = 1usize;
 
     for change in diff.ranges(side, preset) {
-        let op = map_op(change.operation);
+        let op = if change.operation == Operation::Move {
+            let plausible = change.other.as_ref().is_some_and(|other| {
+                is_plausible_intra_file_move(
+                    &join_span_rows(lines, &change.span),
+                    &join_span_rows(other_lines, other),
+                )
+            });
+            if plausible {
+                DiffSpanOperation::Move
+            } else {
+                match side {
+                    Side::Before => DiffSpanOperation::Delete,
+                    Side::After => DiffSpanOperation::Insert,
+                }
+            }
+        } else {
+            map_op(change.operation)
+        };
+
         let move_target_line = change.other.as_ref().map(|o| o.start.row + 1);
         let move_id = if op == DiffSpanOperation::Move {
             let id = next_move_id;
@@ -953,6 +1064,7 @@ fn build_omnidiff_line_maps(
             arrows_by_row.entry(change.span.start.row).or_insert(MoveArrow {
                 direction,
                 target_line,
+                target_path: None,
                 move_id: id,
             });
         }
@@ -996,7 +1108,7 @@ fn build_omnidiff_line_maps(
     (spans_by_row, arrows_by_row)
 }
 
-fn word_diff_spans(old_line: &str, new_line: &str) -> (Vec<DiffSpan>, Vec<DiffSpan>) {
+pub(crate) fn word_diff_spans(old_line: &str, new_line: &str) -> (Vec<DiffSpan>, Vec<DiffSpan>) {
     let td = TextDiff::from_words(old_line, new_line);
     let mut old_spans = Vec::new();
     let mut new_spans = Vec::new();
@@ -1291,8 +1403,10 @@ pub fn compute_file_diff(
         if let (Some(od), DiffEngineMode::Structural) = (&omnidiff_result, engine_used)
             && !is_whole_file_change
         {
-            let (bs, ba) = build_omnidiff_line_maps(od, Side::Before, preset, &before_lines);
-            let (as_, aa) = build_omnidiff_line_maps(od, Side::After, preset, &after_lines);
+            let (bs, ba) =
+                build_omnidiff_line_maps(od, Side::Before, preset, &before_lines, &after_lines);
+            let (as_, aa) =
+                build_omnidiff_line_maps(od, Side::After, preset, &after_lines, &before_lines);
             (bs, ba, as_, aa)
         } else {
             (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new())
@@ -3023,5 +3137,276 @@ mod tests {
         cache.store_incremental_entry(key.clone(), make_cached(true));
         cache.store_incremental_entry(key.clone(), make_cached(false));
         assert!(cache.get_incremental_entry(&key).unwrap().summary.is_ast_settled);
+    }
+
+    #[test]
+    fn filters_false_positive_intra_file_moves_for_unrelated_properties() {
+        let before = r#"export const ruMessages = {
+  header: {
+    searchProjects: "Поиск проектов…",
+    searchTrees: "Поиск по дереву или ветке…",
+    searchCommits: "Поиск коммитов…",
+    searchBranches: "Поиск веток…",
+    searchRefs: "Поиск веток и тегов…",
+    noMatches: "Ничего не найдено",
+    recentReposGroup: "Недавние проекты",
+    localBranchesGroup: "Локальные ветки",
+    tagsGroup: "Теги",
+    remoteBranchesGroup: "Удалённые ветки",
+    worktreeBranchLabel: (branch: string, folder: string) =>
+      `${branch} (дерево: ${folder})`,
+    openRepo: "Открыть репозиторий…",
+    compareModeAria: "Режим сравнения",
+    uncommitted: "Незакоммиченное",
+    uncommittedWorktree: "Рабочая копия",
+    prevCommit: "Предыдущий коммит",
+    nextCommit: "Следующий коммит",
+    commitBodyAria: "Описание коммита",
+    refreshRepo: "Обновить репозиторий",
+    settings: "Настройки",
+  },
+};
+"#;
+        let after = r#"export const ruMessages = {
+  header: {
+    searchProjects: "Поиск проектов…",
+    searchTrees: "Поиск по дереву или ветке…",
+    searchCommits: "Поиск коммитов…",
+    searchRefs: "Поиск веток и тегов…",
+    noMatches: "Ничего не найдено",
+    recentReposGroup: "Недавние проекты",
+    localBranchesGroup: "Локальные ветки",
+    tagsGroup: "Теги",
+    remoteBranchesGroup: "Удалённые ветки",
+    openRepo: "Открыть репозиторий…",
+    compareModeAria: "Режим сравнения",
+    uncommitted: "Незакоммиченное",
+    uncommittedWorktree: "Рабочая копия",
+    prevCommit: "Предыдущий коммит",
+    nextCommit: "Следующий коммит",
+    rangeCommitsAria: "Коммиты в диапазоне",
+    rangeCommitsCount: (count: number) =>
+      `${count} коммитов`,
+    rangeCommitsLoading: "Коммиты…",
+    backToRange: (label: string) => `К ${label}`,
+    backToRangeTitle: (label: string) => `Вернуться к сравнению ${label}`,
+    commitBodyAria: "Описание коммита",
+    refreshRepo: "Обновить репозиторий",
+    settings: "Настройки",
+  },
+};
+"#;
+
+        let raw_od = Diff::from_texts(
+            before,
+            after,
+            Path::new("src/i18n/ru.ts"),
+            Path::new("src/i18n/ru.ts"),
+        );
+        assert!(
+            raw_od
+                .ranges(Side::Before, Preset::Extended)
+                .iter()
+                .any(|r| r.operation == Operation::Move),
+            "regression fixture must trigger raw omnidiff Move ranges before filtering"
+        );
+
+        for ignore_whitespace in [false, true] {
+            let cache = DiffCache::default();
+            let detail = compute_file_diff(
+                &cache,
+                FileStatus::Modified,
+                None,
+                "src/i18n/ru.ts",
+                None,
+                None,
+                before.as_bytes(),
+                after.as_bytes(),
+                DiffEngineMode::Structural,
+                ignore_whitespace,
+                false,
+                false,
+                false,
+                5_000,
+                1_048_576,
+            );
+            assert_eq!(detail.engine_used, DiffEngineMode::Structural);
+
+            let all_lines: Vec<_> = detail.hunks.iter().flat_map(|h| &h.lines).collect();
+            assert!(
+                all_lines.iter().all(|l| l.kind != DiffLineKind::Moved),
+                "unexpected Moved line with ignore_whitespace={ignore_whitespace}: {all_lines:#?}"
+            );
+            assert!(
+                all_lines.iter().all(|l| l.move_arrow.is_none()),
+                "unexpected move_arrow with ignore_whitespace={ignore_whitespace}"
+            );
+            assert!(
+                all_lines.iter().any(|l| {
+                    l.kind == DiffLineKind::Deleted && l.text.contains("searchBranches:")
+                }),
+                "searchBranches should stay Deleted with ignore_whitespace={ignore_whitespace}"
+            );
+            assert!(
+                all_lines.iter().any(|l| {
+                    l.kind == DiffLineKind::Deleted && l.text.contains("worktreeBranchLabel:")
+                }),
+                "worktreeBranchLabel should stay Deleted with ignore_whitespace={ignore_whitespace}"
+            );
+            assert!(
+                all_lines.iter().any(|l| {
+                    l.kind == DiffLineKind::Added && l.text.contains("rangeCommitsAria:")
+                }),
+                "rangeCommitsAria should stay Added with ignore_whitespace={ignore_whitespace}"
+            );
+            assert!(
+                all_lines.iter().any(|l| {
+                    l.kind == DiffLineKind::Added && l.text.contains("backToRange:")
+                }),
+                "backToRange should stay Added with ignore_whitespace={ignore_whitespace}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_genuine_intra_file_move_with_arrows() {
+        let before = r#"export function formatByteLimit(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+export function clampLimit(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
+
+export function describeLimit(bytes: number): string {
+  const formatted = formatByteLimit(bytes);
+  return `Limit: ${formatted}`;
+}
+
+export function normalizeRatio(part: number, total: number): number {
+  if (total <= 0) {
+    return 0;
+  }
+  return Math.min(1, Math.max(0, part / total));
+}
+"#;
+        let after = r#"export function clampLimit(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
+
+export function describeLimit(bytes: number): string {
+  const formatted = formatByteLimit(bytes);
+  return `Limit: ${formatted}`;
+}
+
+export function normalizeRatio(part: number, total: number): number {
+  if (total <= 0) {
+    return 0;
+  }
+  return Math.min(1, Math.max(0, part / total));
+}
+
+export function formatByteLimit(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+"#;
+
+        let cache = DiffCache::default();
+        let detail = compute_file_diff(
+            &cache,
+            FileStatus::Modified,
+            None,
+            "src/utils/format.ts",
+            None,
+            None,
+            before.as_bytes(),
+            after.as_bytes(),
+            DiffEngineMode::Structural,
+            false,
+            false,
+            false,
+            false,
+            5_000,
+            1_048_576,
+        );
+        assert_eq!(detail.engine_used, DiffEngineMode::Structural);
+
+        let all_lines: Vec<_> = detail.hunks.iter().flat_map(|h| &h.lines).collect();
+        assert!(
+            all_lines.iter().any(|l| {
+                l.kind == DiffLineKind::Moved
+                    && l.old_line_number.is_some()
+                    && l.move_arrow.as_ref().is_some_and(|a| {
+                        a.direction == MoveDirection::To && a.target_path.is_none()
+                    })
+            }),
+            "expected outgoing intra-file MoveArrow: {all_lines:#?}"
+        );
+        assert!(
+            all_lines.iter().any(|l| {
+                l.kind == DiffLineKind::Moved
+                    && l.new_line_number.is_some()
+                    && l.move_arrow.as_ref().is_some_and(|a| {
+                        a.direction == MoveDirection::From && a.target_path.is_none()
+                    })
+            }),
+            "expected incoming intra-file MoveArrow: {all_lines:#?}"
+        );
+    }
+
+    #[test]
+    fn intra_file_move_similarity_is_symmetric_and_rejects_short_or_unrelated_pairs() {
+        let cases = [
+            (
+                r#"searchBranches: "Поиск веток…""#,
+                r#"rangeCommitsAria: "Коммиты в диапазоне""#,
+                false,
+            ),
+            (
+                r#"worktreeBranchLabel: (branch: string, folder: string) => `${branch} (дерево: ${folder})`"#,
+                r#"backToRange: (label: string) => `К ${label}`"#,
+                false,
+            ),
+            ("const a = getUser(id);", "const b = getPost(id);", false),
+            ("foo: readonly UserConfig;", "bar: readonly PostFilter;", false),
+            ("string", "string", false),
+            ("x longword", "longword x", true),
+            (
+                "  return `${mb.toFixed(1)} MB`;",
+                "  return `${mb.toFixed(2)} MB`;",
+                true,
+            ),
+            (
+                r#"searchRefs: "Поиск веток и тегов…""#,
+                r#"searchRefs: "Поиск веток и тегов…""#,
+                true,
+            ),
+            (
+                r#"searchRefs: "Поиск веток…""#,
+                r#"searchRefs: "Поиск веток и тегов…""#,
+                true,
+            ),
+        ];
+
+        for (a, b, expected) in cases {
+            let ab = is_plausible_intra_file_move(a, b);
+            let ba = is_plausible_intra_file_move(b, a);
+            assert_eq!(ab, ba, "asymmetric similarity for ({a:?}, {b:?})");
+            assert_eq!(ab, expected, "unexpected result for ({a:?}, {b:?})");
+        }
     }
 }

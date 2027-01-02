@@ -30,6 +30,7 @@ import type {
   DiffSide,
   DiffSpanOperation,
   FileDiffDetail,
+  MoveArrow,
   MoveDirection,
   SplitRow,
   ViewMode,
@@ -74,6 +75,7 @@ const emit = defineEmits<{
     },
   ];
   openInEditor: [payload: { line: number; side: DiffSide }];
+  jumpToMoveTarget: [payload: { path: string; line: number; side: DiffSide }];
 }>();
 
 interface GapExpansionState {
@@ -2080,9 +2082,39 @@ async function scrollToLine(
   return true;
 }
 
-function jumpToMoveTarget(targetLine: number, direction: MoveDirection) {
+function formatMoveArrowLabel(arrow: MoveArrow): string {
+  if (!arrow.targetPath) return `${arrow.targetLine}`;
+  const targetParts = arrow.targetPath.split("/");
+  const targetBasename = targetParts[targetParts.length - 1] ?? arrow.targetPath;
+  const currentParts = props.detail.path.split("/");
+  const currentBasename = currentParts[currentParts.length - 1] ?? props.detail.path;
+  if (targetBasename === currentBasename && targetParts.length >= 2) {
+    const parent = targetParts[targetParts.length - 2];
+    return `${parent}/${targetBasename}:${arrow.targetLine}`;
+  }
+  return `${targetBasename}:${arrow.targetLine}`;
+}
+
+function moveArrowTitle(arrow: MoveArrow, direction: MoveDirection): string {
+  if (!arrow.targetPath) {
+    return m.value.codeDiff.jumpToLine(arrow.targetLine);
+  }
+  return direction === "to"
+    ? m.value.codeDiff.movedToFile(arrow.targetPath, arrow.targetLine)
+    : m.value.codeDiff.movedFromFile(arrow.targetPath, arrow.targetLine);
+}
+
+function handleMoveArrowClick(arrow: MoveArrow, direction: MoveDirection) {
   const targetSide: DiffSide = direction === "to" ? "after" : "before";
-  void scrollToLine(targetLine, targetSide);
+  if (arrow.targetPath) {
+    emit("jumpToMoveTarget", {
+      path: arrow.targetPath,
+      line: arrow.targetLine,
+      side: targetSide,
+    });
+  } else {
+    void scrollToLine(arrow.targetLine, targetSide);
+  }
 }
 
 function copySelectedLocation(): boolean {
@@ -2177,11 +2209,11 @@ defineExpose({ copySelectedLocation, scrollToLine });
                       v-if="line.moveArrow"
                       type="button"
                       class="move-arrow-pill"
-                      :title="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
-                      :aria-label="m.codeDiff.jumpToLine(line.moveArrow.targetLine)"
-                      @click="jumpToMoveTarget(line.moveArrow.targetLine, side === 'before' ? 'to' : 'from')"
+                      :title="moveArrowTitle(line.moveArrow, side === 'before' ? 'to' : 'from')"
+                      :aria-label="moveArrowTitle(line.moveArrow, side === 'before' ? 'to' : 'from')"
+                      @click="handleMoveArrowClick(line.moveArrow, side === 'before' ? 'to' : 'from')"
                     >
-                      {{ side === "before" ? "→" : "←" }} {{ line.moveArrow.targetLine }}
+                      {{ side === "before" ? "→" : "←" }} {{ formatMoveArrowLabel(line.moveArrow) }}
                     </button>
                   </span>
                 </div>
@@ -2237,11 +2269,11 @@ defineExpose({ copySelectedLocation, scrollToLine });
                       v-if="cell.line.moveArrow"
                       type="button"
                       class="move-arrow-pill"
-                      :title="m.codeDiff.jumpToLine(cell.line.moveArrow.targetLine)"
-                      :aria-label="m.codeDiff.jumpToLine(cell.line.moveArrow.targetLine)"
-                      @click="jumpToMoveTarget(cell.line.moveArrow.targetLine, side === 'before' ? 'to' : 'from')"
+                      :title="moveArrowTitle(cell.line.moveArrow, side === 'before' ? 'to' : 'from')"
+                      :aria-label="moveArrowTitle(cell.line.moveArrow, side === 'before' ? 'to' : 'from')"
+                      @click="handleMoveArrowClick(cell.line.moveArrow, side === 'before' ? 'to' : 'from')"
                     >
-                      {{ side === "before" ? "→" : "←" }} {{ cell.line.moveArrow.targetLine }}
+                      {{ side === "before" ? "→" : "←" }} {{ formatMoveArrowLabel(cell.line.moveArrow) }}
                     </button>
                   </span>
                 </div>
@@ -2563,17 +2595,17 @@ defineExpose({ copySelectedLocation, scrollToLine });
                 v-if="row.line.moveArrow"
                 type="button"
                 class="move-arrow-pill"
-                :title="m.codeDiff.jumpToLine(row.line.moveArrow.targetLine)"
-                :aria-label="m.codeDiff.jumpToLine(row.line.moveArrow.targetLine)"
+                :title="moveArrowTitle(row.line.moveArrow, row.line.moveArrow.direction)"
+                :aria-label="moveArrowTitle(row.line.moveArrow, row.line.moveArrow.direction)"
                 @click="
-                  jumpToMoveTarget(
-                    row.line.moveArrow.targetLine,
+                  handleMoveArrowClick(
+                    row.line.moveArrow,
                     row.line.moveArrow.direction,
                   )
                 "
               >
                 {{ row.line.moveArrow.direction === "to" ? "→" : "←" }}
-                {{ row.line.moveArrow.targetLine }}
+                {{ formatMoveArrowLabel(row.line.moveArrow) }}
               </button>
             </span>
           </div>

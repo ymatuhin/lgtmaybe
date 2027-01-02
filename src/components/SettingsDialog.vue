@@ -49,6 +49,11 @@ const cliStatus = ref<string | null>(null);
 const isInstallingCli = ref(false);
 const isConfirmingReset = ref(false);
 
+const BYTES_PER_MB = 1024 * 1024;
+const MIN_LARGE_FILE_MB = 0.1;
+const MAX_LARGE_FILE_MB = 100;
+const DEFAULT_LARGE_FILE_MB = 1;
+
 const darkSchemes = computed(() =>
   COLOR_SCHEMES.filter((s) => s.mode === "dark"),
 );
@@ -61,6 +66,17 @@ const zoomOptions = computed(() => {
     values.add(draft.value.uiZoomPercent);
   }
   return Array.from(values).sort((a, b) => a - b);
+});
+
+const largeFileLimitMb = computed({
+  get() {
+    return Math.round((draft.value.largeFileByteLimit / BYTES_PER_MB) * 100) / 100;
+  },
+  set(value: number) {
+    if (Number.isFinite(value)) {
+      draft.value.largeFileByteLimit = Math.round(value * BYTES_PER_MB);
+    }
+  },
 });
 
 const MECHANICAL_CATEGORY_ORDER: MechanicalCategory[] = [
@@ -287,11 +303,15 @@ function submit() {
     1_000_000,
     5000,
   );
-  sanitized.largeFileByteLimit = clampInt(
-    sanitized.largeFileByteLimit,
-    10_000,
-    100_000_000,
-    1_048_576,
+  sanitized.largeFileByteLimit = Math.round(
+    clampFloat(
+      typeof sanitized.largeFileByteLimit === "number"
+        ? sanitized.largeFileByteLimit / BYTES_PER_MB
+        : undefined,
+      MIN_LARGE_FILE_MB,
+      MAX_LARGE_FILE_MB,
+      DEFAULT_LARGE_FILE_MB,
+    ) * BYTES_PER_MB,
   );
   sanitized.autoAcceptRules = sanitized.autoAcceptRules.map((rule) => ({
     ...rule,
@@ -704,12 +724,13 @@ async function handleInstallCli() {
             />
           </label>
           <label class="field">
-            <span>{{ m.settings.largeFileBytesLabel }}</span>
+            <span>{{ m.settings.largeFileMbLabel }}</span>
             <input
-              v-model.number="draft.largeFileByteLimit"
+              v-model.number="largeFileLimitMb"
               type="number"
-              min="100000"
-              step="100000"
+              min="0.1"
+              max="100"
+              step="any"
             />
           </label>
         </div>

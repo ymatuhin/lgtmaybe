@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, vi } from "vitest";
+import { setLanguagePreference } from "../i18n";
 import type { FileDiffDetail } from "../types/ipc";
 import CodeDiffView from "./CodeDiffView.vue";
 
@@ -1156,5 +1157,196 @@ it("uses delete/add line and span classes for modified lines in unified mode whi
     expect(afterCell.querySelector(".diff-span-update")?.textContent).toBe("1.0");
   } finally {
     app.unmount();
+  }
+});
+
+it("keeps intra-file moveArrow scrolling internally without emitting jumpToMoveTarget", async () => {
+  setLanguagePreference("en");
+  const detail = exampleDetail();
+  detail.path = "src/main.ts";
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    {
+      kind: "moved",
+      oldLineNumber: 10,
+      newLineNumber: null,
+      text: "const moved = 1;",
+      spans: [],
+      moveArrow: { direction: "to", targetLine: 42, moveId: 1 },
+    },
+    {
+      kind: "moved",
+      oldLineNumber: null,
+      newLineNumber: 42,
+      text: "const moved = 1;",
+      spans: [],
+      moveArrow: { direction: "from", targetLine: 10, moveId: 1 },
+    },
+  ];
+
+  const onJumpToMoveTarget = vi.fn();
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: "unified",
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+      onJumpToMoveTarget,
+    }),
+  );
+  app.mount(container);
+  try {
+    const pills = container.querySelectorAll<HTMLButtonElement>(".move-arrow-pill");
+    expect(pills).toHaveLength(2);
+    expect(pills[0].textContent?.replace(/\s+/g, " ").trim()).toBe("→ 42");
+    expect(pills[0].title).toBe("Jump to line 42");
+    expect(pills[0].getAttribute("aria-label")).toBe("Jump to line 42");
+
+    pills[0].click();
+    await nextTick();
+
+    expect(onJumpToMoveTarget).not.toHaveBeenCalled();
+    const targetRow = container.querySelector<HTMLElement>('.diff-code[data-after="42"]')?.closest(".diff-row-unified");
+    expect(targetRow?.classList.contains("diff-line-pulse")).toBe(true);
+  } finally {
+    app.unmount();
+    setLanguagePreference("system");
+  }
+});
+
+it("renders cross-file moveArrow labels, titles, and emits jumpToMoveTarget in unified and split modes", async () => {
+  setLanguagePreference("en");
+  const detail = exampleDetail();
+  detail.path = "src/a/index.ts";
+  detail.hunks[0].gapBefore = null;
+  detail.hunks[0].lines = [
+    {
+      kind: "moved",
+      oldLineNumber: 5,
+      newLineNumber: null,
+      text: "export function helper() {}",
+      spans: [],
+      moveArrow: {
+        direction: "to",
+        targetLine: 15,
+        targetPath: "src/utils.ts",
+        moveId: 1,
+      },
+    },
+    {
+      kind: "moved",
+      oldLineNumber: null,
+      newLineNumber: 8,
+      text: "export function sibling() {}",
+      spans: [],
+      moveArrow: {
+        direction: "from",
+        targetLine: 15,
+        targetPath: "src/b/index.ts",
+        moveId: 2,
+      },
+    },
+  ];
+
+  const viewMode = ref<"unified" | "split">("unified");
+  const compactSplit = ref(false);
+  const onJumpToMoveTarget = vi.fn();
+  const container = document.createElement("div");
+  const app = createApp(() =>
+    h(CodeDiffView, {
+      detail,
+      viewMode: viewMode.value,
+      compactSplit: compactSplit.value,
+      wordWrap: true,
+      collapseImports: false,
+      shikiTheme: "dark-plus",
+      onJumpToMoveTarget,
+    }),
+  );
+  app.mount(container);
+  try {
+    // Unified mode
+    let pills = container.querySelectorAll<HTMLButtonElement>(".move-arrow-pill");
+    expect(pills).toHaveLength(2);
+    expect(pills[0].textContent?.replace(/\s+/g, " ").trim()).toBe("→ utils.ts:15");
+    expect(pills[0].title).toBe("Moved to src/utils.ts:15");
+    expect(pills[0].getAttribute("aria-label")).toBe("Moved to src/utils.ts:15");
+    expect(pills[1].textContent?.replace(/\s+/g, " ").trim()).toBe("← b/index.ts:15");
+    expect(pills[1].title).toBe("Moved from src/b/index.ts:15");
+    expect(pills[1].getAttribute("aria-label")).toBe("Moved from src/b/index.ts:15");
+
+    pills[0].click();
+    pills[1].click();
+    expect(onJumpToMoveTarget).toHaveBeenNthCalledWith(1, {
+      path: "src/utils.ts",
+      line: 15,
+      side: "after",
+    });
+    expect(onJumpToMoveTarget).toHaveBeenNthCalledWith(2, {
+      path: "src/b/index.ts",
+      line: 15,
+      side: "before",
+    });
+
+    // Aligned split mode
+    onJumpToMoveTarget.mockClear();
+    viewMode.value = "split";
+    await nextTick();
+
+    const beforePill = container.querySelector<HTMLButtonElement>(
+      '.diff-split-column[data-side="before"] .move-arrow-pill',
+    )!;
+    const afterPill = container.querySelector<HTMLButtonElement>(
+      '.diff-split-column[data-side="after"] .move-arrow-pill',
+    )!;
+    expect(beforePill.textContent?.replace(/\s+/g, " ").trim()).toBe("→ utils.ts:15");
+    expect(beforePill.title).toBe("Moved to src/utils.ts:15");
+    expect(beforePill.getAttribute("aria-label")).toBe("Moved to src/utils.ts:15");
+    expect(afterPill.textContent?.replace(/\s+/g, " ").trim()).toBe("← b/index.ts:15");
+    expect(afterPill.title).toBe("Moved from src/b/index.ts:15");
+    expect(afterPill.getAttribute("aria-label")).toBe("Moved from src/b/index.ts:15");
+
+    beforePill.click();
+    afterPill.click();
+    expect(onJumpToMoveTarget).toHaveBeenNthCalledWith(1, {
+      path: "src/utils.ts",
+      line: 15,
+      side: "after",
+    });
+    expect(onJumpToMoveTarget).toHaveBeenNthCalledWith(2, {
+      path: "src/b/index.ts",
+      line: 15,
+      side: "before",
+    });
+
+    // Compact split mode
+    onJumpToMoveTarget.mockClear();
+    compactSplit.value = true;
+    await nextTick();
+
+    pills = container.querySelectorAll<HTMLButtonElement>(".move-arrow-pill");
+    expect(pills).toHaveLength(2);
+    expect(pills[0].textContent?.replace(/\s+/g, " ").trim()).toBe("→ utils.ts:15");
+    expect(pills[0].title).toBe("Moved to src/utils.ts:15");
+    expect(pills[1].textContent?.replace(/\s+/g, " ").trim()).toBe("← b/index.ts:15");
+    expect(pills[1].title).toBe("Moved from src/b/index.ts:15");
+
+    pills[0].click();
+    pills[1].click();
+    expect(onJumpToMoveTarget).toHaveBeenNthCalledWith(1, {
+      path: "src/utils.ts",
+      line: 15,
+      side: "after",
+    });
+    expect(onJumpToMoveTarget).toHaveBeenNthCalledWith(2, {
+      path: "src/b/index.ts",
+      line: 15,
+      side: "before",
+    });
+  } finally {
+    app.unmount();
+    setLanguagePreference("system");
   }
 });

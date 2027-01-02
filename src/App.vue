@@ -1730,6 +1730,9 @@ onUnmounted(() => {
       :repo-context="workspace.repoContext.value"
       :compare-source="workspace.compareSource.value"
       :commits="workspace.commits.value"
+      :range-commits="workspace.rangeCommits.value"
+      :is-loading-range-commits="workspace.isLoadingRangeCommits.value"
+      :range-origin="workspace.rangeOrigin.value"
       :refs="workspace.refs.value"
       :is-loading="workspace.isLoadingEntries.value"
       :loading-label="workspace.loadingContextLabel.value"
@@ -1737,9 +1740,10 @@ onUnmounted(() => {
       :right-panel-open="effectiveRightPanelOpen"
       :default-range-merge-base="workspace.settings.value.rangeMergeBase"
       @open-repo="workspace.openRepo($event)"
-      @switch-branch="workspace.switchBranch($event.branch, $event.isRemote)"
       @browse-repo="workspace.browseAndOpenRepo()"
       @change-source="workspace.setCompareSource($event)"
+      @select-range-commit="workspace.openRangeCommit($event)"
+      @return-to-range="workspace.returnToRange()"
       @update-range-merge-base-preference="
         workspace.setRangeMergeBasePreference($event)
       "
@@ -2086,6 +2090,9 @@ onUnmounted(() => {
                   "
                   @open-in-editor="
                     workspace.openFileInEditor(entry.path, $event.line)
+                  "
+                  @jump-to-move-target="
+                    jumpToFileLine($event.path, $event.line, $event.side)
                   "
                 />
 

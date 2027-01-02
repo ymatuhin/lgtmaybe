@@ -13,6 +13,7 @@ import {
   loadDiffEntries,
   loadFileDiff,
   loadImageDiff,
+  loadRangeCommits,
   loadRefs,
   loadRepoContext,
   openInEditor as invokeOpenInEditor,
@@ -23,7 +24,6 @@ import {
   saveSettings,
   setFileReviewed,
   setFilesReviewed,
-  switchBranch as invokeSwitchBranch,
   syncAppLocale,
 } from "../api/tauri";
 import {
@@ -56,6 +56,13 @@ import type {
 } from "../types/ipc";
 
 export type PreviewFileType = "markdown" | "svg";
+
+export interface RangeOrigin {
+  base: string;
+  head: string;
+  mergeBase?: boolean;
+  commits: CommitEntry[];
+}
 
 export function getPreviewFileType(path: string): PreviewFileType | null {
   const lower = path.toLowerCase();
@@ -285,6 +292,9 @@ export function useReviewWorkspace() {
   const repoContext = ref<RepoContext | null>(null);
   const compareSource = ref<CompareSource>({ kind: "uncommitted" });
   const commits = ref<CommitEntry[]>([]);
+  const rangeCommits = ref<CommitEntry[]>([]);
+  const isLoadingRangeCommits = ref(false);
+  const rangeOrigin = ref<RangeOrigin | null>(null);
   const refs = ref<GitRefEntry[]>([]);
 
   const entries = shallowRef<DiffFileEntry[]>([]);
@@ -328,8 +338,8 @@ export function useReviewWorkspace() {
   let repoSwitchSeq = 0;
   let repoContextSeq = 0;
   let refsRequestSeq = 0;
+  let rangeCommitsSeq = 0;
   let contextLoadingSeq = 0;
-  let isSwitchingBranch = false;
   let feedGeneration = 0;
   const pathRequestSeq = new Map<string, number>();
   const seenUpdatedVersions = new Map<string, string>();
@@ -672,12 +682,14 @@ export function useReviewWorkspace() {
         if (
           !res ||
           !res.changedHeadOrBranch ||
-          isSwitchingBranch ||
           switchId !== repoSwitchSeq
         ) {
           return;
         }
         void refreshEntries(true);
+        if (compareSource.value.kind === "range") {
+          void refreshRangeCommits(res.rootPath, compareSource.value);
+        }
         void loadCommits(res.rootPath)
           .then((commitList) => {
             if (switchId !== repoSwitchSeq) return;
@@ -729,7 +741,6 @@ export function useReviewWorkspace() {
     try {
       unlistenWatcher = await listenRepoChanged(({ repoPath, gitChanged }) => {
         if (
-          isSwitchingBranch ||
           !repoContext.value ||
           repoContext.value.rootPath !== repoPath
         ) {
@@ -862,6 +873,31 @@ export function useReviewWorkspace() {
     pendingGitChanged = false;
   }
 
+  async function refreshRangeCommits(
+    rootPath: string,
+    source: CompareSource,
+  ): Promise<void> {
+    if (source.kind !== "range") {
+      rangeCommitsSeq += 1;
+      rangeCommits.value = [];
+      isLoadingRangeCommits.value = false;
+      return;
+    }
+    const seq = ++rangeCommitsSeq;
+    isLoadingRangeCommits.value = true;
+    const list = await loadRangeCommits(
+      rootPath,
+      source.base,
+      source.head,
+      Boolean(source.mergeBase),
+    ).catch(() => []);
+    if (seq !== rangeCommitsSeq || repoContext.value?.rootPath !== rootPath) {
+      return;
+    }
+    rangeCommits.value = list;
+    isLoadingRangeCommits.value = false;
+  }
+
   async function handleLiveRepoChange(gitChanged: boolean) {
     if (!repoContext.value) return;
     const switchId = repoSwitchSeq;
@@ -882,6 +918,9 @@ export function useReviewWorkspace() {
           }
         }),
       );
+      if (compareSource.value.kind === "range") {
+        tasks.push(refreshRangeCommits(rootPath, compareSource.value));
+      }
     }
     await Promise.all(tasks);
   }
@@ -1001,7 +1040,6 @@ export function useReviewWorkspace() {
     }>;
     errorPrefix: string;
     onError?: () => void;
-    blockWatcher?: boolean;
   }): Promise<boolean> {
     if (refreshDebounceTimer) {
       clearTimeout(refreshDebounceTimer);
@@ -1010,9 +1048,6 @@ export function useReviewWorkspace() {
     pendingGitChanged = false;
     const switchId = ++repoSwitchSeq;
     const loadToken = ++contextLoadingSeq;
-    if (options.blockWatcher) {
-      isSwitchingBranch = true;
-    }
     loadingContextLabel.value = options.initialLabel;
     isLoadingEntries.value = true;
     try {
@@ -1032,21 +1067,28 @@ export function useReviewWorkspace() {
 
       repoContextSeq += 1;
       const refsSeq = ++refsRequestSeq;
+      rangeCommitsSeq += 1;
       repoContext.value = ctx;
       if (!sameRecentRepoPaths(settings.value.recentRepos, ctx.recentRepos)) {
         settings.value = { ...settings.value, recentRepos: ctx.recentRepos };
       }
       compareSource.value = nextSource;
       commits.value = [];
+      rangeCommits.value = [];
+      isLoadingRangeCommits.value = false;
+      rangeOrigin.value = null;
       refs.value = [];
       resetDiffState();
       isRightPanelOpen.value = false;
       loadingContextLabel.value = scanLabel;
 
-      // Load commits and refs in parallel with diff entries so git log doesn't block diff display
+      // Load commits, refs, and range commits in parallel with diff entries so git log doesn't block diff display
       const metaPromise = Promise.all([
         loadCommits(ctx.rootPath).catch(() => []),
         loadRefs(ctx.rootPath).catch(() => []),
+        nextSource.kind === "range"
+          ? refreshRangeCommits(ctx.rootPath, nextSource)
+          : Promise.resolve(),
       ]).then(([commitList, refList]) => {
         if (switchId !== repoSwitchSeq) return;
         commits.value = commitList;
@@ -1076,14 +1118,6 @@ export function useReviewWorkspace() {
       }
       return false;
     } finally {
-      if (options.blockWatcher) {
-        isSwitchingBranch = false;
-        if (refreshDebounceTimer) {
-          clearTimeout(refreshDebounceTimer);
-          refreshDebounceTimer = null;
-        }
-        pendingGitChanged = false;
-      }
       if (switchId === repoSwitchSeq) {
         if (loadToken === contextLoadingSeq) {
           loadingContextLabel.value = null;
@@ -1140,40 +1174,19 @@ export function useReviewWorkspace() {
     entriesRequestSeq += 1;
     repoContextSeq += 1;
     refsRequestSeq += 1;
+    rangeCommitsSeq += 1;
     repoContext.value = null;
     compareSource.value = { kind: "uncommitted" };
     commits.value = [];
+    rangeCommits.value = [];
+    isLoadingRangeCommits.value = false;
+    rangeOrigin.value = null;
     refs.value = [];
     isRightPanelOpen.value = false;
     loadingContextLabel.value = null;
     isLoadingEntries.value = false;
     resetDiffState();
     void refreshRecentRepos();
-  }
-
-  async function switchBranch(branch: string, isRemote = false) {
-    const current = repoContext.value;
-    if (!current || isSwitchingBranch) return;
-    if (!isRemote && branch === current.currentBranch) return;
-    const rootPath = current.rootPath;
-    const msg = getMessages().workspace;
-    await runRepoTransition({
-      initialLabel: msg.switchingBranch(branch),
-      execute: async () => {
-        const ctx = await invokeSwitchBranch(rootPath, branch, isRemote);
-        const nextSource: CompareSource =
-          compareSource.value.kind === "commit"
-            ? { kind: "uncommitted" }
-            : compareSource.value;
-        return {
-          ctx,
-          nextSource,
-          scanLabel: getMessages().workspace.scanningChanges(ctx.currentBranch),
-        };
-      },
-      errorPrefix: msg.switchBranchError,
-      blockWatcher: true,
-    });
   }
 
   async function browseAndOpenRepo() {
@@ -1183,7 +1196,10 @@ export function useReviewWorkspace() {
     }
   }
 
-  async function setCompareSource(source: CompareSource) {
+  async function setCompareSource(
+    source: CompareSource,
+    options?: { preserveRangeOrigin?: boolean },
+  ) {
     const loadToken = ++contextLoadingSeq;
     const msg = getMessages().workspace;
     const label =
@@ -1192,9 +1208,20 @@ export function useReviewWorkspace() {
         : source.kind === "commit"
           ? msg.loadingCommit(source.sha.slice(0, 7))
           : msg.loadingRange(source.base, source.head, source.mergeBase);
+    if (!options?.preserveRangeOrigin) {
+      rangeOrigin.value = null;
+    }
     compareSource.value = source;
     resetDiffState();
     loadingContextLabel.value = label;
+    const rangePromise = repoContext.value
+      ? refreshRangeCommits(repoContext.value.rootPath, source)
+      : (() => {
+          rangeCommitsSeq += 1;
+          rangeCommits.value = [];
+          isLoadingRangeCommits.value = false;
+          return Promise.resolve();
+        })();
     try {
       await refreshEntries(false);
     } finally {
@@ -1202,6 +1229,34 @@ export function useReviewWorkspace() {
         loadingContextLabel.value = null;
       }
     }
+    await rangePromise;
+  }
+
+  async function openRangeCommit(sha: string) {
+    if (compareSource.value.kind === "range") {
+      rangeOrigin.value = {
+        base: compareSource.value.base,
+        head: compareSource.value.head,
+        mergeBase: compareSource.value.mergeBase,
+        commits: [...rangeCommits.value],
+      };
+    }
+    await setCompareSource(
+      { kind: "commit", sha },
+      { preserveRangeOrigin: true },
+    );
+  }
+
+  async function returnToRange() {
+    if (!rangeOrigin.value) return;
+    const { base, head, mergeBase } = rangeOrigin.value;
+    rangeOrigin.value = null;
+    await setCompareSource({
+      kind: "range",
+      base,
+      head,
+      ...(mergeBase ? { mergeBase: true } : {}),
+    });
   }
 
   async function refreshEntries(preserveSelection: boolean) {
@@ -1296,6 +1351,15 @@ export function useReviewWorkspace() {
       }
 
       const hasActiveViewport = visiblePaths.size > 0;
+      const diffSetChanged =
+        nextEntries.length !== prevEntriesByPath.size ||
+        nextEntries.some((nextEntry) => {
+          const prevEntry = prevEntriesByPath.get(nextEntry.path);
+          return !prevEntry || hasEntryDiffChanged(prevEntry, nextEntry);
+        });
+      const refreshAllCodeDiffs =
+        diffSetChanged &&
+        (nextEntries.length >= 2 || prevEntriesByPath.size >= 2);
       for (const path of pathsToCheck) {
         const nextEntry = entriesByPath.value.get(path);
         if (!nextEntry) continue;
@@ -1305,31 +1369,35 @@ export function useReviewWorkspace() {
           ? path in prunedImageDiffs
           : path in prunedFileDiffs;
         const changed = !prevEntry || hasEntryDiffChanged(prevEntry, nextEntry);
+        const needsCrossFileRefresh =
+          refreshAllCodeDiffs && !loadAsImage && alreadyLoaded;
         const isActiveOrVisible =
           visiblePaths.has(path) || path === selectedFilePath.value;
         const shouldReloadHere = !hasActiveViewport || isActiveOrVisible;
 
-        if (changed) {
+        if (changed || needsCrossFileRefresh) {
           if (hasActiveViewport && !isActiveOrVisible) {
             if (path in prunedFileDiffs) {
               delete prunedFileDiffs[path];
               fileDiffsPruned = true;
             }
-            if (path in prunedImageDiffs) {
+            if (changed && path in prunedImageDiffs) {
               delete prunedImageDiffs[path];
               imageDiffsPruned = true;
             }
             continue;
           }
-          if (loadAsImage && path in prunedFileDiffs) {
-            delete prunedFileDiffs[path];
-            fileDiffsPruned = true;
-          } else if (!loadAsImage && path in prunedImageDiffs) {
-            delete prunedImageDiffs[path];
-            imageDiffsPruned = true;
+          if (changed) {
+            if (loadAsImage && path in prunedFileDiffs) {
+              delete prunedFileDiffs[path];
+              fileDiffsPruned = true;
+            } else if (!loadAsImage && path in prunedImageDiffs) {
+              delete prunedImageDiffs[path];
+              imageDiffsPruned = true;
+            }
           }
         }
-        if ((!alreadyLoaded || changed) && shouldReloadHere) {
+        if ((!alreadyLoaded || changed || needsCrossFileRefresh) && shouldReloadHere) {
           ensureFileLoaded(path, {
             forceReload: true,
             priority: path === selectedFilePath.value ? "high" : "normal",
@@ -1951,6 +2019,9 @@ export function useReviewWorkspace() {
     compareSource,
     sourceLabel,
     commits,
+    rangeCommits,
+    isLoadingRangeCommits,
+    rangeOrigin,
     refs,
     entries,
     scopedEntries,
@@ -1985,9 +2056,10 @@ export function useReviewWorkspace() {
     dispose,
     openRepo,
     clearRepo,
-    switchBranch,
     browseAndOpenRepo,
     setCompareSource,
+    openRangeCommit,
+    returnToRange,
     refreshRepo,
     ensureFileLoaded,
     setPathVisible,

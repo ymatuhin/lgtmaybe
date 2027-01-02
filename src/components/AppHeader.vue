@@ -11,13 +11,20 @@ import type {
   GitRefEntry,
   RepoContext,
   UncommittedScope,
-  WorktreeInfo,
 } from "../types/ipc";
 
 const props = defineProps<{
   repoContext: RepoContext | null;
   compareSource: CompareSource;
   commits: CommitEntry[];
+  rangeCommits?: CommitEntry[];
+  isLoadingRangeCommits?: boolean;
+  rangeOrigin?: {
+    base: string;
+    head: string;
+    mergeBase?: boolean;
+    commits: CommitEntry[];
+  } | null;
   refs: GitRefEntry[];
   isLoading: boolean;
   loadingLabel: string | null;
@@ -28,9 +35,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openRepo: [path: string];
-  switchBranch: [payload: { branch: string; isRemote: boolean }];
   browseRepo: [];
   changeSource: [source: CompareSource];
+  selectRangeCommit: [sha: string];
+  returnToRange: [];
   updateRangeMergeBasePreference: [enabled: boolean];
   toggleLeftPanel: [];
   toggleRightPanel: [];
@@ -53,29 +61,6 @@ const localBranches = computed(() =>
   props.refs.filter((r) => r.kind === "branch"),
 );
 
-const localBranchNames = computed(
-  () => new Set(localBranches.value.map((r) => r.name)),
-);
-
-const remoteOnlyBranches = computed(() =>
-  props.refs.filter((r) => {
-    if (r.kind !== "remote") return false;
-    const slashIndex = r.name.indexOf("/");
-    const shortName = slashIndex >= 0 ? r.name.slice(slashIndex + 1) : r.name;
-    return !localBranchNames.value.has(shortName);
-  }),
-);
-
-const otherWorktreeByBranch = computed(() => {
-  const map = new Map<string, WorktreeInfo>();
-  for (const wt of otherWorktrees.value) {
-    if (wt.branch && wt.branch !== "(detached)") {
-      map.set(wt.branch, wt);
-    }
-  }
-  return map;
-});
-
 watch(
   () => props.compareSource,
   (src) => {
@@ -90,13 +75,6 @@ watch(
 
 function folderName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
-}
-
-function formatLocalBranchLabel(branch: string): string {
-  const otherWorktree = otherWorktreeByBranch.value.get(branch);
-  return otherWorktree
-    ? m.value.header.worktreeBranchLabel(branch, folderName(otherWorktree.path))
-    : branch;
 }
 
 const otherRecentRepos = computed(() => {
@@ -147,25 +125,49 @@ function switchMode(kind: CompareSource["kind"]) {
   }
 }
 
+const isInRangeOrigin = computed(() =>
+  Boolean(props.rangeOrigin?.commits.some((c) => c.sha === selectedCommitSha.value)),
+);
+
+const rangeOriginLabel = computed(() => {
+  const origin = props.rangeOrigin;
+  if (!origin) return "";
+  return origin.mergeBase
+    ? `${origin.base}...${origin.head}`
+    : `${origin.base}..${origin.head}`;
+});
+
+const activeCommits = computed(() =>
+  isInRangeOrigin.value ? props.rangeOrigin!.commits : props.commits,
+);
+
+function selectCommit(sha: string) {
+  if (isInRangeOrigin.value) {
+    emit("selectRangeCommit", sha);
+  } else {
+    emit("changeSource", { kind: "commit", sha });
+  }
+}
+
 const selectedCommitIndex = computed(() =>
-  props.commits.findIndex((c) => c.sha === selectedCommitSha.value),
+  activeCommits.value.findIndex((c) => c.sha === selectedCommitSha.value),
 );
 
 const selectedCommit = computed(() =>
   selectedCommitIndex.value >= 0
-    ? (props.commits[selectedCommitIndex.value] ?? null)
+    ? (activeCommits.value[selectedCommitIndex.value] ?? null)
     : null,
 );
 
 const prevCommit = computed(() =>
   selectedCommitIndex.value >= 0
-    ? (props.commits[selectedCommitIndex.value + 1] ?? null)
+    ? (activeCommits.value[selectedCommitIndex.value + 1] ?? null)
     : null,
 );
 
 const nextCommit = computed(() =>
   selectedCommitIndex.value > 0
-    ? (props.commits[selectedCommitIndex.value - 1] ?? null)
+    ? (activeCommits.value[selectedCommitIndex.value - 1] ?? null)
     : null,
 );
 
@@ -173,15 +175,31 @@ const selectedCommitBody = computed(() =>
   modeKind.value === "commit" ? (selectedCommit.value?.body?.trim() ?? "") : "",
 );
 
-const commitItems = computed(() => props.commits.map(commit => ({
-  label: `${commit.shortSha} · ${commit.summary}`,
-  detail: `${commit.author} · ${commit.relativeDate}`,
-  current: commit.sha === selectedCommitSha.value,
-  select: () => emit("changeSource", { kind: "commit", sha: commit.sha }),
-})));
+const commitItems = computed(() =>
+  activeCommits.value.map((commit) => ({
+    label: `${commit.shortSha} · ${commit.summary}`,
+    detail: `${commit.author} · ${commit.relativeDate}`,
+    current: commit.sha === selectedCommitSha.value,
+    select: () => selectCommit(commit.sha),
+  })),
+);
 
 const commitLabel = computed(() =>
   commitItems.value.find(item => item.current)?.label ?? selectedCommitSha.value,
+);
+
+const rangeCommitItems = computed(() =>
+  (props.rangeCommits ?? []).map((commit) => ({
+    label: `${commit.shortSha} · ${commit.summary}`,
+    detail: `${commit.author} · ${commit.relativeDate}`,
+    select: () => emit("selectRangeCommit", commit.sha),
+  })),
+);
+
+const rangeCommitsLabel = computed(() =>
+  props.isLoadingRangeCommits
+    ? m.value.header.rangeCommitsLoading
+    : m.value.header.rangeCommitsCount((props.rangeCommits ?? []).length),
 );
 
 function applyRange() {
@@ -292,23 +310,6 @@ const treeItems = computed(() => {
 
 const hasMultipleWorktrees = computed(() => treeItems.value.length > 1);
 
-const branchItems = computed(() => {
-  const repo = props.repoContext!;
-  const items = [...localBranches.value, ...remoteOnlyBranches.value].map(ref => {
-    const isRemote = ref.kind === "remote";
-    const tree = !isRemote && otherWorktreeByBranch.value.get(ref.name);
-    return {
-      label: isRemote ? ref.name : formatLocalBranchLabel(ref.name),
-      group: isRemote ? m.value.header.remoteBranchesGroup : m.value.header.localBranchesGroup,
-      detail: [ref.author, ref.date, ref.subject].filter(Boolean).join(" · ") || ref.sha,
-      current: !isRemote && ref.name === repo.currentBranch,
-      select: () => tree ? emit("openRepo", tree.path) : emit("switchBranch", { branch: ref.name, isRemote }),
-    };
-  });
-  if (localBranchNames.value.has(repo.currentBranch)) return items;
-  return [{ label: repo.currentBranch, current: true }, ...items];
-});
-
 </script>
 
 <template>
@@ -353,15 +354,13 @@ const branchItems = computed(() => {
           <AppIcon name="worktree" small />
         </HeaderPicker>
         <span class="separator">/</span>
-        <HeaderPicker
-          :label="m.header.branchAria"
-          :value="repoContext.currentBranch"
-          :placeholder="m.header.searchBranches"
-          :items="branchItems"
-          :disabled="Boolean(loadingLabel)"
+        <span
+          class="branch-badge"
+          :title="`${m.header.branchAria}: ${repoContext.currentBranch}`"
         >
           <AppIcon name="branch" small />
-        </HeaderPicker>
+          <span class="branch-badge-name">{{ repoContext.currentBranch }}</span>
+        </span>
       </template>
     </div>
 
@@ -427,6 +426,17 @@ const branchItems = computed(() => {
 
       <div v-if="modeKind === 'commit'" class="commit-nav">
         <button
+          v-if="isInRangeOrigin"
+          type="button"
+          class="range-back-btn"
+          :title="m.header.backToRangeTitle(rangeOriginLabel)"
+          :disabled="Boolean(loadingLabel)"
+          @click="emit('returnToRange')"
+        >
+          <AppIcon name="arrowLeft" small />
+          <span>{{ m.header.backToRange(rangeOriginLabel) }}</span>
+        </button>
+        <button
           type="button"
           class="icon-btn commit-step-btn"
           :aria-label="m.header.prevCommit"
@@ -436,7 +446,7 @@ const branchItems = computed(() => {
               : m.header.prevCommit
           "
           :disabled="Boolean(loadingLabel) || !prevCommit"
-          @click="prevCommit && emit('changeSource', { kind: 'commit', sha: prevCommit.sha })"
+          @click="prevCommit && selectCommit(prevCommit.sha)"
         >
           <AppIcon name="arrowLeft" small />
         </button>
@@ -460,7 +470,7 @@ const branchItems = computed(() => {
               : m.header.nextCommit
           "
           :disabled="Boolean(loadingLabel) || !nextCommit"
-          @click="nextCommit && emit('changeSource', { kind: 'commit', sha: nextCommit.sha })"
+          @click="nextCommit && selectCommit(nextCommit.sha)"
         >
           <AppIcon name="arrowRight" small />
         </button>
@@ -559,6 +569,20 @@ const branchItems = computed(() => {
             </p>
           </div>
         </div>
+        <HeaderPicker
+          class="range-commits-picker"
+          :label="m.header.rangeCommitsAria"
+          :value="rangeCommitsLabel"
+          :placeholder="m.header.searchCommits"
+          :items="rangeCommitItems"
+          :disabled="
+            Boolean(loadingLabel) ||
+            Boolean(isLoadingRangeCommits) ||
+            (rangeCommits?.length ?? 0) === 0
+          "
+        >
+          <AppIcon name="commit" small />
+        </HeaderPicker>
       </div>
     </div>
 
@@ -645,7 +669,8 @@ const branchItems = computed(() => {
 }
 
 .commit-select :deep(.menu),
-.range-picker-head :deep(.menu) {
+.range-picker-head :deep(.menu),
+.range-commits-picker :deep(.menu) {
   left: auto;
   right: 0;
 }
@@ -656,6 +681,45 @@ const branchItems = computed(() => {
 
 .separator {
   color: var(--text-muted);
+}
+
+.branch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-width: 220px;
+  min-width: 0;
+}
+
+.branch-badge-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.range-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  max-width: 220px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.range-back-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.range-back-btn:hover:not(:disabled) {
+  color: var(--text-primary);
 }
 
 .range-form {

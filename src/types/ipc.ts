@@ -137,6 +137,7 @@ export type MoveDirection = "to" | "from";
 export interface MoveArrow {
   direction: MoveDirection;
   targetLine: number;
+  targetPath?: string | null;
   moveId: number;
 }
 

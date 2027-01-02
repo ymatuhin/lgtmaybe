@@ -2,6 +2,7 @@ pub mod auto_accept;
 mod change_badge;
 mod cli;
 pub mod classifier;
+pub mod cross_file_moves;
 pub mod diff_engine;
 pub mod git;
 pub mod images;
@@ -25,21 +26,24 @@ use crate::auto_accept::{
     compile_auto_accept_rules, match_compiled_auto_accept_rule, resolve_file_review_state,
 };
 use crate::cli::split_command_line;
+use crate::cross_file_moves::{
+    CrossFileInput, CrossFileMoveKey, MAX_CROSS_FILE_MOVE_FILES, MAX_CROSS_FILE_MOVE_TOTAL_BYTES,
+    apply_cross_file_moves, detect_cross_file_moves,
+};
 use crate::diff_engine::{
     CachedIncrementalEntry, DiffCache, IncrementalEntryKey, compute_file_diff,
     compute_file_diff_from_sides, extract_searchable_lines, finalize_diff_search_matches,
-    load_cached_file_lines, load_context_lines, scan_file_diff_detail_matches,
-    scan_searchable_lines_matches,
+    is_binary_bytes, is_minified, load_cached_file_lines, load_context_lines,
+    scan_file_diff_detail_matches, scan_searchable_lines_matches,
 };
 use crate::git::{
     FileSideData, RawChangedFile, canonical_after_hash, get_repo_context, list_changed_files,
-    list_commits, list_refs, parse_cli_ref, read_file_after_batch_bounded,
+    list_commits, list_range_commits, list_refs, parse_cli_ref, read_file_after_batch_bounded,
     read_file_after_bounded, read_file_sides, read_file_sides_batch_bounded,
     read_file_sides_bounded, resolve_git_common_dir, resolve_git_dir, resolve_repo_root,
-    resolve_review_scope_key, resolve_session_target_key, switch_branch as git_switch_branch,
-    worktree_file_stamp,
+    resolve_review_scope_key, resolve_session_target_key, worktree_file_stamp,
 };
-use crate::images::{MAX_INLINE_IMAGE_BYTES, build_image_diff_from_sides};
+use crate::images::{MAX_INLINE_IMAGE_BYTES, build_image_diff_from_sides, is_image_path};
 use crate::models::{
     AppSettings, CliInstallResult, CommitEntry, CompareSource, ContextExpansion, DiffEngineMode,
     DiffEntriesResponse, DiffFileEntry, DiffSearchResponse, DiffSummariesEnrichedPayload,
@@ -598,26 +602,6 @@ async fn load_repo_context(
 }
 
 #[tauri::command]
-async fn switch_branch(
-    state: State<'_, AppState>,
-    repo_path: String,
-    branch: String,
-    is_remote: bool,
-) -> Result<RepoContext, String> {
-    let storage = state.storage.clone();
-    let diff_cache = state.diff_cache.clone();
-    tokio::task::spawn_blocking(move || {
-        let root = Path::new(&repo_path);
-        git_switch_branch(root, &branch, is_remote)?;
-        diff_cache.invalidate_repo(&repo_path);
-        let settings = storage.prune_missing_recent_repos();
-        get_repo_context(root, &settings.recent_repos)
-    })
-    .await
-    .map_err(|e| format!("Background task failed: {e}"))?
-}
-
-#[tauri::command]
 async fn load_commits(
     repo_path: String,
     limit: Option<usize>,
@@ -627,6 +611,21 @@ async fn load_commits(
     let lim = limit.unwrap_or(60);
     let off = offset.unwrap_or(0);
     tokio::task::spawn_blocking(move || list_commits(&root, lim, off))
+        .await
+        .map_err(|e| format!("Background task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn load_range_commits(
+    repo_path: String,
+    base: String,
+    head: String,
+    merge_base: bool,
+    limit: Option<usize>,
+) -> Result<Vec<CommitEntry>, String> {
+    let root = PathBuf::from(repo_path);
+    let lim = limit.unwrap_or(200);
+    tokio::task::spawn_blocking(move || list_range_commits(&root, &base, &head, merge_base, lim))
         .await
         .map_err(|e| format!("Background task failed: {e}"))?
 }
@@ -1114,6 +1113,120 @@ async fn load_diff_entries(
     Ok(response)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn overlay_cross_file_moves(
+    diff_cache: &DiffCache,
+    repo_path: &str,
+    root: &Path,
+    source: &CompareSource,
+    target_key: &str,
+    ignore_whitespace: bool,
+    byte_limit: usize,
+    detail: &mut FileDiffDetail,
+) {
+    if detail.is_binary || detail.is_image || detail.hunks.is_empty() {
+        return;
+    }
+    let all_files = match diff_cache.get_all_changed_files(repo_path, target_key) {
+        Some(cached) => cached,
+        None => {
+            let Ok(listed) = list_changed_files(root, source) else {
+                return;
+            };
+            diff_cache.store_changed_files(repo_path, target_key, &listed);
+            Arc::new(listed)
+        }
+    };
+    if all_files.len() < 2 {
+        return;
+    }
+
+    let uses_worktree = source.reads_worktree_after();
+    let mut stamp_input = String::with_capacity(all_files.len() * 64);
+    for raw in all_files.iter() {
+        let after_stamp = if uses_worktree {
+            worktree_file_stamp(root, raw)
+        } else {
+            raw.new_oid.clone().unwrap_or_default()
+        };
+        stamp_input.push_str(&raw.path);
+        stamp_input.push('\0');
+        if let Some(old) = &raw.old_path {
+            stamp_input.push_str(old);
+        }
+        stamp_input.push('\0');
+        stamp_input.push((raw.status as u8 + b'0') as char);
+        stamp_input.push('\0');
+        if let Some(old_oid) = &raw.old_oid {
+            stamp_input.push_str(old_oid);
+        }
+        stamp_input.push('\0');
+        stamp_input.push_str(&after_stamp);
+        stamp_input.push('\n');
+    }
+    let files_stamp = sha256_hex(stamp_input.as_bytes());
+    let key = CrossFileMoveKey {
+        repo_path: repo_path.to_string(),
+        target_key: target_key.to_string(),
+        ignore_whitespace,
+        byte_limit,
+        files_stamp,
+    };
+
+    let index = diff_cache.get_or_compute_cross_file_moves(key, || {
+        let eligible: Vec<RawChangedFile> = all_files
+            .iter()
+            .filter(|raw| !is_image_path(&raw.path))
+            .filter(|raw| {
+                uses_worktree || raw.old_oid.is_none() || raw.old_oid != raw.new_oid
+            })
+            .take(MAX_CROSS_FILE_MOVE_FILES)
+            .cloned()
+            .collect();
+        if eligible.len() < 2 {
+            return Default::default();
+        }
+        let sides = read_file_sides_batch_bounded(root, source, &eligible, byte_limit);
+        let mut loaded_texts: Vec<(&str, &str, &str)> = Vec::new();
+        let mut total_bytes = 0usize;
+        for (raw, (before, after)) in eligible.iter().zip(sides.iter()) {
+            let (FileSideData::Loaded(b_bytes), FileSideData::Loaded(a_bytes)) = (before, after)
+            else {
+                continue;
+            };
+            if b_bytes == a_bytes || is_binary_bytes(b_bytes) || is_binary_bytes(a_bytes) {
+                continue;
+            }
+            let (Ok(b_text), Ok(a_text)) = (std::str::from_utf8(b_bytes), std::str::from_utf8(a_bytes)) else {
+                continue;
+            };
+            if is_minified(&raw.path, b_text) || is_minified(&raw.path, a_text) {
+                continue;
+            }
+            let pair_bytes = b_text.len() + a_text.len();
+            if total_bytes + pair_bytes > MAX_CROSS_FILE_MOVE_TOTAL_BYTES {
+                continue;
+            }
+            total_bytes += pair_bytes;
+            loaded_texts.push((raw.path.as_str(), b_text, a_text));
+        }
+        if loaded_texts.len() < 2 {
+            return Default::default();
+        }
+        let inputs: Vec<CrossFileInput<'_>> = loaded_texts
+            .into_iter()
+            .map(|(path, before, after)| CrossFileInput {
+                path,
+                before,
+                after,
+            })
+            .collect();
+        detect_cross_file_moves(&inputs, ignore_whitespace)
+    });
+
+    apply_cross_file_moves(detail, &index);
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn load_file_diff(
@@ -1135,7 +1248,7 @@ async fn load_file_diff(
         let target_key = resolve_session_target_key(&root, &source);
         let session = storage.load_session(&repo_path, &target_key);
 
-        if force_full_view {
+        let (mut detail, use_snapshot) = if force_full_view {
             let (raw, git_before, after) =
                 read_single_diff_file(&diff_cache, &repo_path, &root, &source, &path)?;
             let after_hash = if after.len() > settings.large_file_byte_limit {
@@ -1154,7 +1267,7 @@ async fn load_file_diff(
                     since_last_review,
                 );
 
-            Ok(compute_file_diff(
+            let detail = compute_file_diff(
                 &diff_cache,
                 raw.status,
                 raw.old_path.as_deref(),
@@ -1170,7 +1283,8 @@ async fn load_file_diff(
                 use_snapshot,
                 settings.large_file_line_limit,
                 settings.large_file_byte_limit,
-            ))
+            );
+            (detail, use_snapshot)
         } else {
             let (raw, git_before, after) = read_single_diff_file_bounded(
                 &diff_cache,
@@ -1191,7 +1305,7 @@ async fn load_file_diff(
                     since_last_review,
                 );
 
-            Ok(compute_file_diff_from_sides(
+            let detail = compute_file_diff_from_sides(
                 &diff_cache,
                 raw.status,
                 raw.old_path.as_deref(),
@@ -1207,8 +1321,24 @@ async fn load_file_diff(
                 use_snapshot,
                 settings.large_file_line_limit,
                 settings.large_file_byte_limit,
-            ))
+            );
+            (detail, use_snapshot)
+        };
+
+        if !use_snapshot {
+            overlay_cross_file_moves(
+                &diff_cache,
+                &repo_path,
+                &root,
+                &source,
+                &target_key,
+                ignore_whitespace,
+                settings.large_file_byte_limit,
+                &mut detail,
+            );
         }
+
+        Ok(detail)
     })
     .await
     .map_err(|e| format!("Background task failed: {e}"))?
@@ -2141,8 +2271,8 @@ pub fn run() {
             sync_app_locale,
             open_repo,
             load_repo_context,
-            switch_branch,
             load_commits,
+            load_range_commits,
             load_refs,
             load_diff_entries,
             load_file_diff,

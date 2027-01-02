@@ -24,12 +24,21 @@ function mountHeader(options: {
   repoContext: RepoContext | null;
   compareSource?: CompareSource;
   commits?: CommitEntry[];
+  rangeCommits?: CommitEntry[];
+  isLoadingRangeCommits?: boolean;
+  rangeOrigin?: {
+    base: string;
+    head: string;
+    mergeBase?: boolean;
+    commits: CommitEntry[];
+  } | null;
   refs?: GitRefEntry[];
   loadingLabel?: string | null;
   defaultRangeMergeBase?: boolean;
   onOpenRepo?: (path: string) => void;
-  onSwitchBranch?: (payload: { branch: string; isRemote: boolean }) => void;
   onChangeSource?: (source: CompareSource) => void;
+  onSelectRangeCommit?: (sha: string) => void;
+  onReturnToRange?: () => void;
   onUpdateRangeMergeBasePreference?: (enabled: boolean) => void;
   onOpenSettings?: () => void;
   onToggleLeftPanel?: () => void;
@@ -43,6 +52,9 @@ function mountHeader(options: {
         repoContext: options.repoContext,
         compareSource: options.compareSource ?? { kind: "uncommitted" },
         commits: options.commits ?? [],
+        rangeCommits: options.rangeCommits,
+        isLoadingRangeCommits: options.isLoadingRangeCommits,
+        rangeOrigin: options.rangeOrigin,
         refs: options.refs ?? [],
         isLoading: false,
         loadingLabel: options.loadingLabel ?? null,
@@ -50,8 +62,9 @@ function mountHeader(options: {
         rightPanelOpen: false,
         defaultRangeMergeBase: options.defaultRangeMergeBase,
         onOpenRepo: options.onOpenRepo,
-        onSwitchBranch: options.onSwitchBranch,
         onChangeSource: options.onChangeSource,
+        onSelectRangeCommit: options.onSelectRangeCommit,
+        onReturnToRange: options.onReturnToRange,
         onUpdateRangeMergeBasePreference:
           options.onUpdateRangeMergeBasePreference,
         onOpenSettings: options.onOpenSettings,
@@ -134,9 +147,8 @@ describe("AppHeader", () => {
     }
   });
 
-  it("searches projects, worktrees and branches independently", async () => {
+  it("searches projects and worktrees independently and renders current branch as read-only badge", async () => {
     const onOpenRepo = vi.fn();
-    const onSwitchBranch = vi.fn();
     const multi = mountHeader({
       repoContext: {
         ...SAMPLE_REPO,
@@ -155,7 +167,6 @@ describe("AppHeader", () => {
         { name: "v1.0.0", kind: "tag", sha: "e" },
       ],
       onOpenRepo,
-      onSwitchBranch,
     });
     try {
       const open = async (label: string) => {
@@ -171,46 +182,33 @@ describe("AppHeader", () => {
       expect(rows()[0].textContent).toContain("Основное дерево");
       rows()[1].click();
       expect(onOpenRepo).toHaveBeenCalledWith("/tmp/demo-feature");
-      onOpenRepo.mockClear();
 
-      await open("Ветка");
-      expect(rows()).toHaveLength(4);
-      expect(rows()[1].textContent).toContain("feature (дерево: demo-feature)");
-      rows()[0].click();
-      expect(onOpenRepo).not.toHaveBeenCalled();
-      expect(onSwitchBranch).not.toHaveBeenCalled();
-      await open("Ветка");
-      rows()[1].click();
-      expect(onOpenRepo).toHaveBeenCalledWith("/tmp/demo-feature");
-      expect(onSwitchBranch).not.toHaveBeenCalled();
-
-      await open("Ветка");
-      rows()[2].click();
-      expect(onSwitchBranch).toHaveBeenCalledWith({ branch: "fix/local", isRemote: false });
-      await open("Ветка");
-      const input = multi.container.querySelector("input")!;
-      input.value = "REMOTE";
-      input.dispatchEvent(new Event("input"));
-      await nextTick();
-      expect(rows()).toHaveLength(1);
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
-      expect(onSwitchBranch).toHaveBeenCalledWith({ branch: "origin/remote-only", isRemote: true });
+      expect(
+        multi.container.querySelector('button[aria-label="Ветка"]'),
+      ).toBeNull();
+      const branchBadge = multi.container.querySelector<HTMLElement>(".branch-badge");
+      expect(branchBadge).not.toBeNull();
+      expect(branchBadge?.getAttribute("aria-label")).toBeNull();
+      expect(branchBadge?.getAttribute("title")).toBe("Ветка: main");
+      expect(branchBadge?.textContent?.trim()).toBe("main");
     } finally {
       multi.unmount();
     }
   });
 
-  it("shows detached HEAD and disables all pickers during loading", () => {
+  it("shows detached HEAD in read-only badge and disables pickers during loading", () => {
     const detached = mountHeader({
       repoContext: { ...SAMPLE_REPO, currentBranch: "abcdef1" },
       refs: [{ name: "main", kind: "branch", sha: "a" }],
-      loadingLabel: "Переключение на main…",
+      loadingLabel: "Сканирование изменений…",
     });
     try {
       const buttons = detached.container.querySelectorAll<HTMLButtonElement>(".trigger");
-      expect(buttons).toHaveLength(2);
-      expect(buttons[1].textContent).toContain("abcdef1");
-      expect(Array.from(buttons).every(button => button.disabled)).toBe(true);
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0].disabled).toBe(true);
+      expect(
+        detached.container.querySelector(".branch-badge")?.textContent?.trim(),
+      ).toBe("abcdef1");
     } finally {
       detached.unmount();
     }
@@ -646,6 +644,145 @@ describe("AppHeader", () => {
       document.removeEventListener("mousedown", simulateTauriDrag);
       view.unmount();
       tabBar.remove();
+    }
+  });
+
+  it("renders range commits picker in range mode and navigates within range origin in commit mode", async () => {
+    const rangeCommits: CommitEntry[] = [
+      {
+        sha: "r222222",
+        shortSha: "r222222",
+        summary: "second range commit",
+        body: "Range commit body",
+        author: "Alice",
+        relativeDate: "2m",
+        timestamp: 200,
+        parents: ["r111111"],
+      },
+      {
+        sha: "r111111",
+        shortSha: "r111111",
+        summary: "first range commit",
+        body: "",
+        author: "Bob",
+        relativeDate: "5m",
+        timestamp: 100,
+        parents: ["base000"],
+      },
+    ];
+
+    const loadingView = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "range", base: "main", head: "HEAD" },
+      rangeCommits: [],
+      isLoadingRangeCommits: true,
+    });
+    try {
+      const trigger = loadingView.container.querySelector<HTMLButtonElement>(
+        '.range-commits-picker button[aria-label="Коммиты в диапазоне"]',
+      )!;
+      expect(trigger.disabled).toBe(true);
+      expect(trigger.textContent).toContain("Коммиты…");
+    } finally {
+      loadingView.unmount();
+    }
+
+    const onSelectRangeCommit = vi.fn();
+    const rangeView = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "range", base: "main", head: "HEAD", mergeBase: true },
+      rangeCommits,
+      isLoadingRangeCommits: false,
+      onSelectRangeCommit,
+    });
+    try {
+      const trigger = rangeView.container.querySelector<HTMLButtonElement>(
+        '.range-commits-picker button[aria-label="Коммиты в диапазоне"]',
+      )!;
+      expect(trigger.disabled).toBe(false);
+      expect(trigger.textContent).toContain("2 коммита");
+
+      trigger.click();
+      await nextTick();
+      const rows = Array.from(
+        rangeView.container.querySelectorAll<HTMLButtonElement>(".range-commits-picker .row"),
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain("r222222 · second range commit");
+      rows[0].click();
+      expect(onSelectRangeCommit).toHaveBeenCalledWith("r222222");
+    } finally {
+      rangeView.unmount();
+    }
+
+    const onChangeSource = vi.fn();
+    const onReturnToRange = vi.fn();
+    const onStepRangeCommit = vi.fn();
+    const commitView = mountHeader({
+      repoContext: SAMPLE_REPO,
+      compareSource: { kind: "commit", sha: "r222222" },
+      commits: [
+        {
+          sha: "other99",
+          shortSha: "other99",
+          summary: "unrelated commit",
+          body: "",
+          author: "Carol",
+          relativeDate: "1d",
+          timestamp: 50,
+          parents: [],
+        },
+      ],
+      rangeOrigin: {
+        base: "main",
+        head: "HEAD",
+        mergeBase: true,
+        commits: rangeCommits,
+      },
+      onChangeSource,
+      onSelectRangeCommit: onStepRangeCommit,
+      onReturnToRange,
+    });
+    try {
+      const backBtn = commitView.container.querySelector<HTMLButtonElement>(
+        ".range-back-btn",
+      )!;
+      expect(backBtn).not.toBeNull();
+      expect(backBtn.textContent).toContain("К main...HEAD");
+      expect(commitView.container.querySelector(".commit-body-text")?.textContent).toBe(
+        "Range commit body",
+      );
+
+      backBtn.click();
+      expect(onReturnToRange).toHaveBeenCalledTimes(1);
+
+      // Stepping to previous commit in range emits selectRangeCommit, not changeSource
+      const prevBtn = commitView.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Предыдущий коммит"]',
+      )!;
+      const nextBtn = commitView.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Следующий коммит"]',
+      )!;
+      expect(nextBtn.disabled).toBe(true);
+      expect(prevBtn.disabled).toBe(false);
+      prevBtn.click();
+      expect(onStepRangeCommit).toHaveBeenCalledWith("r111111");
+      expect(onChangeSource).not.toHaveBeenCalled();
+
+      // Selecting from commit picker also emits selectRangeCommit
+      commitView.container
+        .querySelector<HTMLButtonElement>('.commit-select button[aria-label="Выбрать коммит"]')!
+        .click();
+      await nextTick();
+      const rows = Array.from(
+        commitView.container.querySelectorAll<HTMLButtonElement>(".commit-select .row"),
+      );
+      expect(rows).toHaveLength(2);
+      rows[1].click();
+      expect(onStepRangeCommit).toHaveBeenLastCalledWith("r111111");
+      expect(onChangeSource).not.toHaveBeenCalled();
+    } finally {
+      commitView.unmount();
     }
   });
 });

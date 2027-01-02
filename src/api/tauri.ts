@@ -63,14 +63,6 @@ export async function loadRepoContext(repoPath: string): Promise<RepoContext> {
   return invoke<RepoContext>("load_repo_context", { repoPath });
 }
 
-export async function switchBranch(
-  repoPath: string,
-  branch: string,
-  isRemote: boolean,
-): Promise<RepoContext> {
-  return invoke<RepoContext>("switch_branch", { repoPath, branch, isRemote });
-}
-
 export async function pickRepoDirectory(): Promise<string | null> {
   const selected = await openDialog({
     directory: true,
@@ -97,6 +89,22 @@ export async function loadCommits(
   offset = 0,
 ): Promise<CommitEntry[]> {
   return invoke<CommitEntry[]>("load_commits", { repoPath, limit, offset });
+}
+
+export async function loadRangeCommits(
+  repoPath: string,
+  base: string,
+  head: string,
+  mergeBase = false,
+  limit = 200,
+): Promise<CommitEntry[]> {
+  return invoke<CommitEntry[]>("load_range_commits", {
+    repoPath,
+    base,
+    head,
+    mergeBase,
+    limit,
+  });
 }
 
 export async function loadRefs(repoPath: string): Promise<GitRefEntry[]> {

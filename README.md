@@ -29,11 +29,11 @@ Built with **Tauri 2** (Rust + Vue 3 + TypeScript). Code and review sessions sta
 - **Git comparison sources and multi-project tabs:**
   - `Uncommitted` — uncommitted working tree changes (staged, unstaged, and untracked).
   - `Commit` — inspect individual commits from local history.
-  - `Compare` — compare two refs (`base..head`: branches, tags, commits).
+  - `Compare` — compare two refs (`base..head` or `base...head` from merge-base: branches, tags, commits) and browse the commits in that range.
   - Work with multiple repositories side by side in tabs inside one window (`⌘T`, `⌘W`, `⌘1–⌘9`); launching `lgtmaybe` from the CLI or an agent while the app is open adds or updates a background tab with an update indicator without interrupting your active review.
   - Switch between recent repositories and `git worktree`, with automatic diff refresh when files change (live reload).
 - **Structural and line-based diffs:**
-  - Built-in Tree-sitter AST engine [`omnidiff`](https://crates.io/crates/omnidiff): fine-grained highlighting of changed syntax nodes and markers for moved blocks within a file.
+  - Built-in Tree-sitter AST engine [`omnidiff`](https://crates.io/crates/omnidiff): fine-grained highlighting of changed syntax nodes and jumpable markers for moved functions and blocks within and across files.
   - Line-based mode with word-level highlighting and automatic fallback for unsupported languages.
   - `Unified` and `Split` view modes, word wrap, expandable hidden context, and syntax highlighting (Shiki).
   - Noise filters: hide whitespace/formatting and collapse import blocks.

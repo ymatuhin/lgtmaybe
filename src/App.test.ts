@@ -19,8 +19,8 @@ const apiMocks = vi.hoisted(() => ({
   pruneRecentRepos: vi.fn(),
   openRepo: vi.fn(),
   loadRepoContext: vi.fn(),
-  switchBranch: vi.fn(),
   loadCommits: vi.fn(),
+  loadRangeCommits: vi.fn(),
   loadRefs: vi.fn(),
   loadDiffEntries: vi.fn(),
   loadFileDiff: vi.fn(),
@@ -55,8 +55,8 @@ vi.mock("./api/tauri", async (importOriginal) => {
     pruneRecentRepos: apiMocks.pruneRecentRepos,
     openRepo: apiMocks.openRepo,
     loadRepoContext: apiMocks.loadRepoContext,
-    switchBranch: apiMocks.switchBranch,
     loadCommits: apiMocks.loadCommits,
+    loadRangeCommits: apiMocks.loadRangeCommits,
     loadRefs: apiMocks.loadRefs,
     loadDiffEntries: apiMocks.loadDiffEntries,
     loadFileDiff: apiMocks.loadFileDiff,
@@ -214,6 +214,7 @@ function setupDefaultApiMocks() {
   });
   apiMocks.loadRepoContext.mockResolvedValue(makeRepoContext());
   apiMocks.loadCommits.mockResolvedValue([]);
+  apiMocks.loadRangeCommits.mockResolvedValue([]);
   apiMocks.loadRefs.mockResolvedValue([]);
   apiMocks.loadDiffEntries.mockResolvedValue(makeDiffResponse([]));
   apiMocks.loadFileDiff.mockImplementation(
@@ -1967,6 +1968,63 @@ describe("App semantic tab scroll restoration", () => {
             ".file-summary-strip",
           ),
         ).toBeNull();
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it("jumps to target file and expands it when CodeDiffView emits jumpToMoveTarget", async () => {
+    apiMocks.loadFileDiff.mockImplementation(
+      async (params: { path: string }) => makeFileDiff(params.path),
+    );
+
+    const { container, unmount } = await mountAppWithFiles([
+      makeEntry("src/a.ts", "unreviewed"),
+      makeEntry("src/b.ts", "reviewed"),
+    ]);
+
+    try {
+      expect(activeFilePath(container)).toBe("src/a.ts");
+      expect(
+        sectionFor(container, "src/b.ts")?.classList.contains("is-collapsed-file"),
+      ).toBe(true);
+
+      // Load src/a.ts so CodeDiffView mounts
+      sectionFor(container, "src/a.ts")
+        ?.querySelector<HTMLButtonElement>(".diff-file-placeholder button")
+        ?.click();
+      await vi.waitFor(() => {
+        expect(
+          sectionFor(container, "src/a.ts")?.querySelector(
+            ".code-diff-container",
+          ),
+        ).not.toBeNull();
+      });
+
+      const codeDiffEl = sectionFor(container, "src/a.ts")!.querySelector(
+        ".code-diff-container",
+      ) as HTMLElement & {
+        __vueParentComponent?: {
+          emit: (event: string, ...args: unknown[]) => void;
+        };
+      };
+      expect(codeDiffEl.__vueParentComponent).toBeDefined();
+
+      codeDiffEl.__vueParentComponent!.emit("jumpToMoveTarget", {
+        path: "src/b.ts",
+        line: 4,
+        side: "after",
+      });
+
+      await vi.waitFor(() => {
+        expect(activeFilePath(container)).toBe("src/b.ts");
+        expect(
+          sectionFor(container, "src/b.ts")?.classList.contains("is-collapsed-file"),
+        ).toBe(false);
+        expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+          expect.objectContaining({ path: "src/b.ts" }),
+        );
       });
     } finally {
       unmount();

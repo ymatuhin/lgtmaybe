@@ -18,8 +18,8 @@ const apiMocks = vi.hoisted(() => ({
   saveSettings: vi.fn(),
   openRepo: vi.fn(),
   loadRepoContext: vi.fn(),
-  switchBranch: vi.fn(),
   loadCommits: vi.fn(),
+  loadRangeCommits: vi.fn(),
   loadRefs: vi.fn(),
   loadDiffEntries: vi.fn(),
   loadFileDiff: vi.fn(),
@@ -40,8 +40,8 @@ vi.mock("../api/tauri", async (importOriginal) => {
     saveSettings: apiMocks.saveSettings,
     openRepo: apiMocks.openRepo,
     loadRepoContext: apiMocks.loadRepoContext,
-    switchBranch: apiMocks.switchBranch,
     loadCommits: apiMocks.loadCommits,
+    loadRangeCommits: apiMocks.loadRangeCommits,
     loadRefs: apiMocks.loadRefs,
     loadDiffEntries: apiMocks.loadDiffEntries,
     loadFileDiff: apiMocks.loadFileDiff,
@@ -139,6 +139,7 @@ function setupWorkspaceTestEnv() {
     })),
   });
   apiMocks.loadCommits.mockResolvedValue([]);
+  apiMocks.loadRangeCommits.mockResolvedValue([]);
   apiMocks.loadRefs.mockResolvedValue([]);
   apiMocks.listenRepoChanged.mockResolvedValue(() => {});
   apiMocks.listenDiffSummariesEnriched.mockResolvedValue(() => {});
@@ -824,161 +825,6 @@ describe("useReviewWorkspace repo context and settings", () => {
     expect(document.documentElement.style.getPropertyValue("--ui-zoom")).toBe(
       "0.75",
     );
-
-    ws.dispose();
-  });
-
-  it("switches branches via IPC, reloads metadata/diff, blocks concurrent switches, and keeps state intact on error", async () => {
-    let repoChangedHandler!: (payload: {
-      repoPath: string;
-      gitChanged: boolean;
-    }) => void;
-    apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
-      repoChangedHandler = handler;
-      return () => {};
-    });
-
-    const initialCtx = makeRepoContext("/repos/demo");
-    const switchedCtx: RepoContext = {
-      ...initialCtx,
-      currentBranch: "feat/new",
-      headSha: "sha-new",
-    };
-    const trackedCtx: RepoContext = {
-      ...initialCtx,
-      currentBranch: "remote-only",
-      headSha: "sha-remote",
-    };
-
-    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(initialCtx));
-    apiMocks.loadDiffEntries.mockResolvedValue(
-      makeDiffResponse("h", "uncommitted", [makeEntry("a.ts")]),
-    );
-    apiMocks.loadCommits.mockResolvedValue([
-      {
-        sha: "c111111",
-        shortSha: "c111111",
-        summary: "init",
-        author: "Dev",
-        relativeDate: "1m ago",
-        timestamp: 1,
-        parents: [],
-      },
-    ]);
-    apiMocks.loadRefs.mockResolvedValue([
-      { name: "main", kind: "branch", sha: "head123" },
-      { name: "feat/new", kind: "branch", sha: "sha-new" },
-      { name: "origin/remote-only", kind: "remote", sha: "sha-remote" },
-    ]);
-
-    const ws = useReviewWorkspace();
-    await ws.init();
-    await ws.openRepo("/repos/demo");
-
-    // Selecting current local branch is a no-op
-    await ws.switchBranch("main", false);
-    expect(apiMocks.switchBranch).not.toHaveBeenCalled();
-
-    // Failed switch keeps repoContext and entries intact and notifies user
-    apiMocks.switchBranch.mockRejectedValueOnce(
-      "error: Your local changes to the following files would be overwritten",
-    );
-    await ws.switchBranch("feat/new", false);
-    expect(apiMocks.switchBranch).toHaveBeenCalledWith(
-      "/repos/demo",
-      "feat/new",
-      false,
-    );
-    expect(ws.repoContext.value?.currentBranch).toBe("main");
-    expect(ws.entries.value.map((e) => e.path)).toEqual(["a.ts"]);
-    expect(ws.statusMessage.value).toContain("Failed to switch branch");
-    expect(ws.loadingContextLabel.value).toBeNull();
-    expect(ws.isLoadingEntries.value).toBe(false);
-
-    // Switching from a commit compare source resets to uncommitted, reloads entries/commits/refs,
-    // ignores concurrent switchBranch calls and watcher events, and ignores stale focus refs
-    await ws.setCompareSource({ kind: "commit", sha: "c111111" });
-    let resolveSwitch!: (ctx: RepoContext) => void;
-    apiMocks.switchBranch.mockImplementationOnce(
-      () =>
-        new Promise<RepoContext>((resolve) => {
-          resolveSwitch = resolve;
-        }),
-    );
-    let resolveStaleFocusRefs!: (
-      refs: { name: string; kind: "branch"; sha: string }[],
-    ) => void;
-    apiMocks.loadRefs
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveStaleFocusRefs = resolve;
-          }),
-      )
-      .mockResolvedValueOnce([
-        { name: "main", kind: "branch", sha: "head123" },
-        { name: "feat/new", kind: "branch", sha: "sha-new" },
-      ]);
-    apiMocks.loadCommits.mockResolvedValueOnce([
-      {
-        sha: "c222222",
-        shortSha: "c222222",
-        summary: "feat commit",
-        author: "Dev",
-        relativeDate: "now",
-        timestamp: 2,
-        parents: ["c111111"],
-      },
-    ]);
-    apiMocks.loadDiffEntries.mockResolvedValueOnce(
-      makeDiffResponse("h", "uncommitted", [makeEntry("feat.ts")]),
-    );
-
-    const pendingSwitch = ws.switchBranch("feat/new", false);
-    // Concurrent switch and watcher event during active switch are ignored
-    await ws.switchBranch("other", false);
-    expect(apiMocks.switchBranch).toHaveBeenCalledTimes(2);
-    repoChangedHandler({ repoPath: "/repos/demo", gitChanged: true });
-    window.dispatchEvent(new Event("focus"));
-
-    resolveSwitch(switchedCtx);
-    await pendingSwitch;
-
-    // Stale focus loadRefs resolving late does not overwrite new refs
-    resolveStaleFocusRefs([{ name: "stale-only", kind: "branch", sha: "old" }]);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(ws.repoContext.value?.currentBranch).toBe("feat/new");
-    expect(ws.compareSource.value).toEqual({ kind: "uncommitted" });
-    expect(ws.entries.value.map((e) => e.path)).toEqual(["feat.ts"]);
-    expect(ws.commits.value.map((c) => c.sha)).toEqual(["c222222"]);
-    expect(ws.refs.value.map((r) => r.name)).toEqual(["main", "feat/new"]);
-
-    // Switching while in range mode preserves range compare source and supports remote branches
-    await ws.setCompareSource({ kind: "range", base: "main", head: "HEAD" });
-    apiMocks.switchBranch.mockResolvedValueOnce(trackedCtx);
-    apiMocks.loadRefs.mockResolvedValueOnce([
-      { name: "main", kind: "branch", sha: "head123" },
-      { name: "remote-only", kind: "branch", sha: "sha-remote" },
-    ]);
-    apiMocks.loadDiffEntries.mockResolvedValueOnce(
-      makeDiffResponse("h", "range:main..HEAD", [makeEntry("remote.ts")]),
-    );
-    await ws.switchBranch("origin/remote-only", true);
-    expect(apiMocks.switchBranch).toHaveBeenLastCalledWith(
-      "/repos/demo",
-      "origin/remote-only",
-      true,
-    );
-    expect(ws.repoContext.value?.currentBranch).toBe("remote-only");
-    expect(ws.compareSource.value).toEqual({
-      kind: "range",
-      base: "main",
-      head: "HEAD",
-    });
-    expect(ws.entries.value.map((e) => e.path)).toEqual(["remote.ts"]);
-    expect(ws.refs.value.map((r) => r.name)).toEqual(["main", "remote-only"]);
 
     ws.dispose();
   });
@@ -1948,6 +1794,169 @@ describe("useReviewWorkspace HEAD-scoped sessions and background auto-accept enr
     expect(apiMocks.saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ rangeMergeBase: true }),
     );
+
+    ws.dispose();
+  });
+
+  it("loads range commits, opens commits preserving rangeOrigin, returns to range, and refreshes on gitChanged", async () => {
+    vi.useFakeTimers();
+    try {
+      let repoChangedHandler!: (payload: {
+        repoPath: string;
+        gitChanged: boolean;
+      }) => void;
+      apiMocks.listenRepoChanged.mockImplementationOnce(async (handler) => {
+        repoChangedHandler = handler;
+        return () => {};
+      });
+
+      const repo = makeRepoContext("/repos/range-demo");
+      apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repo));
+      apiMocks.loadDiffEntries.mockResolvedValue(
+        makeDiffResponse("r1", "uncommitted", [makeEntry("a.ts")]),
+      );
+
+      const rangeList = [
+        {
+          sha: "c2",
+          shortSha: "c2",
+          summary: "second",
+          author: "Dev",
+          relativeDate: "1m",
+          timestamp: 20,
+          parents: ["c1"],
+        },
+        {
+          sha: "c1",
+          shortSha: "c1",
+          summary: "first",
+          author: "Dev",
+          relativeDate: "2m",
+          timestamp: 10,
+          parents: ["base"],
+        },
+      ];
+      apiMocks.loadRangeCommits.mockResolvedValueOnce(rangeList);
+
+      const ws = useReviewWorkspace();
+      await ws.init();
+      await ws.openRepo(repo.rootPath);
+
+      await ws.setCompareSource({
+        kind: "range",
+        base: "main",
+        head: "feat",
+        mergeBase: true,
+      });
+      expect(apiMocks.loadRangeCommits).toHaveBeenCalledWith(
+        repo.rootPath,
+        "main",
+        "feat",
+        true,
+      );
+      expect(ws.rangeCommits.value).toEqual(rangeList);
+      expect(ws.isLoadingRangeCommits.value).toBe(false);
+      expect(ws.rangeOrigin.value).toBeNull();
+
+      // Opening a commit from range captures rangeOrigin
+      await ws.openRangeCommit("c2");
+      expect(ws.compareSource.value).toEqual({ kind: "commit", sha: "c2" });
+      expect(ws.rangeOrigin.value).toEqual({
+        base: "main",
+        head: "feat",
+        mergeBase: true,
+        commits: rangeList,
+      });
+      expect(ws.rangeCommits.value).toEqual([]);
+
+      // Stepping to another range commit keeps rangeOrigin intact
+      await ws.openRangeCommit("c1");
+      expect(ws.compareSource.value).toEqual({ kind: "commit", sha: "c1" });
+      expect(ws.rangeOrigin.value?.commits).toEqual(rangeList);
+
+      // Returning to range restores source and reloads range commits
+      const refreshedList = [...rangeList];
+      apiMocks.loadRangeCommits.mockResolvedValueOnce(refreshedList);
+      await ws.returnToRange();
+      expect(ws.compareSource.value).toEqual({
+        kind: "range",
+        base: "main",
+        head: "feat",
+        mergeBase: true,
+      });
+      expect(ws.rangeOrigin.value).toBeNull();
+      expect(ws.rangeCommits.value).toEqual(refreshedList);
+
+      // Watcher gitChanged refreshes rangeCommits while in range mode
+      const updatedRangeList = [
+        {
+          sha: "c3",
+          shortSha: "c3",
+          summary: "third",
+          author: "Dev",
+          relativeDate: "now",
+          timestamp: 30,
+          parents: ["c2"],
+        },
+        ...rangeList,
+      ];
+      apiMocks.loadRangeCommits.mockResolvedValueOnce(updatedRangeList);
+      repoChangedHandler({ repoPath: repo.rootPath, gitChanged: true });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(ws.rangeCommits.value).toEqual(updatedRangeList);
+
+      // Switching to uncommitted clears rangeCommits and rangeOrigin
+      await ws.openRangeCommit("c3");
+      expect(ws.rangeOrigin.value).not.toBeNull();
+      await ws.setCompareSource({ kind: "uncommitted" });
+      expect(ws.rangeOrigin.value).toBeNull();
+      expect(ws.rangeCommits.value).toEqual([]);
+
+      ws.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes loaded visible code diffs and evicts offscreen ones when another file in the diff set changes", async () => {
+    const repo = makeRepoContext("/repos/moves");
+    const entryA = makeEntry("src/a.ts");
+    const entryB = makeEntry("src/b.ts");
+    const entryC = makeEntry("src/c.ts");
+
+    apiMocks.openRepo.mockResolvedValueOnce(makeOpenRepoResponse(repo));
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("r1", "uncommitted", [entryA, entryC]),
+    );
+
+    const ws = useReviewWorkspace();
+    await ws.init();
+    await ws.openRepo(repo.rootPath);
+
+    ws.selectedFilePath.value = "src/a.ts";
+    ws.setPathVisible("src/a.ts", true);
+    ws.ensureFileLoaded("src/a.ts", { priority: "high" });
+    ws.ensureFileLoaded("src/c.ts", { forceReload: true, priority: "normal" });
+    await vi.waitFor(() => {
+      expect(ws.fileDiffsByPath.value["src/a.ts"]).toBeDefined();
+      expect(ws.fileDiffsByPath.value["src/c.ts"]).toBeDefined();
+    });
+
+    apiMocks.loadFileDiff.mockClear();
+
+    // A new file src/b.ts appears while src/a.ts and src/c.ts are unchanged ->
+    // visible src/a.ts reloads for updated cross-file moves, offscreen src/c.ts is evicted
+    apiMocks.loadDiffEntries.mockResolvedValueOnce(
+      makeDiffResponse("r1", "uncommitted", [entryA, entryB, entryC]),
+    );
+    await ws.refreshRepo();
+
+    await vi.waitFor(() => {
+      expect(apiMocks.loadFileDiff).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/a.ts" }),
+      );
+    });
+    expect(ws.fileDiffsByPath.value["src/c.ts"]).toBeUndefined();
 
     ws.dispose();
   });

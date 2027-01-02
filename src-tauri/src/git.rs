@@ -343,37 +343,10 @@ pub fn list_worktrees(repo_root: &Path) -> Result<Vec<WorktreeInfo>, String> {
     Ok(result)
 }
 
-pub fn switch_branch(repo_root: &Path, branch: &str, is_remote: bool) -> Result<(), String> {
-    let trimmed = branch.trim();
-    validate_git_ref(trimmed)?;
-    if is_remote {
-        let remote_ref = format!(
-            "refs/remotes/{}",
-            trimmed.strip_prefix("refs/remotes/").unwrap_or(trimmed)
-        );
-        run_git(repo_root, &["switch", "--track", &remote_ref])?;
-    } else {
-        run_git(repo_root, &["switch", "--no-guess", trimmed])?;
-    }
-    Ok(())
-}
+const COMMIT_LOG_FORMAT: &str =
+    "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%ct%x1f%P%x1f%b%x1e";
 
-pub fn list_commits(repo_root: &Path, limit: usize, offset: usize) -> Result<Vec<CommitEntry>, String> {
-    if !has_head_commit(repo_root) {
-        return Ok(Vec::new());
-    }
-    let limit_arg = format!("-n{limit}");
-    let skip_arg = format!("--skip={offset}");
-    let raw = run_git_text(
-        repo_root,
-        &[
-            "log",
-            &limit_arg,
-            &skip_arg,
-            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%ct%x1f%P%x1f%b%x1e",
-        ],
-    )?;
-
+fn parse_commit_log(raw: &str) -> Vec<CommitEntry> {
     let mut commits = Vec::new();
     for record in raw.split('\x1e') {
         let trimmed = record.trim();
@@ -403,7 +376,41 @@ pub fn list_commits(repo_root: &Path, limit: usize, offset: usize) -> Result<Vec
             parents,
         });
     }
-    Ok(commits)
+    commits
+}
+
+pub fn list_commits(repo_root: &Path, limit: usize, offset: usize) -> Result<Vec<CommitEntry>, String> {
+    if !has_head_commit(repo_root) {
+        return Ok(Vec::new());
+    }
+    let limit_arg = format!("-n{limit}");
+    let skip_arg = format!("--skip={offset}");
+    let raw = run_git_text(
+        repo_root,
+        &["log", &limit_arg, &skip_arg, COMMIT_LOG_FORMAT],
+    )?;
+
+    Ok(parse_commit_log(&raw))
+}
+
+pub fn list_range_commits(
+    repo_root: &Path,
+    base: &str,
+    head: &str,
+    merge_base: bool,
+    limit: usize,
+) -> Result<Vec<CommitEntry>, String> {
+    validate_git_ref(base)?;
+    validate_git_ref(head)?;
+    let effective_base = resolve_range_base(repo_root, base, head, merge_base)?;
+    let range_spec = format!("{effective_base}..{head}");
+    let limit_arg = format!("-n{limit}");
+    let raw = run_git_text(
+        repo_root,
+        &["log", &limit_arg, COMMIT_LOG_FORMAT, &range_spec, "--"],
+    )?;
+
+    Ok(parse_commit_log(&raw))
 }
 
 pub fn list_refs(repo_root: &Path) -> Result<Vec<GitRefEntry>, String> {
@@ -1715,67 +1722,6 @@ mod tests {
     }
 
     #[test]
-    fn switches_local_and_remote_branches_and_rejects_conflicts() {
-        let remote_dir = TempDir::new().unwrap();
-        git_cmd(remote_dir.path(), &["init", "--bare", "-b", "main"]);
-
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path();
-        git_cmd(root, &["init", "-b", "main"]);
-        std::fs::write(root.join("file.txt"), "base\n").unwrap();
-        git_cmd(root, &["add", "."]);
-        git_cmd(root, &["commit", "-m", "initial"]);
-
-        git_cmd(root, &["checkout", "-b", "feature/local"]);
-        std::fs::write(root.join("file.txt"), "feature\n").unwrap();
-        git_cmd(root, &["add", "."]);
-        git_cmd(root, &["commit", "-m", "feature commit"]);
-
-        let remote_url = remote_dir.path().to_string_lossy().to_string();
-        git_cmd(root, &["remote", "add", "origin", &remote_url]);
-        git_cmd(root, &["push", "origin", "main", "feature/local:refs/heads/remote-only"]);
-        git_cmd(root, &["fetch", "origin"]);
-
-        switch_branch(root, "main", false).unwrap();
-        assert_eq!(get_repo_context(root, &[]).unwrap().current_branch, "main");
-
-        // Dirty file conflicting with feature/local should fail cleanly without changing branch
-        std::fs::write(root.join("file.txt"), "dirty local edit\n").unwrap();
-        let err = switch_branch(root, "feature/local", false).unwrap_err();
-        assert!(!err.is_empty());
-        assert_eq!(get_repo_context(root, &[]).unwrap().current_branch, "main");
-        std::fs::write(root.join("file.txt"), "base\n").unwrap();
-
-        // Local switch uses --no-guess and refuses remote-only branches
-        assert!(switch_branch(root, "remote-only", false).is_err());
-
-        // Branch and tag with identical name keep clean branch name in list_refs and can be switched
-        git_cmd(root, &["branch", "release"]);
-        git_cmd(root, &["tag", "release"]);
-        let refs = list_refs(root).unwrap();
-        assert!(refs.iter().any(|r| r.name == "release" && r.kind == GitRefKind::Branch));
-        assert!(refs.iter().any(|r| r.name == "release" && r.kind == GitRefKind::Tag));
-        switch_branch(root, "release", false).unwrap();
-        assert_eq!(get_repo_context(root, &[]).unwrap().current_branch, "release");
-
-        // Remote branch creates local tracking branch (also accepts refs/remotes/ prefix)
-        switch_branch(root, "refs/remotes/origin/remote-only", true).unwrap();
-        assert_eq!(
-            get_repo_context(root, &[]).unwrap().current_branch,
-            "remote-only"
-        );
-        let upstream = run_git_text(
-            root,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-        )
-        .unwrap();
-        assert_eq!(upstream.trim(), "origin/remote-only");
-
-        // Rejects option-like branch names
-        assert!(switch_branch(root, "--detach", false).is_err());
-    }
-
-    #[test]
     fn resolves_worktree_git_dirs_and_lists_worktrees() {
         let tmp = TempDir::new().unwrap();
         let main_root = tmp.path().join("main-repo");
@@ -2324,5 +2270,54 @@ mod tests {
         assert_eq!(orphan_wt.len(), 1);
         assert_eq!(orphan_wt[0].path, "HEAD");
         assert_eq!(orphan_wt[0].status, FileStatus::Untracked);
+    }
+
+    #[test]
+    fn lists_range_commits_for_diverged_reversed_equal_and_invalid_refs() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_cmd(root, &["init", "-b", "main"]);
+
+        std::fs::write(root.join("shared.txt"), "base\n").unwrap();
+        git_cmd(root, &["add", "."]);
+        git_cmd(root, &["commit", "-m", "base commit"]);
+
+        // Branch off feature and add two commits
+        git_cmd(root, &["checkout", "-b", "feature"]);
+        std::fs::write(root.join("feat1.txt"), "1\n").unwrap();
+        git_cmd(root, &["add", "."]);
+        git_cmd(root, &["commit", "-m", "feature commit 1"]);
+
+        std::fs::write(root.join("feat2.txt"), "2\n").unwrap();
+        git_cmd(root, &["add", "."]);
+        git_cmd(root, &["commit", "-m", "feature commit 2"]);
+
+        // Advance main after divergence
+        git_cmd(root, &["checkout", "main"]);
+        std::fs::write(root.join("main1.txt"), "m1\n").unwrap();
+        git_cmd(root, &["add", "."]);
+        git_cmd(root, &["commit", "-m", "main commit 1"]);
+
+        // Diverged main..feature returns feature commits newest-first and excludes main's commits
+        let direct = list_range_commits(root, "main", "feature", false, 50).unwrap();
+        let direct_summaries: Vec<&str> = direct.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(direct_summaries, vec!["feature commit 2", "feature commit 1"]);
+
+        let mb = list_range_commits(root, "main", "feature", true, 50).unwrap();
+        let mb_summaries: Vec<&str> = mb.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(mb_summaries, vec!["feature commit 2", "feature commit 1"]);
+
+        // Reversed range feature..main returns only main's commits
+        let reversed = list_range_commits(root, "feature", "main", false, 50).unwrap();
+        let reversed_summaries: Vec<&str> = reversed.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(reversed_summaries, vec!["main commit 1"]);
+
+        // Equal refs return empty Vec
+        assert!(list_range_commits(root, "HEAD", "HEAD", false, 50).unwrap().is_empty());
+        assert!(list_range_commits(root, "HEAD", "HEAD", true, 50).unwrap().is_empty());
+
+        // Invalid option-like refs return Err
+        assert!(list_range_commits(root, "--all", "HEAD", false, 50).is_err());
+        assert!(list_range_commits(root, "HEAD", "--all", false, 50).is_err());
     }
 }

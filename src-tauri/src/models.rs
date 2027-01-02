@@ -264,6 +264,8 @@ pub enum MoveDirection {
 pub struct MoveArrow {
     pub direction: MoveDirection,
     pub target_line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
     pub move_id: usize,
 }
 

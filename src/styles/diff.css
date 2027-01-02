@@ -442,6 +442,8 @@
   background: var(--diff-move-bg);
   border: 1px solid color-mix(in srgb, var(--diff-move-text) 40%, transparent);
   border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
 }
