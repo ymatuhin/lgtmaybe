@@ -673,7 +673,13 @@
   box-shadow: inset 3px 0 0 var(--diff-del-text);
 }
 
-.md-prose li.md-task-item:is(.md-diff-added, .md-diff-deleted) {
+.md-prose li:not(.md-task-item):has(> :first-child:is(p, h1, h2, h3, h4, h5, h6, .md-list-lead):is(.md-diff-added, .md-diff-deleted)) {
+  margin-inline-start: -11px;
+  padding-inline-start: 11px;
+}
+
+.md-prose li.md-task-item:is(.md-diff-added, .md-diff-deleted),
+.md-prose li.md-task-item > :first-child:is(p, .md-list-lead):is(.md-diff-added, .md-diff-deleted) {
   padding-inline-start: calc(var(--md-check-size) + var(--md-check-gap) + 11px);
   margin-inline-start: calc(-1 * (var(--md-check-size) + var(--md-check-gap) + 11px));
 }
@@ -681,6 +687,10 @@
 .md-prose li.md-task-item:is(.md-diff-added, .md-diff-deleted) > input.md-task-checkbox[type="checkbox"],
 .md-prose li.md-task-item:is(.md-diff-added, .md-diff-deleted) > p:first-child > input.md-task-checkbox[type="checkbox"] {
   inset-inline-start: 11px;
+  inset-block-start: calc((1em * var(--md-line-height) - var(--md-check-size)) / 2 + 2px);
+}
+
+.md-prose li.md-task-item > :first-child:is(p, .md-list-lead):is(.md-diff-added, .md-diff-deleted) > input.md-task-checkbox[type="checkbox"] {
   inset-block-start: calc((1em * var(--md-line-height) - var(--md-check-size)) / 2 + 2px);
 }
 
