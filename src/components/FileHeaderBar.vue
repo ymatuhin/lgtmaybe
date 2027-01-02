@@ -310,7 +310,8 @@ function onHeaderClick(event: MouseEvent) {
   position: sticky;
   top: 0;
   z-index: 4;
-  padding-top: 6px;
+  margin-inline: -2px;
+  padding: 6px 2px 0;
   background: var(--bg-canvas);
   flex-shrink: 0;
 }
@@ -329,6 +330,10 @@ function onHeaderClick(event: MouseEvent) {
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   cursor: pointer;
   transition: background-color 0.12s ease;
+}
+
+.file-header-bar.is-collapsed {
+  border-radius: var(--radius-md);
 }
 
 .file-header-bar.is-collapsed:hover {

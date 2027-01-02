@@ -2303,7 +2303,6 @@ onUnmounted(() => {
 .diff-file-section {
   --file-border: var(--border-strong);
   position: relative;
-  overflow: clip;
   border-radius: 0 0 var(--radius-md) var(--radius-md);
   background-color: var(--bg-canvas);
   margin: 0 8px 12px;
@@ -2319,6 +2318,7 @@ onUnmounted(() => {
   border: 1px solid var(--file-border);
   border-top: 0;
   border-radius: inherit;
+  box-shadow: 0 4px 0 4px var(--bg-canvas);
   pointer-events: none;
 }
 
@@ -2330,10 +2330,15 @@ onUnmounted(() => {
   margin-bottom: 0;
 }
 
+.diff-file-section.is-collapsed-file::after {
+  display: none;
+}
+
 .diff-file-body {
   border: 1px solid var(--file-border);
   border-top: 0;
   border-bottom-color: transparent;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   overflow: clip;
   background: transparent;
   content-visibility: auto;
